@@ -688,7 +688,7 @@ The concept of surfacing local AI coding tool quotas from the files and CLIs alr
 
 ## Reporting issues
 
-Found a bug, a broken vendor adapter, or a platform compatibility issue? Please open an issue on [subnsub-tools/subnsub-helper](https://github.com/subnsub-tools/subnsub-helper/issues) or in our community tracker at [subnsub-tools/community-tools](https://github.com/subnsub-tools/community-tools/issues).
+Found a bug, a broken vendor adapter, or a platform compatibility issue? Please open an issue on [subnsub-tools/subnsub-helper](https://github.com/subnsub-tools/subnsub-helper/issues).
 
 ## License
 
