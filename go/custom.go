@@ -102,6 +102,7 @@ import (
 	"io"
 	"math"
 	"net"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,6 +130,7 @@ const (
 	tileTextMax     = 48
 	tileSuffixRunes = 8
 	tileIconMax     = 32
+	tileURLMax      = 512
 
 	tileDefaultTTL = 300.0
 	tileMinTTL     = 5.0
@@ -207,6 +209,8 @@ type Tile struct {
 	// Where its actions live instead (tileaction.go): another machine's tile
 	// on the same board, by that machine's name and the tile's id.
 	Via *TileVia `json:"via,omitempty"`
+	// An optional http/https page this tile opens when clicked on the dashboard.
+	URL string `json:"url,omitempty"`
 }
 
 type CustomSource struct {
@@ -251,6 +255,8 @@ type tileSpec struct {
 	Actions json.RawMessage `json:"actions,omitempty"`
 	// A pointer to the machine and tile whose actions this one offers.
 	Via *TileVia `json:"via,omitempty"`
+	// An optional http/https page this tile opens when clicked on the dashboard.
+	URL string `json:"url,omitempty"`
 	// A quota's own (customquota.go).
 	Plan      string            `json:"plan,omitempty"`
 	Windows   []quotaWindowSpec `json:"windows,omitempty"`
@@ -696,10 +702,60 @@ func normaliseTile(t *tileSpec, parent *tileSpec) error {
 			return errors.New("via does not apply to a quota")
 		}
 	}
+	if strings.TrimSpace(t.URL) != "" {
+		u, err := normaliseTileURL(t.URL)
+		if err != nil {
+			return err
+		}
+		if t.Type == "quota" {
+			return errors.New("url does not apply to a quota")
+		}
+		t.URL = u
+	} else {
+		t.URL = ""
+	}
 	if len(t.Tags) > maxTileTags*2 {
 		return fmt.Errorf("at most %d tags", maxTileTags)
 	}
 	return nil
+}
+
+// normaliseTileURL checks an operator-declared link target on a tile: http or
+// https only, with a host and no embedded credentials, control characters,
+// whitespace or backslashes.
+func normaliseTileURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > tileURLMax {
+		return "", fmt.Errorf("url is at most %d bytes", tileURLMax)
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f || r == '\\' {
+			return "", errors.New("url may not contain spaces, control characters or backslashes")
+		}
+	}
+	u, err := neturl.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("url: %v", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("url must start with http:// or https://")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("url needs a host")
+	}
+	if u.User != nil {
+		return "", errors.New("url may not carry credentials")
+	}
+	u.Scheme = scheme
+	out := u.String()
+	if len(out) > tileURLMax {
+		return "", fmt.Errorf("url is at most %d bytes", tileURLMax)
+	}
+	return out, nil
 }
 
 // inherit gives a tile printed by a command the defaults its entry set.
@@ -742,6 +798,9 @@ func inherit(t, p *tileSpec) {
 	}
 	if len(t.Tags) == 0 {
 		t.Tags = p.Tags
+	}
+	if t.URL == "" {
+		t.URL = p.URL
 	}
 }
 
@@ -1010,6 +1069,9 @@ func mergeOver(t, o *tileSpec) {
 	}
 	if o.Via != nil {
 		t.Via = o.Via
+	}
+	if o.URL != "" {
+		t.URL = o.URL
 	}
 	if len(o.Tags) > 0 {
 		t.Tags = o.Tags
@@ -1282,7 +1344,7 @@ func tileOf(spec *tileSpec, source string, fileMod time.Time, t float64) Tile {
 		Min: spec.Min, Max: spec.Max, Unit: spec.Unit, Suffix: spec.Suffix,
 		Warn: spec.Warn, Bad: spec.Bad, Invert: spec.Invert, Icon: spec.Icon, Tint: spec.Tint,
 		History: spec.History != nil && *spec.History, Fold: spec.Fold, Source: source, Tags: tileTags(spec.Tags),
-		Actions: wireActions(spec.acts),
+		Actions: wireActions(spec.acts), URL: spec.URL,
 	}
 	// A tile offers its own actions or another's, never both: its own win.
 	if len(tile.Actions) == 0 && spec.Via != nil {

@@ -639,3 +639,55 @@ func TestCustomQuota(t *testing.T) {
 		t.Errorf("wire name: %s %v", b, err)
 	}
 }
+
+func TestCustomTileURL(t *testing.T) {
+	cfg, _, err := parseCustomConfig([]byte(`{
+	  "name": "Remote",
+	  "tiles": [
+	    {"id": "panel", "name": "Control", "type": "status", "value": "ok", "label": "ready",
+	     "url": "HTTP://100.94.82.104:1111/control"},
+	    {"id": "dyn", "name": "Dynamic", "type": "status", "exec": "true",
+	     "url": "https://example.com/app?x=1#top"}
+	  ]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tile := tileOf(&cfg.Tiles[0], "remote", time.Time{}, 1790000000)
+	if tile.URL != "http://100.94.82.104:1111/control" {
+		t.Fatalf("expected normalised url, got %q", tile.URL)
+	}
+	// Exec JSON object inherits its entry's url when it prints only reading fields.
+	out, err := parseExecOutput(cfg.Tiles[1], `{"value":"ok","label":"live"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].URL != "https://example.com/app?x=1#top" {
+		t.Fatalf("exec object did not preserve url: %+v", out)
+	}
+	// Array-emitting exec tiles inherit the entry's url as a default.
+	arr, err := parseExecOutput(cfg.Tiles[1], `[{"id":"a","value":"ok"},{"id":"b","value":"ok","url":"https://example.com/b"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arr[0].URL != "https://example.com/app?x=1#top" || arr[1].URL != "https://example.com/b" {
+		t.Fatalf("exec array urls: %q, %q", arr[0].URL, arr[1].URL)
+	}
+
+	bad := []string{
+		`{"tiles":[{"id":"a","value":"x","url":"javascript:alert(1)"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"file:///etc/passwd"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"ftp://example.com/"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"http://user:pass@example.com/"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"http:///nohost"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"https://example.com/a b"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"https://example.com/a\\b"}]}`,
+		`{"tiles":[{"id":"a","value":"x","url":"https://example.com/` + strings.Repeat("a", 520) + `"}]}`,
+		`{"tiles":[{"id":"q","type":"quota","value":10,"url":"https://example.com/"}]}`,
+	}
+	for _, raw := range bad {
+		if _, _, err := parseCustomConfig([]byte(raw)); err == nil {
+			t.Errorf("accepted bad url config: %s", raw)
+		}
+	}
+}
