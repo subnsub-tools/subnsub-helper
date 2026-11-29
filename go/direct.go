@@ -883,7 +883,7 @@ func directCapsFor(r *http.Request) []string {
 					// The programs on its ports (ports.go), where they
 					// can be read.
 					if portsSupported() {
-						caps = append(caps, transport.CapPorts)
+						caps = append(caps, transport.CapPorts, transport.CapProcs)
 					}
 					// out's History on this Mac (put_history.go), where
 					// out is.

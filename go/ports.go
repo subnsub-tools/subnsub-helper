@@ -112,8 +112,10 @@ type portProc struct {
 	PPID   int    `json:"ppid,omitempty"`
 	Parent string `json:"parent,omitempty"`
 	// Since: when it started, Unix seconds. RSS: its memory, bytes.
-	Since int64      `json:"since,omitempty"`
-	RSS   int64      `json:"rss,omitempty"`
+	Since int64 `json:"since,omitempty"`
+	RSS   int64 `json:"rss,omitempty"`
+	// CPU: the share of one processor it is using, in percent (procs-list).
+	CPU   float64    `json:"cpu,omitempty"`
 	Ports []portAddr `json:"ports"`
 	// term (started from a terminal), app, service, sys, proc, helper,
 	// container, other (another account's, or no program to be seen).
@@ -150,7 +152,11 @@ type portsListBody struct {
 	// this account's to use), or "" (none found).
 	Docker string `json:"docker,omitempty"`
 	Cut    bool   `json:"cut,omitempty"`
-	At     int64  `json:"at"`
+	// All: every program is listed, not only those holding ports
+	// (procs-list); Cores: how many processors CPU is counted against.
+	All   bool  `json:"all,omitempty"`
+	Cores int   `json:"cores,omitempty"`
+	At    int64 `json:"at"`
 }
 
 func runPortsCommand(op string, arg filesArgs) (any, string) {
@@ -162,6 +168,10 @@ func runPortsCommand(op string, arg filesArgs) (any, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), portsScanTime+dockerTimeout)
 		defer cancel()
 		return portsList(ctx), ""
+	case "procs-list":
+		ctx, cancel := context.WithTimeout(context.Background(), portsScanTime+dockerTimeout+procsSample)
+		defer cancel()
+		return procsList(ctx), ""
 	case "ports-end":
 		return portsEnd(arg.PID, arg.Start, arg.Force)
 	case "ports-icons":

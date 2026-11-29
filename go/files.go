@@ -1132,7 +1132,7 @@ func runFilesCommand(c consoleCmd, peer key.NodePublic, hasPeer bool, signer ed2
 			return res
 		}
 		out = body
-	case "ports-list", "ports-end", "ports-icons", "ports-stop-container":
+	case "ports-list", "procs-list", "ports-end", "ports-icons", "ports-stop-container":
 		// The Ports view (ports.go).
 		body, code := runPortsCommand(c.Target, arg)
 		if code != "" {

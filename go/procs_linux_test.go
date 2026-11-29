@@ -1,0 +1,64 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestProcsParseTicks(t *testing.T) {
+	raw := "4100 (a b) c) S 1 4100 4100 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 1 0 12345 1000000 300 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 1 0 0 0 0 0"
+	if v, ok := procsParseTicks(raw); !ok || v != 300 {
+		t.Fatalf("ticks: %v %v", v, ok)
+	}
+	if _, ok := procsParseTicks("garbage"); ok {
+		t.Fatal("garbage parsed")
+	}
+}
+
+// The list holds this very process, with what a program of this account
+// is told with, no kernel thread, and a figure for a process kept busy.
+func TestProcsList(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	b := procsList(ctx)
+	if !b.All || b.Cores < 1 {
+		t.Fatalf("all=%v cores=%d", b.All, b.Cores)
+	}
+	var self *portProc
+	for i := range b.Procs {
+		p := &b.Procs[i]
+		if p.PID == os.Getpid() {
+			self = p
+		}
+		if p.PID == 2 || p.PPID == 2 {
+			t.Errorf("kernel thread listed: %d %s", p.PID, p.Name)
+		}
+		if !p.Own && p.Kind != "other" && p.Container == nil && (p.Cwd != "" || p.Exe != "" || p.Cmd != "") {
+			t.Errorf("another account's program looked into: %d", p.PID)
+		}
+	}
+	if self == nil {
+		t.Fatal("this process is not in the list")
+	}
+	if self.Kind != "helper" || self.Guard != "self" || !self.Own || self.Start == "" || self.RSS <= 0 {
+		t.Errorf("self: %+v", *self)
+	}
+	if self.CPU < 20 {
+		t.Errorf("a busy process shows %.1f%% of a processor", self.CPU)
+	}
+}

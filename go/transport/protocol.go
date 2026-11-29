@@ -211,6 +211,9 @@ const (
 	// on this machine's TCP ports and end one of this account's (helper
 	// ports.go) — the console's grant, as Files is.
 	CapPorts = "ports"
+	// CapProcs: it lists every program, with the processor each is using
+	// (helper procs.go, procs-list), for the Task Manager; the same grant.
+	CapProcs = "procs"
 )
 
 // Frame is the envelope. Body is kept as raw JSON so a router can dispatch on
