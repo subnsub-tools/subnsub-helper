@@ -47,9 +47,13 @@ func procsList(ctx context.Context) portsListBody {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		out.Home = filepath.Clean(home)
 	}
-	// The first reading of the processors' clocks and the disks' counters,
-	// before the slower work, which then stands in for part of the wait.
-	t0, io0, at0 := procsTicks(), procsIO(), time.Now()
+	// The first reading of the disks' counters and of the processors'
+	// clocks, before the slower work, which then stands in for part of the
+	// wait; each with the time it was read, so neither scan lengthens the
+	// other's wait (amp review 2026-12-01: a CPU figure read against a clock
+	// started after the disk scan came out high).
+	io0, ioAt0 := procsIO(), time.Now()
+	t0, at0 := procsTicks(), time.Now()
 	procs, limited := portsScan(ctx)
 	// Ports that could not be read leave the programs to be listed alone.
 	out.Limited = limited
@@ -76,11 +80,14 @@ func procsList(ctx context.Context) portsListBody {
 		}
 	}
 	cpu := procsCPU(ctx, t0, time.Since(at0))
-	disk := procsIORate(io0, procsIO(), time.Since(at0))
+	disk := procsIORate(io0, procsIO(), time.Since(ioAt0))
 	out.Cut = ctx.Err() != nil
 	self, anc := os.Getpid(), portsAncestors()
-	// Read here at all: this very process's counters could be read.
+	// Read here at all: this very process's counters could be read. Shown
+	// for this account's programs, and for every one only as root: a helper
+	// let in further (a capability) does not pass on what it was let see.
 	_, out.Disk = io0[self]
+	root := os.Geteuid() == 0
 	for i := range procs {
 		p := &procs[i]
 		if p.PID == self {
@@ -99,7 +106,7 @@ func procsList(ctx context.Context) portsListBody {
 		if v, ok := cpu[p.PID]; ok && p.PID > 0 {
 			p.CPU = float64(int(v*10+0.5)) / 10
 		}
-		if v, ok := disk[p.PID]; ok && p.PID > 0 {
+		if v, ok := disk[p.PID]; ok && p.PID > 0 && (p.Own || root) {
 			p.Disk = &v
 		}
 	}
