@@ -23,3 +23,27 @@ func procsParsePcpu(out string) map[int]float64 {
 	}
 	return res
 }
+
+// procsParseIO: /proc/<pid>/io, what reached storage (read_bytes plus
+// write_bytes; rchar and wchar count the page cache as well).
+func procsParseIO(raw string) (uint64, bool) {
+	var r, w uint64
+	var hr, hw bool
+	for _, line := range strings.Split(raw, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch k {
+		case "read_bytes":
+			r, hr = n, true
+		case "write_bytes":
+			w, hw = n, true
+		}
+	}
+	return r + w, hr && hw
+}

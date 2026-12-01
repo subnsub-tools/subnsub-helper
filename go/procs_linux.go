@@ -52,6 +52,31 @@ func procsParseTicks(raw string) (uint64, bool) {
 	return u + s, true
 }
 
+// procsIO: each program's bytes read from and written to storage so far,
+// where this account may read its counters (its own programs; every one as
+// root). Another account's is refused at the open, and left out.
+func procsIO() map[int]uint64 {
+	out := map[int]uint64{}
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return out
+	}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid < 1 {
+			continue
+		}
+		raw, ok := readSmall("/proc/" + e.Name() + "/io")
+		if !ok {
+			continue
+		}
+		if n, ok := procsParseIO(raw); ok {
+			out[pid] = n
+		}
+	}
+	return out
+}
+
 // procsCPU: the share of one processor each program used since the first
 // reading (100 ticks a second, as Linux counts on every port Go runs on).
 func procsCPU(_ context.Context, before map[int]uint64, over time.Duration) map[int]float64 {

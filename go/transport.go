@@ -305,7 +305,7 @@ func connect(base, token string) {
 			tok.set(token)
 		}
 
-		body := dump(pushBody())
+		body := relayBody(pushBody())
 		if !lastSent.IsZero() {
 			if gap := minSendGap - time.Since(lastSent); gap > 0 {
 				time.Sleep(gap)
@@ -541,6 +541,10 @@ type Beacon struct {
 	PublicCC   string      `json:"public_cc,omitempty"`
 	UpdateNext int64       `json:"update_next,omitempty"`
 	UpdateLast *updateLast `json:"update_last,omitempty"`
+	// And the operator's tiles that are bad now (custom.go tilesBad): their
+	// names and a few words, never the tiles — the relay's alert is the one
+	// thing a closed browser has, and on this road it sees no tile.
+	TilesBad []TileAlert `json:"tiles_bad,omitempty"`
 }
 
 // beaconHistRows: how many closed five-minute buckets ride each beacon.
@@ -555,6 +559,85 @@ func beaconMode() bool {
 		return false
 	}
 	return true
+}
+
+// relayBodyBudget is what one push may weigh. The relay refuses a body over
+// 256 KB whole (monitor-worker MAX_BODY), and a refused push is a machine the
+// dashboard hears nothing from. Nothing counts an operator's tiles any more
+// (user 2026-11-30: 不要限制磁铁数量和文件数量), so their size is what is left
+// to hold: the reading always goes, and the last tiles are left out when they
+// do not fit beside it. directBodyBudget is the same for the tunnel's
+// snapshot frame (transport.Limits, 512 KB with its envelope).
+const (
+	relayBodyBudget  = 240 << 10
+	directBodyBudget = 480 << 10
+)
+
+// fitTiles is snap with as many of the operator's tiles, from the first, as
+// keep its JSON within budget bytes, and how many were left out — none, on
+// any machine whose tiles do not run to hundreds of kilobytes.
+func fitTiles(snap Snapshot, budget int) (Snapshot, int) {
+	all := snap.Custom
+	if len(dump(snap)) <= budget {
+		return snap, 0
+	}
+	lo, hi := 0, len(all)-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		snap.Custom = all[:mid]
+		if len(dump(snap)) <= budget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	snap.Custom = all[:lo]
+	// Not even the files' own lines fit — nothing counts the files either:
+	// as many of those, from the first, as do, so that the reading goes.
+	if src := snap.CustomSources; lo == 0 && len(src) > 0 && len(dump(snap)) > budget {
+		a, b := 0, len(src)-1
+		for a < b {
+			mid := (a + b + 1) / 2
+			snap.CustomSources = src[:mid]
+			if len(dump(snap)) <= budget {
+				a = mid
+			} else {
+				b = mid - 1
+			}
+		}
+		snap.CustomSources = src[:a]
+	}
+	return snap, len(all) - lo
+}
+
+// tilesLeftOut says in the log that a road carried fewer tiles than the
+// machine has: once, and again only when the number moves. said is that
+// road's last count.
+func tilesLeftOut(said *int, road string, left, total, budget int) {
+	if left == *said {
+		return
+	}
+	*said = left
+	if left > 0 {
+		warnf("%s: the last %d of %d tiles are left out, which do not fit the %d KB one reading may take", road, left, total, budget>>10)
+	}
+}
+
+// The push's last count, read and written only by the push loop. The
+// tunnel's is its handler's own (direct.go snap.left), under that lock.
+var relayTrimSaid int
+
+// relayBody is the bytes of one push, within relayBodyBudget.
+func relayBody(v any) []byte {
+	body := dump(v)
+	snap, ok := v.(Snapshot)
+	if !ok || len(body) <= relayBodyBudget {
+		tilesLeftOut(&relayTrimSaid, "push", 0, 0, relayBodyBudget)
+		return body
+	}
+	fit, left := fitTiles(snap, relayBodyBudget)
+	tilesLeftOut(&relayTrimSaid, "push", left, len(snap.Custom), relayBodyBudget)
+	return dump(fit)
 }
 
 // pushBody is one relay push: the whole reading while the machine has no
@@ -574,7 +657,7 @@ func pushBody() any {
 			Spaces: snap.Spaces, Wiped: snap.Wiped, Outages: snap.Outages, OutagesSince: snap.OutagesSince, Reach: snap.Reach,
 			Hist:       historyCoarseClosed(beaconHistRows),
 			PublicIPv4: snap.PublicIPv4, PublicCC: snap.PublicCC,
-			UpdateNext: snap.UpdateNext, UpdateLast: snap.UpdateLast}
+			UpdateNext: snap.UpdateNext, UpdateLast: snap.UpdateLast, TilesBad: snap.TilesBad}
 	}
 	return snap
 }

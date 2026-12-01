@@ -67,6 +67,11 @@ package main
 //   fold      max (default) or min — which extreme a five-minute history
 //             bucket keeps. Inverted gauges default to min.
 //   tags      free labels shown on the tile (at most 4)
+//   url       an http or https page a press on the tile opens in a new tab,
+//             once the dashboard has asked (512 bytes at most, no user name
+//             or password in it). A tile with actions offers it in their
+//             window instead. Not for a quota. Since 2026.11.29.1: an
+//             earlier helper refuses a file that names it.
 //   exec      a command this helper runs for the value: a string (through
 //             the platform shell) or an argv array. Its stdout is
 //               · a bare value: the number, the state word (optionally
@@ -121,8 +126,6 @@ const (
 	customDirName   = "metrics.d"
 	customCLIFile   = "cli.json"
 	customFileMax   = 256 << 10
-	maxCustomFiles  = 8
-	maxTiles        = 32 // per machine: the relay's CUSTOM_MAX
 	maxTileTags     = 4
 	maxTileHistory  = 8 // the relay's HIST_CUSTOM_MAX
 	tileNameMax     = 48
@@ -211,6 +214,104 @@ type Tile struct {
 	Via *TileVia `json:"via,omitempty"`
 	// An optional http/https page this tile opens when clicked on the dashboard.
 	URL string `json:"url,omitempty"`
+}
+
+// TileAlert is a tile whose value is bad — a status saying bad, a gauge or a
+// number past its `bad` line — as the relay's alert needs it: the id, the
+// name and a few words. It rides the reading and the beacon alike
+// (transport.go), because a machine with its tunnel up sends the relay no
+// tiles at all, and a browser that is closed can be told by nobody else.
+type TileAlert struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Text string `json:"text,omitempty"`
+	// Its last value was bad and nothing newer is known: the value is stale,
+	// or its command failed. An alert already given is not over, and none is
+	// given for it — silence is neither bad news nor good.
+	Hold bool `json:"hold,omitempty"`
+}
+
+// maxTileAlerts: how many ride one push (the relay's TILES_BAD_MAX). A
+// machine with more bad tiles than this is one whose owner already knows.
+const maxTileAlerts = 128
+
+// tileValueBad: whether the tile's value, as last read, is at the level the
+// dashboard draws as bad.
+func tileValueBad(t Tile) bool {
+	switch t.Type {
+	case "status":
+		return t.State == "bad"
+	case "gauge", "number":
+		if t.Value == nil || t.Bad == nil {
+			return false
+		}
+		if t.Invert {
+			return *t.Value <= *t.Bad
+		}
+		return *t.Value >= *t.Bad
+	}
+	return false
+}
+
+// scaledText writes v in the largest of units that leaves it at one or more,
+// each unit base times the one before, to one decimal.
+func scaledText(v, base float64, units []string) string {
+	i := 0
+	for math.Abs(v) >= base && i < len(units)-1 {
+		v /= base
+		i++
+	}
+	return strconv.FormatFloat(math.Round(v*10)/10, 'f', -1, 64) + " " + units[i]
+}
+
+// tileAlertText: the few words beside the name — a status's label, a
+// number with its unit as plainly as a notification can carry it.
+func tileAlertText(t Tile) string {
+	if t.Type == "status" {
+		return t.Text
+	}
+	if t.Value == nil {
+		return ""
+	}
+	s := strconv.FormatFloat(math.Round(*t.Value*100)/100, 'f', -1, 64)
+	switch t.Unit {
+	case "percent":
+		return s + "%"
+	case "celsius":
+		return s + " °C"
+	case "ms", "s", "rpm", "credits":
+		return s + " " + t.Unit
+	case "watts":
+		return s + " W"
+	case "hz":
+		return s + " Hz"
+	case "usd":
+		return "$" + s
+	case "bytes":
+		return scaledText(*t.Value, 1024, []string{"B", "KB", "MB", "GB", "TB", "PB"})
+	case "bytes_s":
+		return scaledText(*t.Value, 1024, []string{"B", "KB", "MB", "GB", "TB", "PB"}) + "/s"
+	case "bits_s":
+		return scaledText(*t.Value, 1000, []string{"bps", "kbps", "Mbps", "Gbps", "Tbps"})
+	}
+	if t.Suffix != "" {
+		return s + " " + t.Suffix
+	}
+	return s
+}
+
+// tilesBad lists the bad ones among tiles, in their order.
+func tilesBad(tiles []Tile) []TileAlert {
+	var out []TileAlert
+	for _, t := range tiles {
+		if len(out) >= maxTileAlerts {
+			break
+		}
+		if tileValueBad(t) {
+			out = append(out, TileAlert{ID: t.ID, Name: t.Name, Text: tileAlertText(t), Hold: t.Stale || t.Error != ""})
+		}
+	}
+	return out
 }
 
 type CustomSource struct {
@@ -312,9 +413,6 @@ func parseCustomConfig(raw []byte) (cfg customConfig, present bool, err error) {
 		return cfg, true, err
 	}
 	cfg.Name = cleanText(cfg.Name, tileNameMax)
-	if len(cfg.Tiles) > maxTiles {
-		return cfg, true, fmt.Errorf("%d tiles, the dashboard shows at most %d per machine", len(cfg.Tiles), maxTiles)
-	}
 	seen := map[string]bool{}
 	for i := range cfg.Tiles {
 		t := &cfg.Tiles[i]
@@ -955,9 +1053,6 @@ func parseExecOutput(spec tileSpec, out string) ([]tileSpec, error) {
 		if len(list) == 0 {
 			return nil, errors.New("printed an empty list")
 		}
-		if len(list) > maxTiles {
-			return nil, fmt.Errorf("printed %d tiles, the dashboard shows at most %d", len(list), maxTiles)
-		}
 		seen := map[string]bool{}
 		for i := range list {
 			t := &list[i]
@@ -1164,8 +1259,9 @@ func startCustom() {
 	}()
 }
 
-// listCustomFiles: the *.json files in metrics.d, by name, capped. The
-// stem is the source id and has to have the id's shape.
+// listCustomFiles: the *.json files in metrics.d, by name, however many
+// there are (user 2026-11-30: 不要限制磁铁数量和文件数量). The stem is the
+// source id and has to have the id's shape.
 func listCustomFiles() []string {
 	dir := customDir()
 	if dir == "" {
@@ -1188,9 +1284,6 @@ func listCustomFiles() []string {
 		out = append(out, filepath.Join(dir, name))
 	}
 	sort.Strings(out)
-	if len(out) > maxCustomFiles {
-		out = out[:maxCustomFiles]
-	}
 	return out
 }
 
@@ -1424,15 +1517,12 @@ func collectCustom() ([]Tile, []CustomSource) {
 	seen := map[string]bool{}
 	hist := 0
 	// Pushed tiles (custompush.go) come after every file's, so a file that
-	// names the same id wins; they need a seat in the source list the relay
-	// caps at eight, or it would drop them as tiles of a source it never saw.
+	// names the same id wins; they need a seat in the source list, or the
+	// relay would drop them as tiles of a source it never saw.
 	addPushed := func() {
 		hasPush := false
 		for _, s := range sources {
 			hasPush = hasPush || s.ID == pushSourceID
-		}
-		if !hasPush && len(sources) >= maxCustomFiles {
-			return
 		}
 		list, newest := pushedTiles(t, seen)
 		if len(list) == 0 {
@@ -1442,9 +1532,6 @@ func collectCustom() ([]Tile, []CustomSource) {
 			sources = append(sources, CustomSource{ID: pushSourceID, OK: true, LastOKAt: newest})
 		}
 		for _, tile := range list {
-			if len(tiles) >= maxTiles {
-				break
-			}
 			if tile.History {
 				if hist >= maxTileHistory {
 					tile.History = false
@@ -1468,7 +1555,7 @@ func collectCustom() ([]Tile, []CustomSource) {
 				list = []Tile{tileOf(spec, s.id, s.fileMod, t)}
 			}
 			for _, tile := range list {
-				if seen[tile.ID] || len(tiles) >= maxTiles {
+				if seen[tile.ID] {
 					continue
 				}
 				seen[tile.ID] = true
@@ -1500,7 +1587,7 @@ func collectCustomOnce() ([]Tile, []CustomSource) {
 		s := readCustomSource(path)
 		sources = append(sources, CustomSource{ID: s.id, Name: s.cfg.Name, OK: s.err == "", Error: s.err, LastOKAt: s.okAt})
 		for _, tile := range customRound(s) {
-			if seen[tile.ID] || len(tiles) >= maxTiles {
+			if seen[tile.ID] {
 				continue
 			}
 			seen[tile.ID] = true
@@ -1709,6 +1796,7 @@ func runMetricCLI(args []string) int {
 		warnf("usage: subnsub-helper metric set ID VALUE [--name N] [--group G] [--type gauge|number|status|text]")
 		warnf("           [--unit U | --suffix S] [--min N] [--max N] [--warn N] [--bad N] [--no-alerts] [--invert]")
 		warnf("           [--icon I] [--tint T] [--label TEXT] [--ttl SEC] [--history|--no-history] [--fold max|min] [--tag k=v]...")
+		warnf("           [--url URL]")
 		warnf("       subnsub-helper metric rm ID")
 		warnf("       subnsub-helper metric ls")
 		warnf("       subnsub-helper metric push [JSON-LINE]...   (or lines on stdin) to the running helper's socket")
@@ -1841,7 +1929,7 @@ func runMetricCLI(args []string) int {
 				spec.Warn, spec.Bad = nil, nil
 				continue
 			case "--name", "--group", "--type", "--unit", "--suffix", "--min", "--max", "--warn", "--bad",
-				"--icon", "--tint", "--label", "--ttl", "--fold", "--tag":
+				"--icon", "--tint", "--label", "--ttl", "--fold", "--tag", "--url":
 				if v, ok = needs(); !ok {
 					return 2
 				}
@@ -1868,6 +1956,8 @@ func runMetricCLI(args []string) int {
 				spec.Label = v
 			case "--fold":
 				spec.Fold = v
+			case "--url":
+				spec.URL = v
 			case "--tag":
 				k, val, found := strings.Cut(v, "=")
 				if !found || strings.TrimSpace(k) == "" {
@@ -1945,6 +2035,12 @@ func writeCustomCLI(path string, cfg customConfig) error {
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
+	}
+	// Nothing counts the tiles, so the file's size is what has to hold: one
+	// written past what is read back could no longer be edited, or removed
+	// from, by the command that wrote it.
+	if len(b)+1 > customFileMax {
+		return fmt.Errorf("%s would pass the %d KB one file may hold; put more tiles in a file of their own in %s", filepath.Base(path), customFileMax>>10, filepath.Dir(path))
 	}
 	tmp := path + ".new"
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {

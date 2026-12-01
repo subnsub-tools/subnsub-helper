@@ -234,12 +234,6 @@ func pushApply(line []byte) string {
 	if len(list) == 0 {
 		return "ok 0"
 	}
-	if len(list) > maxTiles {
-		return fmt.Sprintf("error: %d tiles in one line, the dashboard shows at most %d", len(list), maxTiles)
-	}
-	if !pushSourceFits() {
-		return fmt.Sprintf("error: metrics.d/ already holds %d files, which is every source the dashboard takes; remove one, or name one push.json", maxCustomFiles)
-	}
 	t := now()
 	pushed.Lock()
 	defer pushed.Unlock()
@@ -290,9 +284,6 @@ func pushApply(line []byte) string {
 			return "error: " + where + ": " + err.Error()
 		}
 		if _, ok := next[spec.ID]; !ok {
-			if len(next) >= maxTiles {
-				return fmt.Sprintf("error: %s: at most %d pushed tiles", where, maxTiles)
-			}
 			order = append(order, spec.ID)
 		}
 		raw.ID = spec.ID
@@ -340,22 +331,6 @@ func dropString(list []string, s string) []string {
 		}
 	}
 	return out
-}
-
-// pushSourceFits: whether one more source id still fits what the relay takes
-// (clean.js: eight). True when push.json exists — the pushed tiles join it.
-func pushSourceFits() bool {
-	custom.Lock()
-	defer custom.Unlock()
-	if len(custom.sources) < maxCustomFiles {
-		return true
-	}
-	for _, s := range custom.sources {
-		if s.id == pushSourceID {
-			return true
-		}
-	}
-	return false
 }
 
 // pushedTiles is the wire's view of the table at t, in the order the ids

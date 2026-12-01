@@ -61,4 +61,17 @@ func TestProcsList(t *testing.T) {
 	if self.CPU < 20 {
 		t.Errorf("a busy process shows %.1f%% of a processor", self.CPU)
 	}
+	// Its own counters are read; another account's are not.
+	if _, err := os.ReadFile("/proc/self/io"); err == nil {
+		if !b.Disk || self.Disk == nil || *self.Disk < 0 {
+			t.Errorf("disk: body %v, self %v", b.Disk, self.Disk)
+		}
+	}
+	if os.Geteuid() != 0 {
+		for _, p := range b.Procs {
+			if !p.Own && p.Disk != nil {
+				t.Errorf("another account's program has a disk figure: %d %s", p.PID, p.Name)
+			}
+		}
+	}
 }

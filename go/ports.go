@@ -115,7 +115,10 @@ type portProc struct {
 	Since int64 `json:"since,omitempty"`
 	RSS   int64 `json:"rss,omitempty"`
 	// CPU: the share of one processor it is using, in percent (procs-list).
-	CPU   float64    `json:"cpu,omitempty"`
+	CPU float64 `json:"cpu,omitempty"`
+	// Disk: what it read from and wrote to storage, bytes a second
+	// (procs-list); absent where its counters may not be read from here.
+	Disk  *int64     `json:"disk,omitempty"`
 	Ports []portAddr `json:"ports"`
 	// term (started from a terminal), app, service, sys, proc, helper,
 	// container, other (another account's, or no program to be seen).
@@ -153,9 +156,11 @@ type portsListBody struct {
 	Docker string `json:"docker,omitempty"`
 	Cut    bool   `json:"cut,omitempty"`
 	// All: every program is listed, not only those holding ports
-	// (procs-list); Cores: how many processors CPU is counted against.
+	// (procs-list); Cores: how many processors CPU is counted against;
+	// Disk: the rows carry Disk where it could be read.
 	All   bool  `json:"all,omitempty"`
 	Cores int   `json:"cores,omitempty"`
+	Disk  bool  `json:"disk,omitempty"`
 	At    int64 `json:"at"`
 }
 

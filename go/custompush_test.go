@@ -84,18 +84,18 @@ func TestPushApply(t *testing.T) {
 	if got := pushApply([]byte("list")); got != "[]" {
 		t.Fatalf("list: %q", got)
 	}
-	// The table is bounded.
+	// The table takes as many tiles as are pushed: nothing counts them.
 	resetPushed()
-	for i := 0; i < maxTiles; i++ {
+	for i := 0; i < 100; i++ {
 		if got := pushApply([]byte(fmt.Sprintf(`{"id":"k%d","value":%d}`, i, i))); got != "ok 1" {
 			t.Fatal(got)
 		}
 	}
-	if got := pushApply([]byte(`{"id":"one_more","value":1}`)); !strings.HasPrefix(got, "error: tile 1: at most") {
-		t.Fatal(got)
+	if all, _ := pushedTiles(now(), nil); len(all) != 100 {
+		t.Fatalf("%d of 100 pushed tiles kept", len(all))
 	}
 	if got := pushApply([]byte(`{"id":"k3","value":99}`)); got != "ok 1" {
-		t.Fatalf("an existing id still moves when full: %s", got)
+		t.Fatalf("an existing id still moves: %s", got)
 	}
 }
 

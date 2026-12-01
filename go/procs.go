@@ -15,6 +15,16 @@ package main
 // (portsGuard). The kernel's own threads are left out. The busiest come
 // first, so what a cut leaves off (procsRowsMax, portsBodyMax) is idle.
 //
+// DISK. Each row whose counters may be read carries what it read from and
+// wrote to storage over the same wait, in bytes a second (user 2026-12-01:
+// the Task Manager sorted by Disk, as Windows' is): /proc/<pid>/io on Linux
+// (read_bytes and write_bytes, as iotop counts), proc_pid_rusage on macOS
+// (the disk's two counters Activity Monitor shows). Both answer for this
+// account's programs, and for every one only as root; a row without the
+// figure is one whose counters were not to be read, and the body's Disk
+// says the figure is read here at all. Read twice with the processors'
+// clocks, on demand like the rest of the list: nothing stays running.
+//
 // WHO MAY, and ending one: as ports.go (ports-end is the same command).
 
 import (
@@ -37,9 +47,9 @@ func procsList(ctx context.Context) portsListBody {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		out.Home = filepath.Clean(home)
 	}
-	// The first reading of the processors' clocks, before the slower work,
-	// which then stands in for part of the wait.
-	t0, at0 := procsTicks(), time.Now()
+	// The first reading of the processors' clocks and the disks' counters,
+	// before the slower work, which then stands in for part of the wait.
+	t0, io0, at0 := procsTicks(), procsIO(), time.Now()
 	procs, limited := portsScan(ctx)
 	// Ports that could not be read leave the programs to be listed alone.
 	out.Limited = limited
@@ -66,8 +76,11 @@ func procsList(ctx context.Context) portsListBody {
 		}
 	}
 	cpu := procsCPU(ctx, t0, time.Since(at0))
+	disk := procsIORate(io0, procsIO(), time.Since(at0))
 	out.Cut = ctx.Err() != nil
 	self, anc := os.Getpid(), portsAncestors()
+	// Read here at all: this very process's counters could be read.
+	_, out.Disk = io0[self]
 	for i := range procs {
 		p := &procs[i]
 		if p.PID == self {
@@ -86,6 +99,9 @@ func procsList(ctx context.Context) portsListBody {
 		if v, ok := cpu[p.PID]; ok && p.PID > 0 {
 			p.CPU = float64(int(v*10+0.5)) / 10
 		}
+		if v, ok := disk[p.PID]; ok && p.PID > 0 {
+			p.Disk = &v
+		}
 	}
 	sort.SliceStable(procs, func(a, b int) bool {
 		if procs[a].CPU != procs[b].CPU {
@@ -101,5 +117,23 @@ func procsList(ctx context.Context) portsListBody {
 	}
 	out.Procs = procs
 	portsFit(&out)
+	return out
+}
+
+// procsIORate: bytes a second each program read and wrote between the two
+// readings; one in only one of them (started or ended between) has none.
+func procsIORate(before, after map[int]uint64, over time.Duration) map[int]int64 {
+	out := map[int]int64{}
+	sec := over.Seconds()
+	if sec <= 0 {
+		return out
+	}
+	for pid, now := range after {
+		was, ok := before[pid]
+		if !ok || now < was {
+			continue
+		}
+		out[pid] = int64(float64(now-was)/sec + 0.5)
+	}
 	return out
 }

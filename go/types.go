@@ -300,6 +300,9 @@ type Snapshot struct {
 	// a closed vocabulary the relay's clean.js rebuilds field by field.
 	Custom        []Tile         `json:"custom,omitempty"`
 	CustomSources []CustomSource `json:"custom_sources,omitempty"`
+	// The tiles among Custom that are bad now (custom.go tilesBad), for the
+	// relay's alert.
+	TilesBad []TileAlert `json:"tiles_bad,omitempty"`
 
 	// The agents' command-line tools on this machine and the release of
 	// each, read off the disk and never by running them (clis.go): the
@@ -558,6 +561,7 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 	custom, own = splitQuota(custom, snap.CapturedAt)
 	snap.Providers = append(snap.Providers, ownRoom(own, len(snap.Providers))...)
 	snap.Custom, snap.CustomSources = custom, customSources
+	snap.TilesBad = tilesBad(custom)
 	// Which account each reading belongs to, after every road has spoken
 	// (accountkey.go): the key the page folds by, and the name it shows.
 	stampAccountKeys(snap.Providers)

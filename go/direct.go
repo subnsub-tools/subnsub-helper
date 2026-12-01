@@ -585,6 +585,8 @@ type directHandler struct {
 		sync.Mutex
 		at   time.Time
 		body []byte
+		// How many tiles the last frame left out (transport.go tilesLeftOut).
+		left int
 	}
 }
 
@@ -1196,14 +1198,26 @@ func (h *directHandler) snapshotFrame(fresh bool, only string) ([]byte, error) {
 	// The relay push consumes the sampler's series; this path must not, or
 	// the two would starve each other of the thirty seconds each expects.
 	snap := collectAllOpts(false)
-	f, err := transport.New(transport.TypeSnapshot, agentID(), "", snap)
+	frame := func(s Snapshot) ([]byte, error) {
+		f, err := transport.New(transport.TypeSnapshot, agentID(), "", s)
+		if err != nil {
+			return nil, err
+		}
+		return transport.Encode(f)
+	}
+	b, err := frame(snap)
+	left := 0
+	if err != nil && len(snap.Custom) > 0 {
+		// Most likely the operator's tiles, which nothing counts, outgrew the
+		// frame: the reading goes with as many of them as fit (fitTiles).
+		var fit Snapshot
+		fit, left = fitTiles(snap, directBodyBudget)
+		b, err = frame(fit)
+	}
 	if err != nil {
 		return nil, err
 	}
-	b, err := transport.Encode(f)
-	if err != nil {
-		return nil, err
-	}
+	tilesLeftOut(&h.snap.left, "direct", left, len(snap.Custom), directBodyBudget)
 	h.snap.at = time.Now()
 	h.snap.body = b
 	return b, nil
