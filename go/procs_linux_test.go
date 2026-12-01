@@ -11,8 +11,8 @@ import (
 
 func TestProcsParseTicks(t *testing.T) {
 	raw := "4100 (a b) c) S 1 4100 4100 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 1 0 12345 1000000 300 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 1 0 0 0 0 0"
-	if v, ok := procsParseTicks(raw); !ok || v != 300 {
-		t.Fatalf("ticks: %v %v", v, ok)
+	if v, ok := procsParseTicks(raw); !ok || v.ticks != 300 || v.cpuSec != 3 || v.state != 'S' || v.threads != 1 {
+		t.Fatalf("ticks: %+v %v", v, ok)
 	}
 	if _, ok := procsParseTicks("garbage"); ok {
 		t.Fatal("garbage parsed")
@@ -60,6 +60,20 @@ func TestProcsList(t *testing.T) {
 	}
 	if self.CPU < 20 {
 		t.Errorf("a busy process shows %.1f%% of a processor", self.CPU)
+	}
+	// Its threads (the Go runtime runs several) and the time it has used.
+	if !b.Tasks || self.Threads < 2 || self.CPUTime <= 0 || self.State != "" {
+		t.Errorf("tasks %v: threads %d, time %v, state %q", b.Tasks, self.Threads, self.CPUTime, self.State)
+	}
+	// The machine's totals are summed before any cut: at least what is listed.
+	n := 0
+	for _, p := range b.Procs {
+		if p.PID > 0 && p.Kind != "other" {
+			n++
+		}
+	}
+	if b.Programs < n || b.ThreadsAll < self.Threads || b.CPUTimeAll < self.CPUTime {
+		t.Errorf("totals: %d programs, %d threads, %v s for %d rows", b.Programs, b.ThreadsAll, b.CPUTimeAll, len(b.Procs))
 	}
 	// Its own counters are read; another account's are not.
 	if _, err := os.ReadFile("/proc/self/io"); err == nil {

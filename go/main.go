@@ -172,6 +172,11 @@ func main() {
 	// Android first: name resolution and TLS roots have to be arranged before
 	// the first request, whichever verb follows (android_linux.go).
 	androidInit()
+	// Started by an update in place of the old binary: what that one was
+	// still waiting for is collected (reap_unix.go).
+	if os.Getenv(updatedFromEnv) != "" {
+		reapInherited()
+	}
 	args := os.Args[1:]
 	if len(args) == 0 {
 		// The person who ran this is the reader (pace.go): ask the vendors.
@@ -666,6 +671,22 @@ func main() {
 			rows = rows[:maxTempRowsIn]
 		}
 		b, err := json.Marshal(rows)
+		if err != nil {
+			os.Exit(1)
+		}
+		fmt.Println(string(b))
+
+	case "hung":
+		// The apps among these pids the window server finds not answering,
+		// as a JSON list and nothing else: procs-list on macOS runs this and
+		// reads what it prints (hung_darwin.go). Never null.
+		var pids []int
+		for _, a := range args[1:] {
+			if n, err := strconv.Atoi(a); err == nil && n > 1 {
+				pids = append(pids, n)
+			}
+		}
+		b, err := json.Marshal(localHung(pids))
 		if err != nil {
 			os.Exit(1)
 		}

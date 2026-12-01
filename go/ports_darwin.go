@@ -36,11 +36,17 @@ func portsSupported() bool { return true }
 // macRun is agRun under the list's deadline: each tool gets at most five
 // seconds, and none past the deadline of the whole list.
 func macRun(ctx context.Context, bin string, args ...string) (string, error) {
+	return macRunCap(ctx, 512<<10, bin, args...)
+}
+
+// macRunCap: macRun with room for more than half a megabyte (ps -M prints a
+// line for each thread, some thousands).
+func macRunCap(ctx context.Context, max int, bin string, args ...string) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(c, bin, args...)
 	var buf bytes.Buffer
-	lw := &limitedWriter{w: &buf, n: 512 * 1024}
+	lw := &limitedWriter{w: &buf, n: max}
 	cmd.Stdout = lw
 	if err := cmd.Run(); err != nil && buf.Len() == 0 {
 		return "", err

@@ -118,8 +118,14 @@ type portProc struct {
 	CPU float64 `json:"cpu,omitempty"`
 	// Disk: what it read from and wrote to storage, bytes a second
 	// (procs-list); absent where its counters may not be read from here.
-	Disk  *int64     `json:"disk,omitempty"`
-	Ports []portAddr `json:"ports"`
+	Disk *int64 `json:"disk,omitempty"`
+	// Threads: how many it runs; CPUTime: the processor time it has used
+	// since it started, seconds; State: hung, disk, zombie, stopped or ""
+	// (procs.go procsState). All three in procs-list, where Tasks says so.
+	Threads int        `json:"thr,omitempty"`
+	CPUTime float64    `json:"ct,omitempty"`
+	State   string     `json:"state,omitempty"`
+	Ports   []portAddr `json:"ports"`
 	// term (started from a terminal), app, service, sys, proc, helper,
 	// container, other (another account's, or no program to be seen).
 	Kind string `json:"kind"`
@@ -136,7 +142,7 @@ type portProc struct {
 	Icon      string         `json:"icon,omitempty"`
 	Container *portContainer `json:"container,omitempty"`
 	// Guard: why it is not ended from here — other, self, ancestor,
-	// tailscale, system — or "".
+	// tailscale, system, zombie (it has ended already) — or "".
 	Guard string `json:"guard,omitempty"`
 
 	sid      int
@@ -157,11 +163,21 @@ type portsListBody struct {
 	Cut    bool   `json:"cut,omitempty"`
 	// All: every program is listed, not only those holding ports
 	// (procs-list); Cores: how many processors CPU is counted against;
-	// Disk: the rows carry Disk where it could be read.
-	All   bool  `json:"all,omitempty"`
-	Cores int   `json:"cores,omitempty"`
-	Disk  bool  `json:"disk,omitempty"`
-	At    int64 `json:"at"`
+	// Disk: the rows carry Disk where it could be read; Tasks: the rows
+	// carry Threads, CPUTime and State (a row without them has none).
+	All   bool `json:"all,omitempty"`
+	Cores int  `json:"cores,omitempty"`
+	Disk  bool `json:"disk,omitempty"`
+	Tasks bool `json:"tasks,omitempty"`
+	// Programs, ThreadsAll, CPUTimeAll: every program's count, threads and
+	// processor time, summed before the rows are cut to size. Hung: the
+	// question to the window server was answered (macOS), so a program
+	// without hung is one it does not find hung.
+	Programs   int     `json:"nAll,omitempty"`
+	ThreadsAll int     `json:"thrAll,omitempty"`
+	CPUTimeAll float64 `json:"ctAll,omitempty"`
+	Hung       bool    `json:"hung,omitempty"`
+	At         int64   `json:"at"`
 }
 
 func runPortsCommand(op string, arg filesArgs) (any, string) {
