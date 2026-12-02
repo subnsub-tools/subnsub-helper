@@ -76,10 +76,6 @@ var detailPhrases = map[string]string{
 	"sessions-linked":    "every one of the {a} session files this opened has more than one name on disk, and this build will not read a file it cannot prove is only itself — something has hard-linked ~/.codex/sessions",
 	"latest-no-window":   "the newest record holds no usable quota window",
 
-	// Provider-specific enough to be worth their own line.
-	"ls-none":     "no Antigravity language server is listening",
-	"ls-no-quota": "the Antigravity language server did not return a quota: {a}",
-
 	// CLI Proxy API (cpa.go). {a} is a field name or a host, never the key.
 	"cpa-url":        "MON_CPA_URL is not a valid loopback or HTTPS address, or MON_CPA_KEY is missing",
 	"cpa-down":       "no CLI Proxy API answered at the configured address",

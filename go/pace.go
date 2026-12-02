@@ -36,8 +36,11 @@ package main
 // asks once (see provCache.collect), so that is one call per provider per
 // process start.
 //
-// Local collectors — Codex's log, Antigravity's language server, CPA's own
-// credential listing — are not paced here: they cost nothing anyone meters.
+// Local collectors — Codex's log, CPA's own credential listing — are not
+// paced here: they cost nothing anyone meters.
+//
+// One vendor is asked only when a person asks, watched or not: Antigravity,
+// whose CLI is run for the reading (paceMark.pressOnly, antigravity.go).
 
 import (
 	"sync"
@@ -228,6 +231,9 @@ type paceMark struct {
 	id        string
 	forceSeen uint64
 	forcedAt  float64
+	// Asked only on a press (and by the cache's first ask, when it holds
+	// nothing): never on the floor, whether watched or in a reader.
+	pressOnly bool
 }
 
 // consume drops any press this cache has not honoured yet, without asking.
@@ -253,7 +259,7 @@ func (m *paceMark) due(t, fetchedAt, attemptedAt, retryFloor float64, hasLast bo
 			return true
 		}
 	}
-	if !watched() {
+	if m.pressOnly || !watched() {
 		return false
 	}
 	if hasLast && t-fetchedAt < quotaFloor {

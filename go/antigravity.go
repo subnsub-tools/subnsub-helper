@@ -1,68 +1,52 @@
 package main
 
-// Antigravity: the quota comes from the CLI's own report, or from a server
-// already running on this machine.
+// Antigravity: the quota comes from the CLI's own report, and from nothing
+// else.
 //
-// Antigravity (Google's agentic IDE and its CLI, agy, both built on Codeium's
-// language server — hence the `exa.language_server_pb` package name below)
-// keeps no quota on disk. Two things on the machine will answer the question,
-// and what each reading COSTS is the thing worth naming:
+// Antigravity (Google's agentic IDE and its CLI, agy) keeps no quota on disk.
+// The reading is `agy -p /usage --output-format json`: the CLI answers its own
+// /usage command in print mode and exits, with no model turn (num_turns 0,
+// zero tokens; verified against agy 1.3.4 on 2026-10-14). That is Amp's cost
+// rung exactly: the Google credential stays inside agy's own process, this
+// helper never opens the keychain item or token file it lives in, and the
+// only thing crossing into this program is text on a pipe.
 //
-//	Codex        a file on disk        no credential, no network, no process
-//	Antigravity  a loopback request    no credential, no network off this box
-//	             or a subprocess       no credential; the vendor's CLI answers
-//	Amp          a subprocess          no credential; the vendor's CLI answers
-//	Claude       an HTTPS request      we hold the credential and make the call
+// It is the only road, on purpose. Antigravity's Additional Terms (section 6,
+// rewritten 2026-12-01) permit running the unmodified harness through its
+// supported interfaces, headless mode included, and forbid using its
+// entitlements or credentials (such as OAuth tokens) in third-party software
+// outside the official runtime. Two roads that came before it were removed
+// on 2026-12-02 for that reason:
 //
-// The loopback request first: the IDE (and agy before 1.2.2) leaves a
-// language server listening on 127.0.0.1 that answers a Connect call, so
-// nothing is launched and the answer never leaves the machine except as the
-// percentages every other provider here also publishes. Since agy 1.2.2 the
-// CLI's server gates that call behind a CSRF token the CLI generates and never
-// exposes (CodexBar AntigravityProviderDescriptor.firstCSRFGatedVersion,
-// steipete/CodexBar@ed3c650e), and on macOS `ps` shows a CLI started from
-// PATH as a bare `agy`, which the matcher below cannot tell from any other
-// two-letter process — so where the CLI is installed, its own report is
-// asked for instead: `agy -p /usage --output-format json` prints the same
-// four buckets as JSON in about six seconds, with no model turn (num_turns
-// 0, zero tokens; verified against agy 1.3.4 on 2026-10-14). That is Amp's
-// cost rung exactly: the Google credential stays inside agy's own process,
-// we never open the keychain item or token file it lives in, and the only
-// thing crossing into this program is text on a pipe. The OAuth path CodexBar
-// also implements (cloudcode-pa.googleapis.com) remains deliberately NOT
-// implemented here, for the same reason the Amp bearer path is not: it would
-// mean holding a credential this helper currently never touches.
+//   - the table's local rung, which read agy's token file and asked Cloud
+//     Code's internal quota endpoint with it (adapters.json v15 drops the
+//     rung for older helpers as well);
+//   - the loopback probe, which took the IDE language server's CSRF token out
+//     of its command line and asked the server's internal quota method.
 //
-// The protocol was worked out from CodexBar's Antigravity provider, which is
-// where the credit for this integration belongs — see the README. It speaks
-// Connect (a POST with a JSON body to /<package>.<Service>/<Method>).
+// A machine running CLI Proxy API still has the proxy's own accounts read
+// through the proxy (cpa.go); that is the proxy's credential, not agy's, and
+// this file does not touch it.
 //
-// ON TLS: the loopback port serves a self-signed certificate, so verification
-// is switched off for it. That is not a hole being waved through — there is no
-// certificate authority that would ever sign 127.0.0.1 for a local process, so
-// there is nothing here that verification could check. What bounds the risk is
-// the DIAL, not the handshake: the address is a literal loopback IP, so the
-// connection cannot leave this machine no matter what the server presents. The
-// insecure setting is scoped to that transport and reachable from nowhere else.
+// And the CLI is run only when a person asks: a refresh pressed on the page,
+// or once when this process starts with nothing held — never on the
+// ten-minute floor a watched machine gives the other vendors (agCache below,
+// paceMark.pressOnly in pace.go).
+//
+// The report's shape was worked out from CodexBar's Antigravity provider,
+// which is where the credit for this integration belongs — see the README.
 
 import (
-	"bytes"
-	"crypto/tls"
 	"encoding/json"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
+	"runtime"
 	"strings"
 	"time"
 )
 
 const (
-	agTimeout = 4 * time.Second
 	// The CLI's report. `agy -p /usage` boots the CLI's language server, signs
 	// in with the token the CLI holds, asks Google and exits — about six
 	// seconds on a laptop; --print-timeout is the CLI's own cap on the turn,
@@ -71,84 +55,44 @@ const (
 	agyBinEnv       = "MON_AGY_BIN"
 	agyTimeout      = 45 * time.Second
 	agyPrintTimeout = "30s"
-	// A ceiling on the WHOLE collection, discovery included. One request is
-	// bounded at agTimeout, but a process may hold any number of listening
-	// sockets and they were being tried one after another while the cache
-	// mutex was held — so a single mis-matched process could stall this
-	// collector, every caller waiting on it, and the providers queued behind
-	// it. Two numbers rather than one: a hard deadline, and a cap on how many
-	// endpoints any one candidate is worth.
-	agBudget       = 8 * time.Second
-	agMaxEndpoints = 6
-	// The Connect endpoints, in the order they are tried. The first is the one
-	// that backs Antigravity's own Model Quota UI.
-	agQuotaPath  = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-	agStatusPath = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
-	// Bounded read: this is a local server, but "the endpoint is ours" is
-	// exactly the assumption worth not making.
-	agMaxBody = 512 * 1024
 )
 
-// The cache floor and the stale window are provhttp.go's — the CLI's report
-// is a process launched and a request to Google made on our behalf, so the
-// same reasoning as amp.go applies: a real call when a refresh is pressed or
-// on pace.go's floor while watched, the last answer served between. The
-// loopback probe is cheaper and could run more often, but two cadences for
-// one tile is a tile that changes meaning with how it was read.
-var agCache = provCache{pace: paceMark{id: "antigravity"}}
+// The cache floor and the stale window are provhttp.go's. pressOnly: the
+// report is a process launched and a request to Google made on the user's
+// behalf, so it is made when the user asks for it — a press, or the first
+// collection of a process holding nothing — and the last answer is served
+// between, whatever its age (recorded_at says when it was read).
+var agCache = provCache{pace: paceMark{id: "antigravity", pressOnly: true}}
 
 func collectAntigravity() Provider {
 	return agCache.collect(fetchAntigravity)
 }
 
 func fetchAntigravity() Provider {
-	p := Provider{ID: "antigravity", Name: "Antigravity", Source: "local-api", CapturedAt: now()}
-
-	cands := agCandidates()
-	var lastErr string
-	deadline := time.Now().Add(agBudget)
-	for _, c := range cands {
-		for i, ep := range c.eps {
-			if i >= agMaxEndpoints {
-				break
-			}
-			if time.Now().After(deadline) {
-				lastErr = "gave up before every port was tried"
-				break
-			}
-			groups, err := agAsk(ep, c.csrf)
-			if err != nil {
-				lastErr = err.Error()
-				continue
-			}
-			if lim := agLimits(groups); len(lim) > 0 {
-				p.OK = true
-				p.Limits = lim
-				p.RecordedAt = fp(now())
-				return p
-			}
-			lastErr = "no quota groups in the reply"
-		}
-	}
-
-	// No server answered — none listening, or the CLI's keeping its token to
-	// itself. Where the CLI is installed, its own report is the reading.
-	if bin := vendorBinary(agyBinEnv, vendorCandidates("agy")); bin != "" {
-		return fetchAgyReport(bin)
-	}
-	if len(cands) == 0 {
-		// Not running is the ordinary state on most machines, and it is not a
-		// failure of anything. Same wording as a missing CLI.
-		p.failWith("not-installed", "ls-none")
+	bin := vendorBinary(agyBinEnv, agyBinCandidates())
+	if bin == "" {
+		// Not installed is the ordinary state on most machines, and it is
+		// not a failure of anything.
+		p := Provider{ID: "antigravity", Name: "Antigravity", Source: "cli", CapturedAt: now()}
+		p.failWith("not-installed", "cli-missing", "agy")
 		return p
 	}
-	if lastErr == "" {
-		lastErr = "no listening port found"
+	return fetchAgyReport(bin)
+}
+
+// Where agy is looked for: the collectors' usual places, and the two more the
+// CLI inventory (clis.go) also looks in — /usr/bin, and agy.exe in
+// ~/.local/bin on Windows — so a CLI the card lists as installed is the one
+// read here. MON_AGY_BIN, when set, still decides alone (vendorBinary).
+func agyBinCandidates() []string {
+	out := vendorCandidates("agy")
+	if runtime.GOOS == "windows" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			out = append(out, filepath.Join(home, ".local", "bin", "agy.exe"))
+		}
+		return out
 	}
-	// The server was there and would not answer. Distinct from "not running",
-	// because the two want different things done about them.
-	p.failWith("unreachable", "ls-no-quota", lastErr)
-	return p
+	return append(out, "/usr/bin/agy")
 }
 
 /* ── the CLI's report ───────────────────────────────────────────────────
@@ -293,144 +237,15 @@ func parseAgyReport(p Provider, out string, exited bool) Provider {
 	return p
 }
 
-/* ── discovery ────────────────────────────────────────────────────────
-   One language server worth asking: its pid, the CSRF token out of its command
-   line (empty for the CLI, which exposes no such flag and needs none), and the
-   TCP ports it is listening on. How the three are found is platform-specific —
-   /proc on Linux, ps + lsof everywhere else — but what counts as a match is
-   not, so that lives here. */
-
-// One endpoint to try. The HOST travels with the port because the two are
-// not interchangeable: a server bound only to ::1 is unreachable at
-// 127.0.0.1, and keeping just the number silently turned every IPv6-only
-// install into "not running".
-type agEndpoint struct {
-	host string
-	port int
-}
-
-type agCandidate struct {
-	pid  int
-	csrf string
-	eps  []agEndpoint
-}
-
-// argv[0] basenames Antigravity's server ships under, across platforms and
-// builds. Matched on the basename rather than by substring so that a path
-// containing the word cannot promote an unrelated process.
-var agServerNames = map[string]bool{
-	"language_server":           true,
-	"language_server_macos":     true,
-	"language_server_macos_arm": true,
-	"language-server":           true,
-	"language_server_linux_x64": true,
-	"language_server_linux_arm": true,
-}
-
-// Is this argv an Antigravity language server?
-//
-// The bar is deliberately higher than "mentions the word". argv[0] is a string
-// a process chooses for itself and the rest of the command line is whatever
-// anyone typed, so a match here decides which local program this helper hands
-// a token to and believes about quota — the two failure modes being a Codeium
-// editor with a project called "antigravity" open, and a process that named
-// itself to be found.
-//
-// So the marker has to be the VALUE OF A FLAG we expect, not a substring of
-// the line: `--app_data_dir <path containing antigravity>` is what the real
-// server carries. The CLI shape stays path-anchored, and a bare `agy` is no
-// longer enough on its own — a two-letter argv[0] is the easiest thing in the
-// world to claim.
-//
-// This is one of two checks. The other is the caller's: the process must
-// belong to the same user this helper runs as.
-func agIsServer(argv []string) bool {
-	if len(argv) == 0 || argv[0] == "" {
-		return false
-	}
-	base := filepath.Base(argv[0])
-	exe := strings.ToLower(argv[0])
-
-	// The CLI, anchored to its own install path.
-	if strings.Contains(exe, "antigravity-cli") || strings.Contains(exe, "antigravity_cli") ||
-		(base == "agy" && strings.Contains(exe, "antigravity")) {
-		return true
-	}
-	if !agServerNames[base] {
-		return false
-	}
-	// The desktop app has shipped as Gemini.app since 2026-08 (CodexBar
-	// AntigravityStatusProbe, steipete/CodexBar@a2444e62ec), and its server
-	// runs out of the bundle: the bundle's path is the flag value's equal, a
-	// place only that app installs to.
-	if strings.Contains(exe, "/gemini.app/") || strings.Contains(exe, "\\gemini.app\\") {
-		return true
-	}
-	return agFlagNames(argv, "antigravity")
-}
-
-// Does a flag VALUE — not the line as a whole — contain this marker?
-// Accepts both `--flag value` and `--flag=value`, and only for the flags whose
-// value legitimately names the product's data directory.
-func agFlagNames(argv []string, marker string) bool {
-	want := map[string]bool{"--app_data_dir": true, "--app-data-dir": true,
-		"--extension_dir": true, "--ide_name": true}
-	for i, a := range argv {
-		name, inline, hasEq := strings.Cut(a, "=")
-		if !want[name] {
-			continue
-		}
-		v := inline
-		if !hasEq {
-			if i+1 >= len(argv) {
-				continue
-			}
-			v = argv[i+1]
-		}
-		if strings.Contains(strings.ToLower(v), marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// `--csrf_token X` or `--csrf_token=X`. Absent for the CLI, which needs none.
-func agCsrf(argv []string) string {
-	for i, a := range argv {
-		if a == "--csrf_token" && i+1 < len(argv) {
-			return agCleanToken(argv[i+1])
-		}
-		if v, ok := strings.CutPrefix(a, "--csrf_token="); ok {
-			return agCleanToken(v)
-		}
-	}
-	return ""
-}
-
-// It goes into a header, so anything that could split one is refused rather
-// than trimmed — a token with a newline in it is not a token.
-func agCleanToken(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" || len(s) > 200 {
-		return ""
-	}
-	for _, r := range s {
-		if r < 0x21 || r > 0x7e {
-			return ""
-		}
-	}
-	return s
-}
-
 /* ── the wire ─────────────────────────────────────────────────────────── */
 
 type agRemaining struct {
 	RemainingFraction *float64 `json:"remainingFraction"`
 }
 
-// One bucket, in every spelling the three sources of this summary use —
-// the server's Connect reply, Cloud Code's, and the CLI's own report
-// (CodexBar AntigravityQuotaSummaryParser, steipete/CodexBar@62acfd8ead):
+// One bucket, in every spelling the summary has been seen in — the CLI's
+// report, and the language server's and Cloud Code's replies this file once
+// read (CodexBar AntigravityQuotaSummaryParser, steipete/CodexBar@62acfd8ead):
 // `bucketId` or `id`, `displayName` or `name` — and the CLI's print report
 // spells the same fields in snake_case (`bucket_id`, `remaining_fraction`,
 // `reset_time`), which encoding/json does not fold into the camelCase names.
@@ -468,9 +283,9 @@ func (g *agGroup) label() string {
 	return g.Name
 }
 
-// Connect returns the response message at the top level; some builds wrap it
-// in `response`, the CLI's report in `summary`. All three are accepted
-// rather than guessed at.
+// The groups at the top level, or wrapped in `response` or `summary` as other
+// shapes of the same summary have them. All three are accepted rather than
+// guessed at.
 type agSummary struct {
 	Groups   []agGroup `json:"groups"`
 	Response *struct {
@@ -493,105 +308,6 @@ func (s *agSummary) groups() []agGroup {
 		return s.Summary.Groups
 	}
 	return nil
-}
-
-func agClient() *http.Client {
-	return &http.Client{
-		Timeout: agTimeout,
-		Transport: &http.Transport{
-			// The dial is pinned to loopback by the URL this transport is only
-			// ever used with; see the note at the top of this file for why
-			// verification is off and why that is bounded rather than blind.
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			DialContext:     (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-			// One request, then done. A keep-alive pool to a server that comes
-			// and goes with an IDE window is a pool of dead connections.
-			DisableKeepAlives: true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
-// The metadata every Connect call to this server carries. Deliberately fixed
-// strings: this identifies the CLIENT, and inventing a field to put the machine
-// or the user in would be the one thing this helper does not do.
-const agMeta = `{"metadata":{"ideName":"antigravity","extensionName":"antigravity",` +
-	`"locale":"en","ideVersion":"unknown"}}`
-
-func agAsk(ep agEndpoint, csrf string) ([]agGroup, error) {
-	client := agClient()
-	// The summary endpoint first; GetUserStatus is the older shape and is only
-	// asked when the first is absent, not when it merely says nothing.
-	for _, path := range []string{agQuotaPath, agStatusPath} {
-		body, err := agPost(client, ep, path, csrf)
-		if err != nil {
-			// A 404 means this build does not have that method; anything else
-			// means the server is there and unhappy, and trying the next path
-			// will not help.
-			if strings.Contains(err.Error(), "404") {
-				continue
-			}
-			return nil, err
-		}
-		var s agSummary
-		if err := json.Unmarshal(body, &s); err != nil {
-			continue
-		}
-		if groups := s.groups(); len(groups) > 0 {
-			return groups, nil
-		}
-	}
-	return nil, fmt.Errorf("no quota in the reply")
-}
-
-func agPost(client *http.Client, ep agEndpoint, path, csrf string) ([]byte, error) {
-	// JoinHostPort, so an IPv6 host is bracketed rather than producing an
-	// address that parses as something else entirely.
-	url := "https://" + net.JoinHostPort(ep.host, strconv.Itoa(ep.port)) + path
-	req, err := http.NewRequest("POST", url, bytes.NewReader([]byte(agMeta)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	if csrf != "" {
-		// The app and IDE servers require it; the CLI's exposes no such flag
-		// and needs none, which is why an empty token is not an error here.
-		req.Header.Set("X-Codeium-Csrf-Token", csrf)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		// Never the URL or the error's own text: this string is published, and
-		// a transport error can quote whatever it was handed.
-		return nil, fmt.Errorf("no answer on the local port")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if resp.StatusCode == 401 && csrf == "" {
-			// agy 1.2.2 and later gate their local server behind a CSRF
-			// token the CLI generates and never exposes (CodexBar
-			// AntigravityProviderDescriptor.firstCSRFGatedVersion,
-			// steipete/CodexBar@7d7c730185): a 401 from a tokenless ask is
-			// that, not a server that would not answer.
-			return nil, fmt.Errorf("local server answered 401 (agy 1.2.2+ keeps its token to itself)")
-		}
-		return nil, fmt.Errorf("local server answered %d", resp.StatusCode)
-	}
-	// One byte past the cap, so "too big" is DETECTED rather than silently
-	// becoming a shorter document. A prefix of a reply is not the reply, and a
-	// server that can make the first 512 KiB parse cleanly should not be able
-	// to hide the rest behind a truncation nobody noticed.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, agMaxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("could not read the reply")
-	}
-	if len(body) > agMaxBody {
-		return nil, fmt.Errorf("reply was too large")
-	}
-	return body, nil
 }
 
 /* ── the reading ──────────────────────────────────────────────────────── */
@@ -666,9 +382,8 @@ func agLimits(groups []agGroup) []Limit {
 }
 
 // The bucket id becomes this row's key, and the key is rendered in every
-// browser watching this account. What answers on that loopback port is a
-// server this helper authenticated in no way at all, so the id is accepted
-// only in the shape a real one has — letters, digits and separators — and
+// browser watching this account. What the CLI prints is another program's
+// output, so the id is accepted only in the shape a real one has — letters, digits and separators — and
 // anything else becomes the generic word rather than travelling.
 func agKey(bucketID string) string {
 	k := strings.ToLower(strings.TrimSpace(bucketID))
@@ -684,7 +399,7 @@ func agKey(bucketID string) string {
 }
 
 // The group name becomes the row's scope, and is free text from the same
-// unauthenticated source. Repaired rather than refused — it is the one field
+// output. Repaired rather than refused — it is the one field
 // here whose whole job is to be read by a human — but repaired against what
 // text can DO on a page rather than what it says: control characters, bidi
 // overrides that can make a label render as something it does not spell, and

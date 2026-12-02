@@ -257,82 +257,12 @@ func localFetch(ad *vendorAdapter, id string) Provider {
 // press that produced it. Calling the native collector then would find its
 // cache empty, or holding a press it never saw, and ask the vendor with
 // nobody pressing anything.
-// Two ways of handing over to the native road, named for the vendor shapes
-// that need them.
-type localMode int
-
-const (
-	// Hand over when the table READ the credential but could not read the
-	// answer (no-window, http-shape), and only in a collection that really
-	// asked: the native road reads the same credential and would say the
-	// same about a missing or expired one, and its cache is its own.
-	localOrNative localMode = iota
-	// Hand over on ANY failure of the table's FETCH, every collection: for a
-	// native road that needs no credential of ours (collectLocalElse).
-	localElseNative
-)
-
 func collectLocalOr(id string, native func() Provider) Provider {
-	return collectLocalWith(id, native, localOrNative)
-}
-
-// collectLocalElse is collectLocalOr for a vendor whose native road needs no
-// credential of ours at all. Antigravity's is its CLI's own report
-// (antigravity.go): agy refreshes its token itself, while the file this rung
-// reads holds the token as of the CLI's last run and expires an hour later,
-// and on macOS there is no file at all. So ANY failure of the table's road
-// hands over — a missing or expired file, a 401, a window it could not read
-// — and the native road is never worse off than before this rung existed,
-// while a fresh file still saves launching the CLI.
-func collectLocalElse(id string, native func() Provider) Provider {
-	return collectLocalWith(id, native, localElseNative)
-}
-
-// The table's road, then the native one by the mode's rule.
-func collectLocalWith(id string, native func() Provider, mode localMode) Provider {
 	ad := localAdapterFor(id)
 	if ad == nil {
 		return native()
 	}
-	var fetched *Provider
-	p, asked := localCacheFor(id).collectAsked(func() Provider {
-		r := localFetch(ad, id)
-		fetched = &r
-		return r
-	})
-	if mode == localElseNative && native != nil {
-		// The judgement is the FETCH's, not the served reading's. The cache
-		// serves a success up to half an hour old over a fresh failure, which
-		// is right for a vendor with one road; here a failure is the signal
-		// that the other road should answer, fresh, now — a token that
-		// expired since the last success, a 401. And the
-		// native road is asked every time the table's cannot stand, press or
-		// no press: it paces itself (its own provCache), so a press the
-		// table's 429 backoff consumed still reaches it, and a quiet
-		// collection costs it a cache read and nothing else.
-		failed := !p.OK || (asked && fetched != nil && !fetched.OK)
-		if !failed {
-			return p
-		}
-		n := native()
-		if n.OK {
-			// What the table did read stays: the plan chip, which the CLI's
-			// report has no call for. The gauge is the native road's own.
-			if n.PlanType == nil && p.PlanType != nil {
-				n.PlanType = p.PlanType
-			}
-			if n.RateLimitTier == nil && p.RateLimitTier != nil {
-				n.RateLimitTier = p.RateLimitTier
-			}
-			return n
-		}
-		if p.OK {
-			// The table's stale-but-real reading beats the native road's
-			// refusal, as it would with one road.
-			return p
-		}
-		return n
-	}
+	p, asked := localCacheFor(id).collectAsked(func() Provider { return localFetch(ad, id) })
 	if p.OK {
 		localFallbackSet(id, nil)
 		return p

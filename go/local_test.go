@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func writeCred(t *testing.T, rel string, doc any) string {
@@ -214,36 +213,10 @@ func TestLocalSenderFillsTheToken(t *testing.T) {
 	}
 }
 
-// agy's token file (Linux, and wherever the OS keyring is unavailable):
-// `{"token":{"access_token","token_type","refresh_token","expiry"},
-// "auth_method","id_token"}`, the expiry an RFC 3339 stamp with nanoseconds
-// and a zone offset, as the CLI writes it.
-func TestLocalPrepareReadsAgyTokenFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	ag := vendorOf(t, "antigravity")
-	if _, _, _, fail := localPrepare(ag, "antigravity"); fail == nil || fail.DetailCode != "creds-missing" || fail.DetailArg != "~/.gemini/antigravity-cli/antigravity-oauth-token" {
-		t.Errorf("missing file: %+v", fail)
-	}
-	future := time.Now().Add(50 * time.Minute).In(time.FixedZone("CST", 8*3600)).Format("2006-01-02T15:04:05.999999999-07:00")
-	writeCred(t, ".gemini/antigravity-cli/antigravity-oauth-token", map[string]any{
-		"token":       map[string]any{"access_token": "tok-agy", "token_type": "Bearer", "refresh_token": "never-read", "expiry": future},
-		"auth_method": "consumer", "id_token": "eyJ.never.read"})
-	_, token, account, fail := localPrepare(ag, "antigravity")
-	if fail != nil || token != "tok-agy" || account != "" {
-		t.Fatalf("agy prepare: %q %q %+v", token, account, fail)
-	}
-	writeCred(t, ".gemini/antigravity-cli/antigravity-oauth-token", map[string]any{
-		"token": map[string]any{"access_token": "tok-agy", "expiry": "2026-10-14T10:47:58.177583237+08:00"}})
-	if _, _, _, fail := localPrepare(ag, "antigravity"); fail == nil || fail.DetailCode != "creds-expired" || fail.DetailArg != "agy" {
-		t.Errorf("expired (the CLI refreshes it on its next run, never this): %+v", fail)
-	}
-}
-
-// The local channel asks for the quota without a project — Google answers
-// retrieveUserQuotaSummary without one (verified 2026-10-14) and agy's file
-// names none — while the proxy's request keeps the project its credential
-// carries. One quota call per channel, never both.
-func TestLocalAntigravityAsksTheQuotaWithoutAProject(t *testing.T) {
+// The proxy's channel asks for the quota with the project its credential
+// carries, once. It is the only channel the antigravity row has: no helper
+// reads agy's own token (antigravity.go).
+func TestCPAAntigravityAsksTheQuotaWithItsProject(t *testing.T) {
 	ag := vendorOf(t, "antigravity")
 	quota := `{"groups":[{"displayName":"Gemini Models","buckets":[
 	  {"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","window":"weekly","resetTime":"2026-10-15T01:15:46Z","remainingFraction":0.6895451},
@@ -251,8 +224,7 @@ func TestLocalAntigravityAsksTheQuotaWithoutAProject(t *testing.T) {
 	assist := `{"currentTier":{"id":"free-tier","name":"Antigravity"}}`
 	var bodies []string
 	send := func(method, target string, header map[string]string, data string) (int, []byte, *Provider) {
-		// The channel's sender fills $TOKEN$ (localSender; the proxy for the
-		// CPA rung) — the table hands it on as written.
+		// The proxy fills $TOKEN$ — the table hands it on as written.
 		if header["Authorization"] != "Bearer $TOKEN$" {
 			t.Errorf("the token placeholder was not handed on: %q", header["Authorization"])
 		}
@@ -266,141 +238,19 @@ func TestLocalAntigravityAsksTheQuotaWithoutAProject(t *testing.T) {
 		t.Errorf("unexpected call %s", target)
 		return 404, nil, nil
 	}
-	p := adapterFetch(Provider{ID: "antigravity", Name: "Antigravity", Source: "api"}, ag,
-		map[string]any{"token": map[string]any{"access_token": "tok-agy"}}, "local", send)
+	p := adapterFetch(Provider{ID: "antigravity", Name: "Antigravity", Source: "cpa"}, ag,
+		map[string]any{"access_token": "tok-cpa", "project_id": "persuasive-truth-c8gvj"}, "cpa", send)
 	// free-tier beside a measured, enabled 5h bucket is Cloud Code's generic
 	// tier on a paid account, not the plan: no plan rather than Free (adapters
 	// v14, CodexBar f50cd6cee4 — TestAntigravityFreeBesideAFiveHourWindow).
 	if !p.OK || len(p.Limits) != 2 || p.PlanType != nil {
-		t.Fatalf("local reading: %+v", p)
+		t.Fatalf("proxy reading: %+v", p)
 	}
-	if len(bodies) != 1 || bodies[0] != "{}" {
-		t.Errorf("the local channel asks once, with no project: %q", bodies)
+	if len(bodies) != 1 || bodies[0] != `{"project":"persuasive-truth-c8gvj"}` {
+		t.Errorf("the proxy's channel asks once, with the project: %q", bodies)
 	}
 	if p.Limits[0].Key != "gemini-weekly" || p.Limits[0].UsedPercent != 31.05 || p.Limits[0].Scope == nil || *p.Limits[0].Scope != "Gemini Models" {
 		t.Errorf("weekly: %+v", p.Limits[0])
-	}
-	bodies = nil
-	p = adapterFetch(Provider{ID: "antigravity", Name: "Antigravity", Source: "cpa"}, ag,
-		map[string]any{"access_token": "tok-cpa", "project_id": "persuasive-truth-c8gvj"}, "cpa", send)
-	if !p.OK || len(bodies) != 1 || bodies[0] != `{"project":"persuasive-truth-c8gvj"}` {
-		t.Errorf("the proxy's channel carries the project: %q %+v", bodies, p)
-	}
-}
-
-// Antigravity hands over on ANY failure of the table's road: its native road
-// needs no credential (the CLI refreshes its own), so a missing or stale file
-// must not cost the reading the old code got.
-func TestCollectLocalElseHandsOverOnAnyFailure(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	calls := 0
-	native := func() Provider { calls++; return Provider{ID: "antigravity", OK: true, Source: "cli", Name: "native"} }
-	localCache.Lock()
-	saved := localCache.per
-	localCache.per = nil
-	localCache.Unlock()
-	localFallbackSet("antigravity", nil)
-	t.Cleanup(func() {
-		localCache.Lock()
-		localCache.per = saved
-		localCache.Unlock()
-		localFallbackSet("antigravity", nil)
-	})
-	// No file: collectLocalOr would report "not signed in"; this hands over.
-	p := collectLocalElse("antigravity", native)
-	if !p.OK || p.Name != "native" || calls != 1 {
-		t.Fatalf("missing file must hand over: calls=%d %+v", calls, p)
-	}
-	// An expired file: the same.
-	localCache.Lock()
-	localCache.per = nil
-	localCache.Unlock()
-	writeCred(t, ".gemini/antigravity-cli/antigravity-oauth-token", map[string]any{
-		"token": map[string]any{"access_token": "tok-agy", "expiry": "2026-10-14T10:47:58.177583237+08:00"}})
-	p = collectLocalElse("antigravity", native)
-	if !p.OK || p.Name != "native" || calls != 2 {
-		t.Fatalf("expired file must hand over: calls=%d %+v", calls, p)
-	}
-	// And collectLocalOr keeps its narrower rule for the vendors that have it.
-	localCache.Lock()
-	localCache.per = nil
-	localCache.Unlock()
-	kimiCalls := 0
-	p = collectLocalOr("kimi", func() Provider { kimiCalls++; return Provider{ID: "kimi", OK: true} })
-	if p.OK || p.DetailCode != "creds-missing" || kimiCalls != 0 {
-		t.Errorf("collectLocalOr unchanged: calls=%d %+v", kimiCalls, p)
-	}
-}
-
-// A success the table once had must not paper over a token that has since
-// expired: the cache serves that success for half an hour, and the
-// judgement is the fetch's — a press finds the CLI's report, fresh, not the
-// table's reading from before the token lapsed.
-func TestCollectLocalElseJudgesTheFetchNotTheServedReading(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	paceDaemon(t)
-	calls := 0
-	native := func() Provider { calls++; return Provider{ID: "antigravity", OK: true, Source: "cli", Name: "native"} }
-	stale := Provider{ID: "antigravity", OK: true, Source: "api", Name: "table", PlanType: sp("Pro"), RecordedAt: fp(now() - 200)}
-	localCache.Lock()
-	saved := localCache.per
-	localCache.per = map[string]*provCache{"antigravity": {last: &stale, fetchedAt: now() - 200, attemptedAt: now() - 200, pace: paceMark{id: "antigravity"}}}
-	localCache.Unlock()
-	t.Cleanup(func() {
-		localCache.Lock()
-		localCache.per = saved
-		localCache.Unlock()
-	})
-	writeCred(t, ".gemini/antigravity-cli/antigravity-oauth-token", map[string]any{
-		"token": map[string]any{"access_token": "tok-agy", "expiry": "2026-10-14T10:47:58.177583237+08:00"}})
-	// Not due: the table's success stands, nothing is fetched or asked.
-	p := collectLocalElse("antigravity", native)
-	if !p.OK || p.Name != "table" || calls != 0 {
-		t.Fatalf("held success: calls=%d %+v", calls, p)
-	}
-	// A press: the fetch finds the token expired; the cache would serve the
-	// old success, the judgement hands over — and the plan chip the table
-	// read rides along.
-	quotaForce()
-	p = collectLocalElse("antigravity", native)
-	if !p.OK || p.Name != "native" || calls != 1 || p.PlanType == nil || *p.PlanType != "Pro" {
-		t.Fatalf("expired since the last success must hand over: calls=%d %+v", calls, p)
-	}
-}
-
-// The table's 429 backoff consumes presses and serves its refusal; the
-// native road is asked regardless — it paces itself — so a reading the CLI
-// can give is not held behind a vendor that is saying no to the table.
-func TestCollectLocalElseAsksNativeWhileTheTableCools(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	paceDaemon(t)
-	calls := 0
-	native := func() Provider { calls++; return Provider{ID: "antigravity", OK: true, Source: "cli", Name: "native"} }
-	limited := Provider{ID: "antigravity"}
-	limited.failWith("rate-limited", "http-429")
-	localCache.Lock()
-	saved := localCache.per
-	localCache.per = map[string]*provCache{"antigravity": {fail: &limited, attemptedAt: now() - 10, coolUntil: now() + 600, strikes: 1, pace: paceMark{id: "antigravity"}}}
-	localCache.Unlock()
-	t.Cleanup(func() {
-		localCache.Lock()
-		localCache.per = saved
-		localCache.Unlock()
-	})
-	for i := 1; i <= 2; i++ {
-		p := collectLocalElse("antigravity", native)
-		if !p.OK || p.Name != "native" || calls != i {
-			t.Fatalf("round %d: the native road must be asked while the table cools: calls=%d %+v", i, calls, p)
-		}
-	}
-	// The native road's refusal does not displace a table reading still held.
-	localCache.Lock()
-	held := Provider{ID: "antigravity", OK: true, Source: "api", Name: "table"}
-	localCache.per["antigravity"] = &provCache{last: &held, fetchedAt: now() - 300, fail: &limited, attemptedAt: now() - 10, coolUntil: now() + 600, pace: paceMark{id: "antigravity"}}
-	localCache.Unlock()
-	refusing := func() Provider { f := Provider{ID: "antigravity"}; f.failWith("not-installed", "ls-none"); return f }
-	if p := collectLocalElse("antigravity", refusing); !p.OK || p.Name != "table" {
-		t.Fatalf("stale-but-real beats the native refusal: %+v", p)
 	}
 }
 

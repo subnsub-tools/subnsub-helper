@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "min_helper": "2026.10.14.2",
   "_": [
     "The quota adapters behind the CPA rung — see adapter.go for the vocabulary.",
@@ -50,7 +50,12 @@
     "darwin/arm64 — Cloud Code withholds newer models from clients under 2.23.0 (CPAMC 91b47855bf, CLIProxyAPI's floor). Claude's",
     "usage asks Accept: application/json (CPAMC b41c23890c). Antigravity's plan: standard-tier is Paid, and `unless_window` (the",
     "helper after 2026.10.18.5) drops a Free that a measured 5h window contradicts — Cloud Code can say free-tier for a paid",
-    "account, and five-hour quota is paid-only (CodexBar f50cd6cee4); a helper before the key shows the Free it always did. No new host."
+    "account, and five-hour quota is paid-only (CodexBar f50cd6cee4); a helper before the key shows the Free it always did. No new host.",
+    "v15 (2026.10.14.2 keeps reading it): Antigravity has no local rung. No helper reads agy's token file or asks Cloud Code with",
+    "it: Antigravity's Additional Terms (section 6, rewritten 2026-12-01) forbid using its credentials, such as OAuth tokens, in",
+    "third-party software outside the official runtime. With no `credential`, an older helper goes straight to its native road",
+    "(the CLI's own /usage report; before the helper of 2026-12-02, the IDE's local server first). The proxy's channel is unchanged.",
+    "No new key, no new host."
   ],
   "vendors": {
     "claude": {
@@ -563,22 +568,6 @@
           "channel": "cpa"
         },
         {
-          "id": "quota",
-          "method": "POST",
-          "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-          "fallback_urls": [
-            "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
-            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
-          ],
-          "headers": {
-            "Authorization": "Bearer $TOKEN$",
-            "Content-Type": "application/json",
-            "User-Agent": "antigravity/hub/2.23.0 darwin/arm64"
-          },
-          "body": "{}",
-          "channel": "local"
-        },
-        {
           "id": "assist",
           "method": "POST",
           "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
@@ -591,14 +580,6 @@
           "optional": true
         }
       ],
-      "credential": {
-        "files": [
-          "~/.gemini/antigravity-cli/antigravity-oauth-token"
-        ],
-        "token": "token.access_token",
-        "expires": "token.expiry",
-        "signin": "agy"
-      },
       "windows": [
         {
           "from": "quota",

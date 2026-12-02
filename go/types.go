@@ -423,10 +423,9 @@ var collectors = []struct {
 	fn func() Provider
 }{
 	{"codex", collectCodex},
-	// Antigravity: the table's local rung where agy left its token file
-	// (Linux), and behind it — on any failure, collectLocalElse — the
-	// loopback probe or the CLI's own report.
-	{"antigravity", func() Provider { return collectLocalElse("antigravity", collectAntigravity) }},
+	// Antigravity: the CLI's own report and nothing else — never its token
+	// (antigravity.go).
+	{"antigravity", collectAntigravity},
 	{"amp", collectAmp},
 	// Claude, Kimi and Grok read by the table (local.go) when it knows their
 	// credential file, and by their native collector otherwise or when the

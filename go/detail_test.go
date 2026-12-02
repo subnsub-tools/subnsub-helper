@@ -142,6 +142,11 @@ func TestPanelTranslatesEveryDetailCode(t *testing.T) {
 		delete(keys, code)
 		_ = key
 	}
+	// Helpers before 2026-12-02 still send these (Antigravity's
+	// language-server probe, since removed); the panel keeps translating them.
+	for _, code := range []string{"ls-none", "ls-no-quota"} {
+		delete(keys, code)
+	}
 	for code := range keys {
 		t.Errorf("monitor.js translates %q, which no helper sends", code)
 	}

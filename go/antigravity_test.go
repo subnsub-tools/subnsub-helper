@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -110,42 +113,6 @@ func TestAgResetAcceptsEveryUnitItIsSentIn(t *testing.T) {
 	}
 }
 
-// The process matcher decides whether this collector talks to something at
-// all, so the two directions both get a test: a real server matches, and
-// anything that merely mentions the word does not.
-func TestAgIsServerNeedsMoreThanTheWord(t *testing.T) {
-	yes := [][]string{
-		{"/opt/Antigravity/resources/app/extensions/language_server", "--app_data_dir", "/home/x/.antigravity", "--csrf_token", "abc123"},
-		{"/opt/Antigravity/language_server", "--app_data_dir=/home/x/.antigravity"},
-		{"/home/x/.antigravity-cli/bin/server", "--port", "0"},
-		{"/opt/antigravity/bin/agy", "serve"},
-	}
-	for _, argv := range yes {
-		if !agIsServer(argv) {
-			t.Fatalf("should have matched: %v", argv)
-		}
-	}
-	no := [][]string{
-		{"/usr/bin/grep", "-r", "antigravity", "."},
-		{"/opt/windsurf/language_server", "--app_data_dir", "/home/x/.windsurf"},
-		{"/usr/bin/vim", "antigravity_notes.md"},
-		// The marker has to be a FLAG VALUE. Another Codeium-derived editor
-		// with a project called "antigravity" open is the realistic version of
-		// this, and it used to match on the word alone.
-		{"/opt/windsurf/language_server", "--app_data_dir", "/home/x/.windsurf", "--folder", "/home/x/src/antigravity"},
-		// argv[0] is whatever a process says it is, so a two-letter name is
-		// not identity on its own.
-		{"/tmp/agy", "serve"},
-		{},
-		{""},
-	}
-	for _, argv := range no {
-		if agIsServer(argv) {
-			t.Fatalf("should NOT have matched: %v", argv)
-		}
-	}
-}
-
 // A fraction outside [0,1] is a protocol change or a bad reading, and clamping
 // it would dress both up as a confident number — -1 saturating to "100% used"
 // looks exactly like a genuinely exhausted quota.
@@ -164,8 +131,8 @@ func TestAgLimitsRefusesFractionsOutsideTheRange(t *testing.T) {
 	}
 }
 
-// key and scope are rendered in every browser watching the account, and the
-// server they came from was authenticated in no way at all.
+// key and scope are rendered in every browser watching the account, and they
+// come from another program's output.
 func TestAgKeyAndScopeAreSafeToPublish(t *testing.T) {
 	if got := agKey("FIVE_HOUR"); got != "five_hour" {
 		t.Fatalf("ordinary id: %q", got)
@@ -180,23 +147,6 @@ func TestAgKeyAndScopeAreSafeToPublish(t *testing.T) {
 	// something it does not spell has to go.
 	if got := agScope("Gemini\u202e Models\u0007"); got != "Gemini Models" {
 		t.Fatalf("scope not cleaned: %q", got)
-	}
-}
-
-// The token goes into an HTTP header, so anything that could split one is
-// refused rather than trimmed.
-func TestAgCsrfRefusesAnythingHeaderUnsafe(t *testing.T) {
-	if got := agCsrf([]string{"srv", "--csrf_token", "abc123"}); got != "abc123" {
-		t.Fatalf("space form: %q", got)
-	}
-	if got := agCsrf([]string{"srv", "--csrf_token=xyz789"}); got != "xyz789" {
-		t.Fatalf("equals form: %q", got)
-	}
-	if got := agCsrf([]string{"srv", "--csrf_token", "bad\r\nX-Evil: 1"}); got != "" {
-		t.Fatalf("header injection accepted: %q", got)
-	}
-	if got := agCsrf([]string{"srv"}); got != "" {
-		t.Fatalf("absent: %q", got)
 	}
 }
 
@@ -294,13 +244,95 @@ func TestAgWindowStatedBeatsTheID(t *testing.T) {
 	}
 }
 
-// The desktop app ships as Gemini.app since 2026-08 (CodexBar
-// AntigravityStatusProbe, @a2444e62ec): its server's path is identity enough.
-func TestAgIsServerKnowsTheGeminiBundle(t *testing.T) {
-	if !agIsServer([]string{"/applications/gemini.app/contents/resources/bin/language_server", "--csrf_token", "abc"}) {
-		t.Fatal("the Gemini.app bundle's server should match")
+// Antigravity is asked only when a person asks: the empty cache's first ask
+// and a press. Never on the floor — not while the relay says the dashboard
+// is watched, not in a CLI mode run by hand.
+func TestAntigravityIsAskedOnlyOnAPress(t *testing.T) {
+	if !agCache.pace.pressOnly || agCache.pace.id != "antigravity" {
+		t.Fatalf("the collector's cache must be press-only: %+v", agCache.pace)
 	}
-	if agIsServer([]string{"/applications/gemini.app/contents/resources/bin/other_tool", "--csrf_token", "abc"}) {
-		t.Fatal("only the server's own name, even in the bundle")
+	paceDaemon(t)
+	c := &provCache{pace: paceMark{id: "antigravity", pressOnly: true}}
+	calls := 0
+	ok := func() Provider { calls++; return Provider{ID: "antigravity", OK: true} }
+	c.collect(ok) // the first, empty-cache ask
+	if calls != 1 {
+		t.Fatalf("an empty cache asks once: %d", calls)
+	}
+	c.fetchedAt -= 86400
+	c.attemptedAt -= 86400
+	noteWatched(true)
+	c.collect(ok)
+	paceAlways()
+	c.collect(ok)
+	if calls != 1 {
+		t.Fatalf("watched or a reader, past the floor, must still not ask: %d", calls)
+	}
+	quotaForceOne("antigravity")
+	c.collect(ok)
+	if calls != 2 {
+		t.Fatalf("a press on its tile must ask: %d", calls)
+	}
+	c.pace.forcedAt -= quotaForceGap + 1
+	quotaForce()
+	c.collect(ok)
+	if calls != 3 {
+		t.Fatalf("a press on the machine's button must ask: %d", calls)
+	}
+	c.collect(ok)
+	if calls != 3 {
+		t.Errorf("one press is one ask: %d", calls)
+	}
+}
+
+// The CLI is the only road: the built-in table gives Antigravity no local
+// rung (no credential file, no local-channel request), so nothing here reads
+// agy's token; and without agy the answer is "not installed", with nothing
+// else tried.
+func TestAntigravityReadsNoCredential(t *testing.T) {
+	set, err := parseAdapters(builtinAdaptersJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad := set.Vendors["antigravity"]
+	if ad == nil {
+		t.Fatal("the proxy's rung still needs the antigravity row")
+	}
+	if ad.Credential != nil {
+		t.Errorf("the antigravity row names a credential: %+v", ad.Credential)
+	}
+	for _, r := range ad.Requests {
+		if r.Channel == "local" {
+			t.Errorf("the antigravity row has a local-channel request: %s", r.ID)
+		}
+	}
+	if localAdapterFor("antigravity") != nil {
+		t.Error("the local rung must not know antigravity")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(agyBinEnv, filepath.Join(t.TempDir(), "agy"))
+	p := fetchAntigravity()
+	if p.OK || p.Error != "not-installed" || p.DetailCode != "cli-missing" || p.DetailArg != "agy" || p.Source != "cli" {
+		t.Errorf("no agy: %+v", p)
+	}
+}
+
+// agy is looked for where the CLI inventory looks too, so a CLI the card
+// lists is the one the reading runs.
+func TestAgyBinCandidatesMatchTheInventory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	c := agyBinCandidates()
+	if runtime.GOOS == "windows" {
+		if !slices.Contains(c, filepath.Join(home, ".local", "bin", "agy.exe")) {
+			t.Errorf("agy.exe in ~/.local/bin is missing: %q", c)
+		}
+		return
+	}
+	for _, want := range []string{filepath.Join(home, ".local", "bin", "agy"), "/usr/local/bin/agy", "/usr/bin/agy"} {
+		if !slices.Contains(c, want) {
+			t.Errorf("%s is missing: %q", want, c)
+		}
 	}
 }

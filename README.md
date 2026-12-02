@@ -224,14 +224,15 @@ The machine's own node key, pre-shared key and region are generated on the machi
 
 ## Supported providers
 
-The helper collects AI coding quotas across four collection methods, plus custom quota scripts:
+The helper collects AI coding quotas using three methods, plus custom quota scripts:
 
 | Collection method | Providers | How it works | Credentials read by helper |
 |---|---|---|---|
-| **Vendor CLI** | Codex (`codex app-server`, JSON-RPC over stdio), Amp (`amp usage`), Kiro (`kiro-cli chat --no-interactive /usage`) | Runs the official CLI and parses its output; network requests are made by the vendor CLI itself, except that before running `kiro-cli` the helper sends one credential-less `HEAD` to each of `codewhisperer.us-east-1.amazonaws.com` and `q.eu-central-1.amazonaws.com` and skips the CLI when neither answers (offline, `kiro-cli` opens sign-in pages in a browser) | None |
-| **Loopback server** | Antigravity (IDE language server, or `agy -p /usage` CLI fallback) | Connects to the local language server on `127.0.0.1` using its process `--csrf_token` (or falls back to `~/.gemini/antigravity-cli` / `agy` on Linux) | Local token only; nothing sent to third parties |
+| **Vendor CLI** | Codex (`codex app-server`, JSON-RPC over stdio), Amp (`amp usage`), Kiro (`kiro-cli chat --no-interactive /usage`), Antigravity (`agy -p /usage --output-format json`) | Runs the official CLI and parses its output; network requests are made by the vendor CLI itself, except that before running `kiro-cli` the helper sends one credential-less `HEAD` to each of `codewhisperer.us-east-1.amazonaws.com` and `q.eu-central-1.amazonaws.com` and skips the CLI when neither answers (offline, `kiro-cli` opens sign-in pages in a browser) | None |
 | **Local credential file** | Claude Code (`~/.claude/.credentials.json` or macOS Keychain), GitHub Copilot (`~/.config/github-copilot/apps.json`), Kimi (`~/.kimi-code/credentials/kimi-code.json`), Grok (`~/.grok/auth.json`), Kilo (`~/.local/share/kilo/auth.json`) | Reads the access token stored by the CLI and queries the vendor's official usage endpoint directly (read-only) | Held in memory for a single HTTPS request to the vendor |
 | **CLI Proxy API** | Any credential managed by CLI Proxy API | Queries the proxy's local management API (see [CLI Proxy API](#cli-proxy-api)) | Proxy management key only |
+
+For **Antigravity**, apart from accounts held by CLI Proxy API, the CLI is the only source: the helper (2026.12.02.2 and later) never reads Antigravity's sign-in token and never connects to its local language server, as Antigravity's terms (2026-12-01) permit running the unmodified CLI headless but not using its credentials in other software. `agy` runs only on manual refresh or once when the helper starts, never on the ten-minute automatic schedule.
 
 For **Codex**, if no executable Codex binary is available, the helper falls back to reading the latest rate-limit envelope recorded in `~/.codex/sessions/**/rollout-*.jsonl`. From `~/.codex/auth.json`, only the non-secret `id_token` claims (email and account ID) are decoded to label the account; `access_token` and `refresh_token` are never parsed.
 
