@@ -1040,6 +1040,10 @@ type filesArgs struct {
 	Force bool     `json:"force"`
 	Keys  []string `json:"keys"`
 	Local int      `json:"local"`
+	// storage-scan, storage-status, storage-stop (storage.go): Path is the
+	// volume or folder walked, In the folder whose list is asked for;
+	// storage-clean, storage-cleaned: ID is what to clear; storage-trash:
+	// Path, with M and Mode ("dir" or "file") as the scan gave them.
 	// serve-port (serve.go): the address the program at Local listens on,
 	// as ports-list gave it.
 	Addr string `json:"addr"`
@@ -1135,6 +1139,14 @@ func runFilesCommand(c consoleCmd, peer key.NodePublic, hasPeer bool, signer ed2
 	case "ports-list", "procs-list", "ports-end", "ports-icons", "ports-stop-container":
 		// The Ports view (ports.go).
 		body, code := runPortsCommand(c.Target, arg)
+		if code != "" {
+			res.Error = code
+			return res
+		}
+		out = body
+	case "storage-volumes", "storage-scan", "storage-status", "storage-stop", "storage-clean", "storage-cleaned", "storage-trash":
+		// The Storage Manager (storage.go).
+		body, code := runStorageCommand(c.Target, arg)
 		if code != "" {
 			res.Error = code
 			return res

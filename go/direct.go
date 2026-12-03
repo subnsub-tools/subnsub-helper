@@ -887,6 +887,11 @@ func directCapsFor(r *http.Request) []string {
 					if portsSupported() {
 						caps = append(caps, transport.CapPorts, transport.CapProcs)
 					}
+					// What fills its volumes, and what of it can be cleared
+					// (storage.go), where they can be read.
+					if storageSupported() {
+						caps = append(caps, transport.CapStorage)
+					}
 					// out's History on this Mac (put_history.go), where
 					// out is.
 					if putSupported && putHere() {

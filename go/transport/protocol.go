@@ -214,6 +214,9 @@ const (
 	// CapProcs: it lists every program, with the processor each is using
 	// (helper procs.go, procs-list), for the Task Manager; the same grant.
 	CapProcs = "procs"
+	// CapStorage: the Storage Manager may walk this machine's volumes and
+	// clear the places it knows (helper storage.go); the same grant.
+	CapStorage = "storage"
 )
 
 // Frame is the envelope. Body is kept as raw JSON so a router can dispatch on
