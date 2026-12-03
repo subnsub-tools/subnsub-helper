@@ -33,7 +33,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/gob"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -57,6 +61,11 @@ const (
 	storageScanTime = 30 * time.Minute // a walk gives up here, with what it has
 	storageKept     = 6                // finished scans remembered
 	storageKeptFor  = 12 * time.Hour
+	storageOpenWait = 3 * time.Second // a folder that does not open by then is left: the system may be waiting for a person
+	storageWaitsMax = 12              // …and after this many the walk ends with what it has
+	storageQuietGap = 2 * time.Millisecond
+	storageStale    = 24 * time.Hour // a kept scan this old is made again in the background
+	storageTick     = 30 * time.Minute
 	storageLinksMax = 1 << 21
 	storageDepthMax = 512 // folders inside folders: each holds a file open while its own are read
 	storageDockerDf = 30 * time.Second
@@ -92,6 +101,7 @@ type stNode struct {
 	Mod      int64
 	Dir      bool
 	Denied   bool
+	Guard    bool // not opened: the system would ask a person for permission
 	Thin     bool
 	Kids     []*stNode
 	RestN    int
@@ -136,6 +146,17 @@ type stScan struct {
 	denied atomic.Int64
 	curMu  sync.Mutex
 	cur    string
+	// What the walk has so far, for whoever asks while it runs (curMu).
+	liveRows []storageRow
+	liveCats [stCats]int64
+
+	quiet   bool // made in the background: slowly, and shown only once it is whole
+	gaveUp  bool // too many folders did not open: the walk ended early
+	dev     uint64
+	devOK   bool
+	guard   map[string]bool
+	guarded []string
+	waits   int
 
 	// Written by the walk alone until state leaves running.
 	tree  *stNode
@@ -156,7 +177,10 @@ type stScan struct {
 var storageScans = struct {
 	sync.Mutex
 	m map[string]*stScan
-}{m: map[string]*stScan{}}
+	// quiet: the background's scan, which takes the place of what is kept only once it is whole.
+	quiet *stScan
+	tried map[string]time.Time
+}{m: map[string]*stScan{}, tried: map[string]time.Time{}}
 
 type storageVolume struct {
 	Path  string `json:"path"`
@@ -174,20 +198,26 @@ type storageRow struct {
 	Mod    int64  `json:"m,omitempty"`
 	Dir    bool   `json:"d,omitempty"`
 	Denied bool   `json:"x,omitempty"`
+	// Guard: not opened, because the system would ask a person to allow it.
+	Guard bool `json:"g,omitempty"`
 	// Open: it keeps a list of its own.
 	Open bool `json:"o,omitempty"`
 }
 
 type storageStatus struct {
-	V     int    `json:"v"`
-	OS    string `json:"os"`
-	Home  string `json:"home,omitempty"`
-	Root  string `json:"root"`
-	State string `json:"state"`
-	Start int64  `json:"start,omitempty"`
-	At    int64  `json:"at,omitempty"`
-	Bytes int64  `json:"bytes"`
-	Files int64  `json:"files"`
+	// Live: the scan still runs, and rows and cats are what it has so far.
+	// Guarded: the folders left unopened for want of a person's permission.
+	Live    bool     `json:"live,omitempty"`
+	Guarded []string `json:"guarded,omitempty"`
+	V       int      `json:"v"`
+	OS      string   `json:"os"`
+	Home    string   `json:"home,omitempty"`
+	Root    string   `json:"root"`
+	State   string   `json:"state"`
+	Start   int64    `json:"start,omitempty"`
+	At      int64    `json:"at,omitempty"`
+	Bytes   int64    `json:"bytes"`
+	Files   int64    `json:"files"`
 	// Denied: folders that could not be read.
 	Denied int64  `json:"denied,omitempty"`
 	Cur    string `json:"cur,omitempty"`
@@ -210,6 +240,7 @@ func runStorageCommand(op string, arg filesArgs) (any, string) {
 	if !storageSupported() {
 		return nil, "unsupported"
 	}
+	storageBackground()
 	switch op {
 	case "storage-volumes":
 		return map[string]any{"v": 1, "os": runtime.GOOS, "volumes": storageVolumeList(), "at": time.Now().Unix()}, ""
@@ -261,7 +292,10 @@ func storageRootArg(p string) (string, string) {
 	return filepath.Clean(p), ""
 }
 
-func storageStart(raw string) (any, string) {
+func storageStart(raw string) (any, string) { return storageStartAs(raw, false) }
+
+func storageStartAs(raw string, quiet bool) (any, string) {
+	storageBackground()
 	root, code := storageRootArg(raw)
 	if code != "" {
 		return nil, code
@@ -280,13 +314,31 @@ func storageStart(raw string) (any, string) {
 			return nil, "busy"
 		}
 	}
-	storageForget(root)
-	ctx, cancel := context.WithTimeout(context.Background(), storageScanTime)
-	s := &stScan{root: root, start: time.Now(), state: "running", cancel: cancel}
+	if q := storageScans.quiet; q != nil {
+		if quiet {
+			return nil, "busy"
+		}
+		// A person's scan does not wait for the background's.
+		q.cancel()
+	}
+	if !quiet {
+		storageForget(root)
+	}
+	limit := storageScanTime
+	if quiet {
+		limit *= 6
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	s := &stScan{root: root, start: time.Now(), state: "running", cancel: cancel, quiet: quiet}
 	if t, f, ok := storageSpace(root); ok {
 		s.total, s.free = t, f
 	}
-	storageScans.m[root] = s
+	s.dev, s.devOK = storageDevOf(root)
+	if quiet {
+		storageScans.quiet = s
+	} else {
+		storageScans.m[root] = s
+	}
 	go s.run(ctx)
 	return map[string]any{"root": root, "state": "running"}, ""
 }
@@ -323,6 +375,7 @@ func (s *stScan) run(ctx context.Context) {
 	s.links = map[[2]uint64]struct{}{}
 	s.devs, s.skip = storageDevs(s.root)
 	s.exact = stExact(home)
+	s.guard = storageGuard(home)
 	s.items = storageItems(home)
 	s.watch = map[string]int{}
 	for i := range s.items {
@@ -361,12 +414,6 @@ func (s *stScan) run(ctx context.Context) {
 			s.items[i].Size = dock[1]
 		}
 	}
-	for i := range s.items {
-		// Only the files a clearing would take are counted.
-		if it := &s.items[i]; len(it.globs) > 0 && it.Size >= 0 {
-			it.Size = storageGlobSize(it.dirs[0], it.globs)
-		}
-	}
 	s.links = nil
 	sort.Slice(s.top, func(a, b int) bool { return s.top[a].Size > s.top[b].Size })
 	if len(s.top) > storageTop {
@@ -374,6 +421,7 @@ func (s *stScan) run(ctx context.Context) {
 	}
 	storageScans.Lock()
 	s.tree, s.end = tree, time.Now()
+	s.liveRows = nil
 	switch {
 	case tree == nil:
 		s.state = "failed"
@@ -382,11 +430,28 @@ func (s *stScan) run(ctx context.Context) {
 	default:
 		// Past the time allowed, what was read stands, said to be whole no more than it is.
 		s.state = "done"
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.gaveUp {
 			s.state = "stopped"
 		}
 	}
+	done := s.state == "done"
+	if s.quiet {
+		if storageScans.quiet == s {
+			storageScans.quiet = nil
+		}
+		if done {
+			if cur := storageScans.m[s.root]; cur == nil || cur.state != "running" {
+				storageForget(s.root)
+				storageScans.m[s.root] = s
+			} else {
+				done = false
+			}
+		}
+	}
 	storageScans.Unlock()
+	if done {
+		storageSave(s.root)
+	}
 }
 
 func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, cat uint8, depth int) *stNode {
@@ -399,18 +464,41 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 		s.cur = path
 		s.curMu.Unlock()
 	}
-	f, err := os.Open(path)
-	if err != nil || depth > storageDepthMax {
-		if err == nil {
-			f.Close()
+	if depth <= 3 {
+		s.curMu.Lock()
+		s.liveCats = s.cats
+		s.curMu.Unlock()
+	}
+	if s.guard[path] {
+		// Opening it would have the system ask a person: it is left, and said.
+		n.Denied, n.Guard = true, true
+		s.guarded = append(s.guarded, path)
+		return n
+	}
+	var f *os.File
+	var err error
+	if depth > storageDepthMax || s.gaveUp || ctx.Err() != nil {
+		err = errStorageWait
+	} else if f, err = storageOpen(ctx, path); err == errStorageWait && ctx.Err() == nil {
+		// It did not open in time. Enough of those and the walk ends with what it has.
+		if s.waits++; s.waits >= storageWaitsMax {
+			s.gaveUp = true
 		}
+	}
+	if err != nil {
 		n.Denied = true
 		s.denied.Add(1)
 		return n
 	}
+	gi := -1
+	if i, ok := s.watch[path]; ok && len(s.items[i].globs) > 0 {
+		// Only the files a clearing would take are counted, as they are read.
+		gi = i
+		s.items[i].Size = 0
+	}
 	defer f.Close()
 	read := false
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !s.gaveUp {
 		// A batch at a time: a folder of a million files is never held whole.
 		ents, err := f.ReadDir(storageBatch)
 		if len(ents) == 0 {
@@ -437,6 +525,14 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 					continue
 				}
 				k := s.walk(ctx, p, en, info, stDirCat(s.exact, cat, p, en), depth+1)
+				if depth == 0 && named {
+					s.curMu.Lock()
+					if len(s.liveRows) < 4096 {
+						s.liveRows = append(s.liveRows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: true, Denied: k.Denied, Guard: k.Guard})
+					}
+					s.liveCats = s.cats
+					s.curMu.Unlock()
+				}
 				n.Size += k.Size
 				n.Items += k.Items + 1
 				if !named {
@@ -444,7 +540,7 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 					n.RestSize += k.Size
 					continue
 				}
-				if i, ok := s.watch[p]; ok {
+				if i, ok := s.watch[p]; ok && len(s.items[i].globs) == 0 {
 					if s.items[i].Size < 0 {
 						s.items[i].Size = 0
 					}
@@ -469,6 +565,9 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 				c := cat
 				if c == stOther {
 					c = stExtCat(en)
+				}
+				if gi >= 0 && storageGlobHit(s.items[gi].globs, en) {
+					s.items[gi].Size += size
 				}
 				s.cats[c] += size
 				s.bytes.Add(size)
@@ -495,6 +594,9 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 				n.keep()
 			}
 		}
+	}
+	if s.quiet {
+		time.Sleep(storageQuietGap)
 	}
 	if depth > 0 && n.Size < s.thin {
 		// Too small to matter: its own list is not kept.
@@ -533,10 +635,21 @@ func storageRead(rawRoot, rawIn string) (any, string) {
 		out.Home = filepath.Clean(home)
 	}
 	storageScans.Lock()
+	_, have := storageScans.m[root]
+	storageScans.Unlock()
+	var kept *stScan
+	if !have {
+		kept = storageLoad(root) // off the lock: it reads a file
+	}
+	storageScans.Lock()
 	defer storageScans.Unlock()
 	s := storageScans.m[root]
 	if s == nil {
-		return out, ""
+		if s = kept; s == nil {
+			return out, ""
+		}
+		storageForget(root)
+		storageScans.m[root] = s
 	}
 	out.State, out.Start = s.state, s.start.Unix()
 	out.Bytes, out.Files, out.Denied = s.bytes.Load(), s.files.Load(), s.denied.Load()
@@ -544,7 +657,22 @@ func storageRead(rawRoot, rawIn string) (any, string) {
 	if s.state == "running" {
 		s.curMu.Lock()
 		out.Cur = s.cur
+		cats := s.liveCats
+		out.Rows = append([]storageRow(nil), s.liveRows...)
 		s.curMu.Unlock()
+		// What it has so far: the folders of the top it has finished, and the kinds.
+		out.Live, out.In, out.Size = true, root, out.Bytes
+		sort.SliceStable(out.Rows, func(a, b int) bool { return out.Rows[a].Size > out.Rows[b].Size })
+		if len(out.Rows) > storageKids {
+			out.RestN = len(out.Rows) - storageKids
+			out.Rows = out.Rows[:storageKids]
+		}
+		out.Cats = map[string]int64{}
+		for i, v := range cats {
+			if v > 0 {
+				out.Cats[stCatNames[i]] = v
+			}
+		}
 		return out, ""
 	}
 	out.At = s.end.Unix()
@@ -582,9 +710,10 @@ func storageRead(rawRoot, rawIn string) (any, string) {
 	out.Size, out.Items, out.RestN, out.RestSize = n.Size, n.Items, n.RestN, n.RestSize
 	out.Rows = make([]storageRow, 0, len(n.Kids))
 	for _, k := range n.Kids {
-		out.Rows = append(out.Rows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: k.Dir, Denied: k.Denied, Open: k.Dir && !k.Thin && (len(k.Kids) > 0 || k.RestN > 0)})
+		out.Rows = append(out.Rows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: k.Dir, Denied: k.Denied, Guard: k.Guard, Open: k.Dir && !k.Thin && (len(k.Kids) > 0 || k.RestN > 0)})
 	}
 	if in == root {
+		out.Guarded = s.guarded
 		out.Cats = map[string]int64{}
 		for i, v := range s.cats {
 			if v > 0 {
@@ -859,7 +988,16 @@ func storageCleanStart(id string) (any, string) {
 				}
 			}
 		}
+		var roots []string
+		for r, s := range storageScans.m {
+			if s.state == "done" {
+				roots = append(roots, r)
+			}
+		}
 		storageScans.Unlock()
+		for _, r := range roots {
+			storageSave(r)
+		}
 		storageJob.Lock()
 		storageJob.state, storageJob.code, storageJob.res = "done", code, res
 		storageJob.Unlock()
@@ -1203,4 +1341,263 @@ func storageTrash(raw string, m int64, mode string) (any, string) {
 		return nil, code
 	}
 	return map[string]bool{"ok": true}, ""
+}
+
+// ── not waiting, keeping, and making again ──────────────────────────────
+
+var errStorageWait = errors.New("storage: the folder did not open")
+
+// Opens that have not returned, in the whole process: each holds a thread.
+var storageOpens atomic.Int32
+
+const storageOpensMax = 24
+
+// storageOpen opens a folder, or gives up after storageOpenWait. On macOS
+// opening a folder a person has to allow (Documents, the media library, a
+// cloud drive) does not return until someone answers the system's question,
+// which on a machine nobody sits at is never; a network disk that went away
+// does the same anywhere. An open given up on finishes on its own and closes
+// what it opened; while storageOpensMax of them are out, nothing more is opened.
+func storageOpen(ctx context.Context, path string) (*os.File, error) {
+	if ctx.Err() != nil || storageOpens.Load() >= storageOpensMax {
+		return nil, errStorageWait
+	}
+	type res struct {
+		f   *os.File
+		err error
+	}
+	ch := make(chan res, 1)
+	var left atomic.Bool
+	storageOpens.Add(1)
+	go func() {
+		f, err := os.Open(path)
+		storageOpens.Add(-1)
+		ch <- res{f, err}
+		if left.Load() {
+			// Nobody may be waiting: whoever takes it from the channel closes it.
+			select {
+			case r := <-ch:
+				if r.f != nil {
+					r.f.Close()
+				}
+			default:
+			}
+		}
+	}()
+	t := time.NewTimer(storageOpenWait)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		return r.f, r.err
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	left.Store(true)
+	select {
+	case r := <-ch: // it came in between
+		if r.f != nil {
+			r.f.Close()
+		}
+	default:
+	}
+	return nil, errStorageWait
+}
+
+// stKept is a finished scan as the disk keeps it, so that a helper that
+// restarted (an update is one) still has it.
+type stKept struct {
+	V       int
+	Root    string
+	Dev     uint64 // the filesystem it was read from: a mount point outlives its disk
+	Start   time.Time
+	End     time.Time
+	Bytes   int64
+	Files   int64
+	Denied  int64
+	Tree    *stNode
+	Cats    [stCats]int64
+	Top     []stFile
+	Sizes   map[string]int64 // what can be cleared, by id
+	Guarded []string
+	Total   uint64
+	Free    uint64
+}
+
+const (
+	storageKeptMax   = 48 << 20 // a kept scan larger than this is not kept
+	storageKeptFiles = 12
+)
+
+func storageKeptDir() string {
+	dir := configDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "storage")
+}
+
+func storageKeptFile(root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return filepath.Join(storageKeptDir(), hex.EncodeToString(sum[:8])+".gob")
+}
+
+var storageSaveMu sync.Mutex
+
+// storageSave writes what is held of root now, one writer at a time, so the
+// file is never an older state than the one before it.
+func storageSave(root string) {
+	dir := storageKeptDir()
+	if dir == "" {
+		return
+	}
+	storageSaveMu.Lock()
+	defer storageSaveMu.Unlock()
+	storageScans.Lock()
+	s := storageScans.m[root]
+	if s == nil || s.state != "done" || s.tree == nil || !s.devOK {
+		storageScans.Unlock()
+		return
+	}
+	k := stKept{V: 1, Root: s.root, Dev: s.dev, Start: s.start, End: s.end, Bytes: s.bytes.Load(), Files: s.files.Load(), Denied: s.denied.Load(),
+		Tree: s.tree, Cats: s.cats, Top: s.top, Sizes: map[string]int64{}, Guarded: s.guarded, Total: s.total, Free: s.free}
+	for _, it := range s.items {
+		k.Sizes[it.ID] = it.Size
+	}
+	storageScans.Unlock()
+	// The tree is not written to after the walk: it is read here without the lock.
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".part-*")
+	if err != nil {
+		return
+	}
+	err = gob.NewEncoder(tmp).Encode(&k)
+	if fi, serr := tmp.Stat(); err == nil && (serr != nil || fi.Size() > storageKeptMax) {
+		err = errStorageWait
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || os.Rename(tmp.Name(), storageKeptFile(root)) != nil {
+		os.Remove(tmp.Name())
+		return
+	}
+	// The oldest go once there are too many.
+	ents, _ := os.ReadDir(dir)
+	type kf struct {
+		name string
+		at   time.Time
+	}
+	var all []kf
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && strings.HasSuffix(e.Name(), ".gob") {
+			all = append(all, kf{e.Name(), fi.ModTime()})
+		}
+	}
+	sort.Slice(all, func(a, b int) bool { return all[a].at.After(all[b].at) })
+	for i := storageKeptFiles; i < len(all); i++ {
+		os.Remove(filepath.Join(dir, all[i].name))
+	}
+}
+
+func storageKeptRead(file string) *stKept {
+	if storageKeptDir() == "" {
+		return nil
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || fi.Size() > storageKeptMax {
+		return nil
+	}
+	var k stKept
+	if gob.NewDecoder(io.LimitReader(f, storageKeptMax)).Decode(&k) != nil || k.V != 1 || k.Tree == nil {
+		return nil
+	}
+	return &k
+}
+
+// storageLoad: the scan of root the disk keeps, if the same filesystem is still there.
+func storageLoad(root string) *stScan {
+	k := storageKeptRead(storageKeptFile(root))
+	if k == nil || k.Root != root {
+		return nil
+	}
+	dev, ok := storageDevOf(root)
+	if !ok || dev != k.Dev {
+		return nil
+	}
+	s := &stScan{root: root, start: k.Start, end: k.End, state: "done", cancel: func() {}, tree: k.Tree, cats: k.Cats, top: k.Top, guarded: k.Guarded, total: k.Total, free: k.Free, dev: dev, devOK: true}
+	s.bytes.Store(k.Bytes)
+	s.files.Store(k.Files)
+	s.denied.Store(k.Denied)
+	s.items = storageItems(storageHome())
+	for i := range s.items {
+		if v, ok := k.Sizes[s.items[i].ID]; ok {
+			s.items[i].Size = v
+		} else {
+			s.items[i].Size = -1
+		}
+	}
+	return s
+}
+
+var storageBgOnce sync.Once
+
+// storageBackground: once a volume has been scanned, it is scanned again
+// when what is kept is a day old, slowly, with nobody waiting, and what is
+// kept gives way only to a scan that finished. A volume nobody ever asked
+// about is never read; one whose disk is not there is left; each is tried
+// once a day at most.
+func storageBackground() {
+	storageBgOnce.Do(func() {
+		go func() {
+			for {
+				time.Sleep(storageTick)
+				storageRefresh()
+			}
+		}()
+	})
+}
+
+func storageRefresh() {
+	dir := storageKeptDir()
+	if dir == "" {
+		return
+	}
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		fi, err := e.Info()
+		// The file's own time is when it was written: only a stale one is opened.
+		if err != nil || !strings.HasSuffix(e.Name(), ".gob") || time.Since(fi.ModTime()) < storageStale {
+			continue
+		}
+		file := filepath.Join(dir, e.Name())
+		k := storageKeptRead(file)
+		if k == nil {
+			os.Remove(file)
+			continue
+		}
+		storageScans.Lock()
+		last, tried := storageScans.tried[k.Root]
+		storageScans.Unlock()
+		if tried && time.Since(last) < storageStale {
+			continue
+		}
+		if dev, ok := storageDevOf(k.Root); !ok || dev != k.Dev {
+			if time.Since(fi.ModTime()) > 30*24*time.Hour {
+				os.Remove(file)
+			}
+			continue
+		}
+		storageScans.Lock()
+		storageScans.tried[k.Root] = time.Now()
+		storageScans.Unlock()
+		if _, code := storageStartAs(k.Root, true); code == "" {
+			return // one at a time: the next tick takes the next
+		}
+	}
 }

@@ -21,3 +21,5 @@ func storageDevs(string) (map[uint64]bool, map[string]bool) { return map[uint64]
 func storageDevOf(string) (uint64, bool) { return 0, false }
 
 func storageMountPoints() []string { return nil }
+
+func storageGuard(string) map[string]bool { return nil }

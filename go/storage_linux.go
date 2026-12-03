@@ -30,3 +30,5 @@ func storageMountPoints() []string {
 	}
 	return out
 }
+
+func storageGuard(string) map[string]bool { return nil }

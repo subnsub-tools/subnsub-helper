@@ -1,6 +1,11 @@
 package main
 
-import "syscall"
+import (
+	"context"
+	"path/filepath"
+	"syscall"
+	"time"
+)
 
 func storageVolumes() []storageVolume {
 	ms, _ := scanMacMounts()
@@ -43,4 +48,27 @@ func storageMountPoints() []string {
 		out = append(out, cstr(buf[i].Mntonname[:]))
 	}
 	return out
+}
+
+// storageGuard: the folders a walk leaves unopened. macOS answers the first
+// open of each of these by asking the person at the screen, and the open
+// waits for the answer; with Full Disk Access it asks nothing. Whether the
+// helper has that is told by a file only it unlocks, which is refused at
+// once and without a question.
+func storageGuard(home string) map[string]bool {
+	if home == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if f, err := storageOpen(ctx, filepath.Join(home, "Library/Application Support/com.apple.TCC/TCC.db")); err == nil {
+		f.Close()
+		return nil
+	}
+	m := map[string]bool{}
+	for _, d := range []string{"Desktop", "Documents", "Downloads", "Music", "Movies", "Pictures",
+		"Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers", "Library/Daemon Containers"} {
+		m[filepath.Join(home, d)] = true
+	}
+	return m
 }

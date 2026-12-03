@@ -277,3 +277,74 @@ func TestStorageTrashChanged(t *testing.T) {
 		t.Fatal("it stayed")
 	}
 }
+
+func TestStorageKept(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "vol")
+	stWrite(t, filepath.Join(root, "a/big"), 3<<20)
+	stWrite(t, filepath.Join(root, "b/small"), 1<<20)
+	if _, code := storageStart(root); code != "" {
+		t.Fatal(code)
+	}
+	st := stWait(t, root)
+	if st.State != "done" || len(st.Rows) != 2 {
+		t.Fatalf("scan: %+v", st)
+	}
+	// A helper that restarted has it from the disk.
+	for i := 0; i < 400; i++ {
+		if _, err := os.Stat(storageKeptFile(root)); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	storageScans.Lock()
+	delete(storageScans.m, root)
+	storageScans.Unlock()
+	b, code := storageRead(root, "")
+	if code != "" {
+		t.Fatal(code)
+	}
+	if k := b.(storageStatus); k.State != "done" || len(k.Rows) != 2 || k.Rows[0].Name != "a" || k.Size != st.Size || k.At != st.At {
+		t.Fatalf("kept: %+v", k)
+	}
+}
+
+func TestStorageGuardAndWait(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "vol")
+	stWrite(t, filepath.Join(root, "open/f"), 1<<20)
+	stWrite(t, filepath.Join(root, "asks/f"), 1<<20)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &stScan{root: root, start: time.Now(), state: "running", cancel: cancel}
+	storageScans.Lock()
+	storageScans.m[root] = s
+	storageScans.Unlock()
+	guard := map[string]bool{filepath.Join(root, "asks"): true}
+	fi, _ := os.Lstat(root)
+	s.links, s.devs, s.skip, s.exact, s.watch, s.guard, s.thin = map[[2]uint64]struct{}{}, map[uint64]bool{}, nil, map[string]uint8{}, map[string]int{}, guard, 1
+	if d, ok := storageDevOf(root); ok {
+		s.devs[d] = true
+	}
+	n := s.walk(ctx, root, "vol", fi, stOther, 0)
+	var asks *stNode
+	for _, k := range n.Kids {
+		if k.Name == "asks" {
+			asks = k
+		}
+	}
+	if asks == nil || !asks.Guard || !asks.Denied || asks.Items != 0 || len(s.guarded) != 1 || s.denied.Load() != 0 {
+		t.Fatalf("the guarded folder was read: %+v %v", asks, s.guarded)
+	}
+	if n.Size < 1<<20 || n.Size >= 2<<20 {
+		t.Fatalf("size %d", n.Size)
+	}
+	if len(s.liveRows) != 2 {
+		t.Fatalf("live rows: %d", len(s.liveRows))
+	}
+	storageScans.Lock()
+	delete(storageScans.m, root)
+	storageScans.Unlock()
+}
