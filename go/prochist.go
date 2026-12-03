@@ -8,9 +8,10 @@ package main
 // NOW; this answers it for then, and has to be running before anyone asks —
 // so it records whether or not a dashboard is open, like the rest of history.go.
 //
-// WHAT IT KEEPS: per five-minute bucket, the five process NAMES that used the
-// most CPU, each as [average %, peak %], plus one unnamed remainder under "".
-// A name is the kernel's comm, through cleanProcessName — never a command
+// WHAT IT KEEPS: per bucket of the archive, the five process NAMES that used
+// the most CPU, each as [average %, peak %], plus one unnamed remainder under
+// "". A name is the kernel's comm, through cleanProcessName, or on macOS the
+// app's name or the program file's (prochist_darwin.go) — never a command
 // line, a path, a pid or a user. Percentages are of the whole machine, the
 // same 0–100 the CPU tile speaks, so the rows sum with the remainder to the
 // bucket's average busy share.
@@ -20,10 +21,11 @@ package main
 // reaches the relay — system.go's bar ("no process list") still describes
 // everything the relay holds.
 //
-// IT IS THE DIAGNOSTICS OPT-IN, not a new one. A machine that lets its
-// dashboard ask for process names now has agreed to the same names, in the
-// same place, five minutes at a time. With the switch off nothing is swept,
-// nothing is served, and the next rollover strips what was stored (history.go).
+// WHERE IT RUNS (procHistAvailable): wherever the names can be read. On Linux
+// and Android that is where /proc shows other processes, the question the
+// on-demand diagnostics ask (prochist_proc.go); on macOS ps answers for every
+// account (prochist_darwin.go). Elsewhere nothing is swept, nothing is served,
+// and the next rollover strips what was stored (history.go).
 //
 // WHY TEN SECONDS AND NOT THE SAMPLER'S ONE: utime+stime are cumulative, so two
 // reads bracket exactly what ran between them and a bucket's average is the
@@ -35,10 +37,7 @@ package main
 
 import (
 	"math"
-	"os"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -57,6 +56,10 @@ const (
 	// helper, not an interval: the delta across it is dropped rather than
 	// averaged into one bucket.
 	procSweepStale = 3 * procSweepEvery
+	// And one this short has no share worth a peak: the counters move in
+	// hundredths of a second, and a program caught using one of the three
+	// that passed is not a program that held a third of the machine.
+	procSweepLeast = time.Second
 	procOtherKey   = ""
 )
 
@@ -83,11 +86,9 @@ var procHist struct {
 }
 
 // startProcHistory begins the sweep. Called with the sampler, so exactly the
-// processes that record history sweep for it. The switch is read on every
-// tick rather than here: `diagnostics on` takes effect without a restart,
-// and so does off.
+// processes that record history sweep for it.
 func startProcHistory() {
-	if !diagnosticsAvailable() {
+	if !procHistAvailable() {
 		return
 	}
 	procHist.Lock()
@@ -98,31 +99,41 @@ func startProcHistory() {
 	procHist.on = true
 	procHist.Unlock()
 	go func() {
-		procSweep(time.Now())
+		procSweep()
 		t := time.NewTicker(procSweepEvery)
 		defer t.Stop()
-		for at := range t.C {
-			procSweep(at)
+		for range t.C {
+			procSweep()
 		}
 	}()
 }
 
-// A variable so a test can keep the real /proc out of a staged history.
-var procSweepNow = func() { procSweep(time.Now()) }
+// A variable so a test can keep the real counters out of a staged history.
+var procSweepNow = procSweep
 
-// One sweep at a time: the ticker's and procHistTake's would otherwise read
-// /proc side by side and fold out of order, and the second would look like a
-// clock that ran backwards.
+// One sweep at a time: the ticker's and procHistClose's would otherwise read
+// the counters side by side and fold out of order, and the second would look
+// like a clock that ran backwards. The time is read in here for the same
+// reason: a tick sent while the other sweep ran is older than that sweep.
 var procSweepMu sync.Mutex
 
-func procSweep(at time.Time) {
+func procSweep() {
 	procSweepMu.Lock()
 	defer procSweepMu.Unlock()
-	if !diagnosticsEnabled() {
+	if !procHistAvailable() {
 		procHist.Lock()
 		procHist.prev, procHist.names, procHist.done = nil, nil, nil
 		procHist.total, procHist.busy = 0, 0
+		procOwn.by = nil
 		procHist.Unlock()
+		return
+	}
+	at := time.Now()
+	procHist.Lock()
+	since := at.Round(0).Sub(procHist.prevAt)
+	soon := procHist.prev != nil && since >= 0 && since < procSweepLeast
+	procHist.Unlock()
+	if soon {
 		return
 	}
 	cur, total, busy, uptime, ok := readProcTicks()
@@ -143,8 +154,13 @@ func procSweep(at time.Time) {
 // that had already stopped. Counters cannot say when inside the interval the
 // ticks were spent, so a crossing interval is split by time. Its peak goes to
 // the side that holds more of it.
+//
+// By the wall clock alone, which the buckets are kept by: the monotonic one
+// stops while a machine is suspended, and a laptop closed for an hour would
+// hand ten seconds' work to the bucket it was closed in, 360 times over.
 func procFold(cur map[int]procRead, total, busy, uptime float64, at time.Time) {
 	p := &procHist
+	at = at.Round(0)
 	bucketOf := func(t time.Time) int64 { return t.Unix() - t.Unix()%histBucketSec }
 	prev := p.prev
 	dTotal, dBusy := total-p.prevTotal, busy-p.prevBusy
@@ -153,8 +169,9 @@ func procFold(cur map[int]procRead, total, busy, uptime float64, at time.Time) {
 
 	next := make(map[int]procTick, len(cur))
 	var sweep map[string]float64
+	var used map[int]float64
 	if fresh {
-		sweep = map[string]float64{}
+		sweep, used = map[string]float64{}, map[int]float64{}
 	}
 	for pid, c := range cur {
 		next[pid] = procTick{start: c.start, ticks: c.ticks}
@@ -171,7 +188,11 @@ func procFold(cur map[int]procRead, total, busy, uptime float64, at time.Time) {
 		}
 		if d > 0 {
 			sweep[c.name] += d
+			used[pid] = d
 		}
+	}
+	if fresh {
+		procOwnFold(cur, used, dTotal, p.prevAt, at)
 	}
 	credit := func(share float64, peak bool) {
 		p.total += dTotal * share
@@ -221,9 +242,13 @@ func procFold(cur map[int]procRead, total, busy, uptime float64, at time.Time) {
 	p.prev, p.prevTotal, p.prevBusy, p.prevUptime, p.prevAt = next, total, busy, uptime, at
 }
 
-// /proc's tick fields are USER_HZ, which the kernel ABI fixes at 100.
+// /proc's tick fields are USER_HZ, which the kernel ABI fixes at 100; macOS
+// counts its processors' ticks in hundredths of a second too.
 const procUserHZ = 100.0
 
+// procRead is one program in a sweep: the processor time it has used so far
+// and when it started, both in ticks, the start on the clock readProcTicks
+// gives as uptime.
 type procRead struct {
 	start, ticks float64
 	name         string
@@ -307,17 +332,22 @@ func procFinish() {
 	p.names, p.total, p.busy = nil, 0, 0
 }
 
-// procHistTake hands history.go the finished bucket, once.
-func procHistTake(bucket int64) map[string][]float64 {
+// procHistClose: the history's clock has come to the bucket that begins at
+// start. Where the sweep's has not, sweep now, so that the bucket left gets
+// its last seconds (procFold splits the interval) instead of being closed
+// short of them. Called before the archive is locked: on macOS a sweep is as
+// slow as ps is, and nobody who reads the archive should wait for it.
+func procHistClose(start int64) {
 	procHist.Lock()
-	still := procHist.on && procHist.names != nil && procHist.bucket == bucket
+	still := procHist.on && procHist.names != nil && procHist.bucket < start
 	procHist.Unlock()
 	if still {
-		// The history's clock crossed the boundary before the sweep's did.
-		// Sweep now, so the bucket gets its last seconds (procFold splits the
-		// interval) instead of being closed short of them.
 		procSweepNow()
 	}
+}
+
+// procHistTake hands history.go the finished bucket, once.
+func procHistTake(bucket int64) map[string][]float64 {
 	procHist.Lock()
 	defer procHist.Unlock()
 	if procHist.names != nil && procHist.bucket == bucket {
@@ -341,112 +371,4 @@ func procHistPeek(bucket int64) map[string][]float64 {
 		return procRows()
 	}
 	return procHist.done[bucket]
-}
-
-// readProcTicks is inspect.go's readProcessSample on a diet. That one is
-// called when a person presses a button; this one runs for the life of the
-// helper, and readSmall's 64 KiB buffer per file — two files per process —
-// would be tens of megabytes of garbage every sweep. One small buffer, reused:
-// a stat line is a few hundred bytes and comm is sixteen.
-func readProcTicks() (procs map[int]procRead, total, busy, uptime float64, ok bool) {
-	buf := make([]byte, 4096)
-	read := func(path string) (string, bool) {
-		f, err := os.Open(path)
-		if err != nil {
-			return "", false
-		}
-		n, _ := f.Read(buf)
-		f.Close()
-		if n <= 0 {
-			return "", false
-		}
-		return string(buf[:n]), true
-	}
-	stat, ok := read("/proc/stat")
-	if !ok {
-		return nil, 0, 0, 0, false
-	}
-	if i := strings.IndexByte(stat, '\n'); i >= 0 {
-		stat = stat[:i]
-	}
-	total, busy, ok = parseBusyCPUTicks(stat)
-	if !ok {
-		return nil, 0, 0, 0, false
-	}
-	up, ok := read("/proc/uptime")
-	if !ok {
-		return nil, 0, 0, 0, false
-	}
-	if f := strings.Fields(up); len(f) > 0 {
-		uptime, _ = strconv.ParseFloat(f[0], 64)
-	}
-	if !(uptime > 0) || !finite(uptime) {
-		return nil, 0, 0, 0, false
-	}
-	dir, err := os.Open("/proc")
-	if err != nil {
-		return nil, 0, 0, 0, false
-	}
-	names, err := dir.Readdirnames(-1)
-	dir.Close()
-	if err != nil {
-		return nil, 0, 0, 0, false
-	}
-	procs = make(map[int]procRead, len(names))
-	for _, n := range names {
-		if n == "" || n[0] < '1' || n[0] > '9' {
-			continue
-		}
-		pid, err := strconv.Atoi(n)
-		if err != nil {
-			continue
-		}
-		raw, ok := read("/proc/" + n + "/stat")
-		if !ok {
-			continue // exited between the listing and the read
-		}
-		start, ticks, _, ok := parseProcessStat(raw)
-		if !ok {
-			continue
-		}
-		// comm from its own file rather than from between stat's brackets:
-		// one rule for what a name is, shared with the live inspector.
-		nameRaw, ok := read("/proc/" + n + "/comm")
-		if !ok {
-			continue
-		}
-		name := cleanProcessName(nameRaw)
-		if name == "" {
-			continue
-		}
-		procs[pid] = procRead{start: start, ticks: ticks, name: name}
-	}
-	return procs, total, busy, uptime, true
-}
-
-// parseBusyCPUTicks: the aggregate cpu line as (all ticks, busy ticks), busy
-// by linuxCPU's rule — idle and iowait are not work, steal is time this
-// machine did not get and is counted as gone. guest and guest_nice are left
-// off for the reason parseTotalCPUTicks gives.
-func parseBusyCPUTicks(line string) (total, busy float64, ok bool) {
-	f := strings.Fields(line)
-	if len(f) < 5 || f[0] != "cpu" {
-		return 0, 0, false
-	}
-	values := f[1:]
-	if len(values) > 8 {
-		values = values[:8]
-	}
-	var idle float64
-	for i, raw := range values {
-		n, err := strconv.ParseFloat(raw, 64)
-		if err != nil || n < 0 || !finite(n) {
-			return 0, 0, false
-		}
-		total += n
-		if i == 3 || i == 4 {
-			idle += n
-		}
-	}
-	return total, total - idle, total > 0
 }

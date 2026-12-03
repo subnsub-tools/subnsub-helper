@@ -1260,7 +1260,7 @@ func startCustom() {
 }
 
 // listCustomFiles: the *.json files in metrics.d, by name, however many
-// there are (user 2026-11-30: 不要限制磁铁数量和文件数量). The stem is the
+// there are (the user, 2026-11-30: no limit on tiles or files). The stem is the
 // source id and has to have the id's shape.
 func listCustomFiles() []string {
 	dir := customDir()

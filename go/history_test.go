@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,8 +39,8 @@ func resetHist(t *testing.T) {
 
 // Five minutes fold into one the way a bucket folds its readings: peaks,
 // the worst service, the most of a quota, the trough where asked, and the
-// names merged — an average over the minutes that named it, the peak the
-// highest of them.
+// names merged — averages over the minutes that kept names, so they still add
+// up to what those minutes were, the peak the highest of them.
 func TestHistFoldFiveMinutes(t *testing.T) {
 	base := int64(1_800_000_000) // on a five-minute boundary
 	rows := []histRow{
@@ -75,7 +76,9 @@ func TestHistFoldFiveMinutes(t *testing.T) {
 		t.Fatalf("the five-minute row should carry the merged names: %v", five)
 	}
 	procs := five[histProcCol].(map[string][]float64)
-	if got := mustJSON(procs); got != `{"":[5],"ffmpeg":[15,60],"node":[5,9]}` {
+	// Two of the minutes kept names: 10 + 5 and 20 + 5, twenty on average,
+	// and so are the merged names with their remainder.
+	if got := mustJSON(procs); got != `{"":[2.5],"ffmpeg":[15,60],"node":[2.5,9]}` {
 		t.Errorf("merged names: %s", got)
 	}
 	// Six names across the minutes: the sixth is not lost but goes to the
@@ -85,13 +88,20 @@ func TestHistFoldFiveMinutes(t *testing.T) {
 		minuteRow(base+60, 10, map[string][]float64{"f": {1, 2}, "": {3}}),
 	}
 	sp := histFold(six, histCoarseSec)[0][histProcCol].(map[string][]float64)
-	if _, has := sp["f"]; has || len(sp) != 6 || sp[procOtherKey][0] != 4 {
-		t.Errorf("sixth name should fold into the remainder (1 + 3 = 4): %v", sp)
+	if _, has := sp["f"]; has || len(sp) != 6 || sp[procOtherKey][0] != 2 {
+		t.Errorf("sixth name should fold into the remainder ((1 + 3) / 2 = 2): %v", sp)
+	}
+	sum := 0.0
+	for _, av := range sp {
+		sum += av[0]
+	}
+	if math.Abs(sum-22) > 0.01 {
+		t.Errorf("the merged names come to %v, want the two minutes' average 22: %v", sum, sp)
 	}
 	// Two readings thirty seconds apart make one minute; a minute apart, two.
 	two := []histRow{six[0], minuteRow(base+histBucketSec, 10, map[string][]float64{"f": {1, 2}, "": {3}})}
-	if m := histFold(two, histMinuteSec); len(m) != 1 || m[0][histProcCol].(map[string][]float64)[procOtherKey][0] != 4 {
-		t.Errorf("two readings should fold into one minute with the remainder 4: %v", m)
+	if m := histFold(two, histMinuteSec); len(m) != 1 || m[0][histProcCol].(map[string][]float64)[procOtherKey][0] != 2 {
+		t.Errorf("two readings should fold into one minute with the remainder 2: %v", m)
 	}
 	if m := histFold(six, histMinuteSec); len(m) != 2 {
 		t.Errorf("readings a minute apart should stay two minutes: %v", m)

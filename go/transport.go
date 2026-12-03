@@ -564,7 +564,7 @@ func beaconMode() bool {
 // relayBodyBudget is what one push may weigh. The relay refuses a body over
 // 256 KB whole (monitor-worker MAX_BODY), and a refused push is a machine the
 // dashboard hears nothing from. Nothing counts an operator's tiles any more
-// (user 2026-11-30: 不要限制磁铁数量和文件数量), so their size is what is left
+// (the user, 2026-11-30: no limit on tiles or files), so their size is what is left
 // to hold: the reading always goes, and the last tiles are left out when they
 // do not fit beside it. directBodyBudget is the same for the tunnel's
 // snapshot frame (transport.Limits, 512 KB with its envelope).

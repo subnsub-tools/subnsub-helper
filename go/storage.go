@@ -2,8 +2,8 @@ package main
 
 // storage.go — the Storage Manager (index.html #panel-storage,
 // storage-app.js): what fills each volume of this machine, and what of it
-// can be cleared (user 2026-12-02: 我们有了 task manager，是不是应该还有一个
-// storage manager … 清理的话肯定是需要 helper 一起执行的).
+// can be cleared (the user, 2026-12-02: there is a task manager, so there
+// should be a storage manager too, and clearing needs the helper's part).
 //
 // WHAT IS READ. storage-volumes lists the filesystems that are disks, each
 // with its size and what may still be written. storage-scan walks one of

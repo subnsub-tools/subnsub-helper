@@ -212,6 +212,12 @@ func macReadAll() (ctl map[string]string, vmst, pids, cpu, net string, netAt flo
 // non-nil error, with whatever output had been copied so far — is refused
 // along with everything else.
 func runMacTool(bin string, args []string, deadline time.Duration, tolerateExit bool) string {
+	return runMacToolMax(bin, args, deadline, tolerateExit, macMaxOut)
+}
+
+// runMacToolMax is runMacTool for a tool that prints more than macMaxOut,
+// with what it needs in its environment beyond the four.
+func runMacToolMax(bin string, args []string, deadline time.Duration, tolerateExit bool, max int, env ...string) string {
 	if !usableBinary(bin) {
 		return ""
 	}
@@ -221,13 +227,13 @@ func runMacTool(bin string, args []string, deadline time.Duration, tolerateExit 
 	cmd := toolCommand(ctx, bin, args...)
 	cmd.Stdin = nil  // the null device: nothing here should ever wait on input
 	cmd.Stderr = nil // ditto — sysctl's "unknown oid" belongs nowhere
-	cmd.Env = []string{"LC_ALL=C", "LANG=C", "TERM=dumb", "NO_COLOR=1"}
+	cmd.Env = append([]string{"LC_ALL=C", "LANG=C", "TERM=dumb", "NO_COLOR=1"}, env...)
 	// Without this the deadline is a suggestion — see runAmpUsage for the full
 	// story about a grandchild holding the pipe open past a context cancel.
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdout bytes.Buffer
-	lo := &limitedWriter{w: &stdout, n: macMaxOut}
+	lo := &limitedWriter{w: &stdout, n: max}
 	cmd.Stdout = lo
 
 	err := cmd.Run()

@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"path"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // procsParsePcpu: ps -axo pid=,pcpu=, each program's share of a processor.
@@ -114,6 +116,73 @@ func procsParseMacTime(s string) (float64, bool) {
 		total = total*60 + v
 	}
 	return days*86400 + total, true
+}
+
+// macBundle: the app a program belongs to, the outermost .app of its path.
+func macBundle(exe string) string {
+	if i := strings.Index(exe, ".app/"); i > 0 {
+		return exe[:i+4]
+	}
+	return ""
+}
+
+// procMacNameMax: a Mac's names run longer than Linux's sixteen ("Google
+// Chrome", "com.apple.WebKit.WebContent"), and the page takes no name longer
+// than this.
+const procMacNameMax = 32
+
+// procMacName is the name a program's past is kept under on macOS
+// (prochist.go), out of what ps calls it: the app it belongs to, by the name
+// of the app's own folder, else the program's file. Never the path it is at.
+// An app's helpers are then one name with it, as its renderers are to the
+// person who reads "Google Chrome".
+func procMacName(comm string) string {
+	if b := macBundle(comm); b != "" {
+		return cleanProgram(strings.TrimSuffix(path.Base(b), ".app"), procMacNameMax)
+	}
+	// A login shell is "-zsh".
+	return cleanProgram(strings.TrimPrefix(path.Base(strings.TrimSpace(comm)), "-"), procMacNameMax)
+}
+
+// procsParseMacSweep: ps -axo pid=,lstart=,time=,comm= printed in UTC, each
+// program's start and processor time in ticks, and its name. One that has
+// ended and waits for its parent has neither time nor name left to give.
+func procsParseMacSweep(out string) map[int]procRead {
+	res := map[int]procRead{}
+	for len(out) > 0 {
+		line := out
+		if i := strings.IndexByte(out, '\n'); i >= 0 {
+			line, out = out[:i], out[i+1:]
+		} else {
+			out = ""
+		}
+		// pid, five words of start, time, and the rest is what it is called,
+		// spaces and all.
+		var f [7]string
+		rest, ok := line, true
+		for i := range f {
+			rest = strings.TrimLeft(rest, " ")
+			if f[i], rest, ok = strings.Cut(rest, " "); !ok {
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(f[0])
+		start, err2 := time.Parse("Mon Jan 2 15:04:05 2006", strings.Join(f[1:6], " "))
+		sec, ok := procsParseMacTime(f[6])
+		comm := strings.TrimSpace(rest)
+		if err != nil || err2 != nil || !ok || pid < 1 || comm == "" || comm == "<defunct>" {
+			continue
+		}
+		name := procMacName(comm)
+		if name == "" {
+			continue
+		}
+		res[pid] = procRead{start: float64(start.Unix()) * procUserHZ, ticks: sec * procUserHZ, name: name}
+	}
+	return res
 }
 
 // procsParseThreads: ps -axM -o pid=, a line a thread whose last field is the

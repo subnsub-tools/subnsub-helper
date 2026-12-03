@@ -94,8 +94,10 @@ func parseProcessStat(raw string) (start, ticks, rssPages float64, ok bool) {
 // Process names are display text from a machine, not trusted markup. Linux
 // comm is only 15 bytes today; the slightly wider rune cap is a compatibility
 // ceiling, not permission to carry a command line.
-func cleanProcessName(raw string) string {
-	out := make([]rune, 0, 16)
+func cleanProcessName(raw string) string { return cleanProgram(raw, 16) }
+
+func cleanProgram(raw string, max int) string {
+	out := make([]rune, 0, max)
 	for _, r := range strings.TrimSpace(raw) {
 		if r < 0x20 || (r >= 0x7f && r <= 0x9f) ||
 			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) ||
@@ -103,7 +105,7 @@ func cleanProcessName(raw string) string {
 			continue
 		}
 		out = append(out, r)
-		if len(out) == 16 {
+		if len(out) == max {
 			break
 		}
 	}

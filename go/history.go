@@ -93,7 +93,8 @@ var histRewrites int
 // {service: status}, {io_read/io_write/temp/mount:<path>: peak},
 // {process name: [avg%, peak%], "": [the rest, avg%]}]. Numbers are one-decimal
 // floats or nil. The last two are optional: old rows lack the system map, and
-// only a machine with diagnostics on writes the process one (prochist.go).
+// only a machine whose programs can be named writes the process one
+// (prochist.go).
 type histRow = []any
 
 type histBucket struct {
@@ -103,7 +104,7 @@ type histBucket struct {
 	services                     map[string]int
 	system                       map[string]float64
 	// Which programs had the CPU (prochist.go). Filled only as the row is
-	// made; nil on a machine that has not switched diagnostics on.
+	// made; nil where they cannot be named.
 	procs map[string][]float64
 }
 
@@ -415,9 +416,10 @@ func (b *histBucket) row() histRow {
 // histProcCol is where a row keeps its process names, when it has any.
 const histProcCol = 10
 
-// histStripProcs takes the process names back out of every stored row: the
-// switch that allowed them is off, and "off" has to mean the names are gone
-// from this file, not merely unserved. Reports whether anything changed.
+// histStripProcs takes the process names back out of every stored row: this
+// machine no longer shows other processes to this account, and then their
+// names are gone from this file, not merely unserved. Reports whether anything
+// changed.
 func histStripProcs() bool {
 	changed := false
 	for i, r := range hist.rows {
@@ -677,6 +679,7 @@ func historyRecord(snap *Snapshot) {
 	now := histNow().Unix()
 	start := now - now%histBucketSec
 
+	procHistClose(start)
 	hist.Lock()
 	defer hist.Unlock()
 	histLoad()
@@ -704,7 +707,7 @@ func historyRecord(snap *Snapshot) {
 	}
 	if hist.cur != nil && hist.cur.start < start {
 		hist.cur.procs = procHistTake(hist.cur.start)
-		if !diagnosticsEnabled() {
+		if !procHistAvailable() {
 			hist.cur.procs = nil
 			histStripProcs()
 		}
@@ -844,10 +847,10 @@ func historyPoints() (bucketSec int, points []histRow) {
 	hist.Lock()
 	defer hist.Unlock()
 	histLoad()
-	// The names are served under the switch that recorded them, read now: a
-	// machine that turned diagnostics off a minute ago answers without them
+	// The names are served where they can still be read, asked now: a machine
+	// that stopped showing other processes a minute ago answers without them
 	// even though the file is not rewritten until the next rollover.
-	names := diagnosticsEnabled()
+	names := procHistAvailable()
 	for _, r := range hist.rows {
 		if !names && len(r) > histProcCol {
 			r = r[:histProcCol:histProcCol]
@@ -941,7 +944,7 @@ func historyPointsRange(from, to int64, step int) (points []histRow, oldest int6
 		t := float64(to + w)
 		hi = sort.Search(len(hist.rows), func(i int) bool { return hist.rows[i][0].(float64) >= t })
 	}
-	names := diagnosticsEnabled()
+	names := procHistAvailable()
 	if lo < hi {
 		points = make([]histRow, 0, hi-lo+1)
 		for _, r := range hist.rows[lo:hi] {
@@ -1043,7 +1046,7 @@ func historyServe(step int, from, to int64, budget int) histServed {
 // (foldIntoPersist): the peak of each number, the worst of each service, the
 // most of each quota, the extreme each system key asked for (cmin: the
 // trough), and the process names merged — each name's average over the
-// rows that saw it, its peak the highest of them — so a five-minute row
+// rows that kept names, its peak the highest of them — so a five-minute row
 // built from readings says what a five-minute bucket would have said.
 func histFold(rows []histRow, step int) []histRow {
 	if step <= histBucketSec || len(rows) == 0 {
@@ -1052,15 +1055,16 @@ func histFold(rows []histRow, step int) []histRow {
 	var out []histRow
 	var cur *histBucket
 	var curProcs map[string]*procMerge
+	curNamed := 0 // how many of the window's rows kept names
 	flush := func() {
 		if cur == nil {
 			return
 		}
 		if len(curProcs) > 0 {
-			cur.procs = procMerged(curProcs)
+			cur.procs = procMerged(curProcs, curNamed)
 		}
 		out = append(out, cur.row())
-		cur, curProcs = nil, nil
+		cur, curProcs, curNamed = nil, nil, 0
 	}
 	w := int64(step)
 	for _, r := range rows {
@@ -1111,24 +1115,18 @@ func histFold(rows []histRow, step int) []histRow {
 				if curProcs == nil {
 					curProcs = map[string]*procMerge{}
 				}
+				curNamed++
 				for name, av := range pm {
 					m := curProcs[name]
 					if m == nil {
 						m = &procMerge{}
 						curProcs[name] = m
 					}
-					m.n++
 					m.sum += av[0]
 					if len(av) > 1 && av[1] > m.peak {
 						m.peak = av[1]
 					}
 				}
-				// A minute that kept names but not this one: the name was
-				// below the fold, not idle — but counted as 0 it would drag
-				// the average under what the bucket saw. Minutes are
-				// counted per name (m.n), so the average is over the minutes
-				// that named it. Said here because it is the one place the
-				// fold departs from "divide by five".
 			}
 		}
 	}
@@ -1137,18 +1135,23 @@ func histFold(rows []histRow, step int) []histRow {
 }
 
 type procMerge struct {
-	n    int
 	sum  float64
 	peak float64
 }
 
 // procMerged: the merged names as a row keeps them — the top five by
-// average as [avg, peak], the remainder under procOtherKey as [avg]. Five
-// minutes' top fives can be more than five names; the ones below the fold
-// here are not dropped but added to the remainder, as they would have
-// been had the five-minute sweep seen them (their averages are each over
-// the minutes that named them, so the sum is an estimate, and said so).
-func procMerged(m map[string]*procMerge) map[string][]float64 {
+// average as [avg, peak], the remainder under procOtherKey as [avg] — over
+// the `rows` of the window that kept names. Every average is over all of
+// those rows, the ones that left a name out among them: what it used there is
+// in their remainder, so the merged names and the merged remainder still add
+// up to what the machine was doing. (Each name used to be averaged over the
+// rows that named it alone, and five minutes' names could come to more than
+// the five minutes had been.) The rows' top fives can be more than five names
+// together; the ones below the fold here go into the remainder.
+func procMerged(m map[string]*procMerge, rows int) map[string][]float64 {
+	if rows < 1 {
+		return nil
+	}
 	type kv struct {
 		name string
 		avg  float64
@@ -1157,14 +1160,12 @@ func procMerged(m map[string]*procMerge) map[string][]float64 {
 	var all []kv
 	restAvg := 0.0
 	for name, p := range m {
-		if p.n == 0 {
-			continue
-		}
+		avg := p.sum / float64(rows)
 		if name == procOtherKey {
-			restAvg += p.sum / float64(p.n)
+			restAvg += avg
 			continue
 		}
-		all = append(all, kv{name, p.sum / float64(p.n), p.peak})
+		all = append(all, kv{name, avg, p.peak})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].avg != all[j].avg {

@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +17,7 @@ func resetProcHist(t *testing.T) {
 		procHist.total, procHist.busy, procHist.bucket = 0, 0, 0
 		procHist.prevTotal, procHist.prevBusy, procHist.prevUptime = 0, 0, 0
 		procHist.prevAt = time.Time{}
+		procOwn.win, procOwn.by, procOwn.total = 0, nil, [procOwnN]float64{}
 		procHist.Unlock()
 	}
 	clear()
@@ -170,8 +171,8 @@ func TestProcFoldSplitsAcrossTheBoundary(t *testing.T) {
 // The names ride the row the history writes and are served with it;
 // nothing switches them off any more (2026-10-13), so the row keeps them.
 func TestHistoryCarriesProcs(t *testing.T) {
-	if !diagnosticsAvailable() {
-		t.Skip("process history is Linux only")
+	if !procHistAvailable() {
+		t.Skip("no program can be named here")
 	}
 	scratchHome(t)
 	resetProcHist(t)
@@ -206,14 +207,33 @@ func TestHistoryCarriesProcs(t *testing.T) {
 		t.Fatalf("procs: %s", got)
 	}
 
-	// Roll it into the file.
+	// Roll it into the file. The bucket left is swept once more, and not while
+	// the archive is locked: whoever reads it would wait for ps on a Mac.
 	hist.Lock()
 	hist.cur.start -= 2 * histBucketSec
 	hist.Unlock()
+	swept := 0
 	procHist.Lock()
 	procHist.bucket -= 2 * histBucketSec
+	procHist.on = true
 	procHist.Unlock()
+	t.Cleanup(func() {
+		procHist.Lock()
+		procHist.on = false
+		procHist.Unlock()
+	})
+	procSweepNow = func() {
+		swept++
+		if !hist.TryLock() {
+			t.Error("swept while the archive was locked")
+			return
+		}
+		hist.Unlock()
+	}
 	historyRecord(&Snapshot{System: &System{CPUPercent: f(1)}})
+	if swept != 1 {
+		t.Errorf("the bucket left was swept %d times", swept)
+	}
 	rows, b := readHistFile(t)
 	if len(rows) != 1 || len(rows[0]) != histProcCol+1 {
 		t.Fatalf("stored rows: %s", b)
@@ -321,10 +341,90 @@ func readHistFile(t *testing.T) ([][]any, []byte) {
 	return rows, b
 }
 
-// The real /proc: this process is in it, under its own name.
+// A suspended machine's monotonic clock stops with it. The interval is kept
+// by the wall clock, so the hour it slept through is a gap and not ten seconds
+// that an hour's bucket boundaries fall in.
+func TestProcFoldKeepsTheWallClock(t *testing.T) {
+	resetProcHist(t)
+	at := time.Now()
+	if !strings.Contains(at.String(), "m=") {
+		t.Skip("no monotonic clock to tell apart")
+	}
+	foldAt(map[int]procRead{1: {1, 0, "ffmpeg"}}, 1_000, 0, 50, at)
+	procHist.Lock()
+	kept := procHist.prevAt.String()
+	procHist.Unlock()
+	if strings.Contains(kept, "m=") {
+		t.Fatalf("the sweep's time carries the monotonic clock: %s", kept)
+	}
+}
+
+// What macOS's ps prints, in UTC: names with spaces, an app's helper under
+// the app, the first second of a minute, hours and days of processor time, a
+// login shell, and one that has ended.
+func TestProcsParseMacSweep(t *testing.T) {
+	out := strings.Join([]string{
+		"    1 Fri Dec  4 02:18:14 2026       2:25.92 /sbin/launchd",
+		"  622 Fri Dec  4 02:19:25 2026       8:51.31 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+		"  807 Fri Dec  4 02:19:30 2026       0:00.49 Core Audio Driver (TVRemoteAudio.driver)",
+		" 4100 Thu Nov 26 09:00:00 2026  1-02:03:04.05 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/142/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
+		" 4101 Thu Nov 26 09:00:01 2026  1234:56.78 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"61655 Fri Dec  4 05:08:06 2026       0:00.01 -zsh",
+		"61656 Fri Dec  4 05:08:06 2026       0:00.00 <defunct>",
+		"61657 Fri Dec  4 05:08:06 2026       0:00.00 /Users/a/\x1b[31mred\x07",
+		"61658 Fri Dec  4 05:08:06 2026       0:00.00",
+		"  PID STARTED TIME COMM",
+		"",
+	}, "\n")
+	got := procsParseMacSweep(out)
+	at := func(s string) float64 {
+		d, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return float64(d.Unix()) * 100
+	}
+	want := map[int]procRead{
+		1:     {at("2026-12-04T02:18:14Z"), 14592, "launchd"},
+		622:   {at("2026-12-04T02:19:25Z"), 53131, "WindowServer"},
+		807:   {at("2026-12-04T02:19:30Z"), 49, "Core Audio Driver (TVRemoteAudio"},
+		4100:  {at("2026-11-26T09:00:00Z"), 9378405, "Google Chrome"},
+		4101:  {at("2026-11-26T09:00:01Z"), 7409678, "Google Chrome"},
+		61655: {at("2026-12-04T05:08:06Z"), 1, "zsh"},
+		61657: {at("2026-12-04T05:08:06Z"), 0, "[31mred"},
+	}
+	if len(got) != len(want) {
+		t.Errorf("%d programs, want %d: %v", len(got), len(want), got)
+	}
+	for pid, w := range want {
+		g, ok := got[pid]
+		if !ok || g.name != w.name || g.start != w.start || math.Abs(g.ticks-w.ticks) > 1e-6*(1+w.ticks) {
+			t.Errorf("%d: got %+v (found %v), want %+v", pid, g, ok, w)
+		}
+	}
+}
+
+// The list names an app by its bundle and the history by its folder; a row
+// says under which name its past is when the two differ, and only then.
+func TestProcsPastName(t *testing.T) {
+	for comm, want := range map[string]string{
+		"/Applications/Visual Studio Code.app/Contents/MacOS/Electron":           "Visual Studio Code",
+		"/Applications/Xcode.app/Contents/Applications/DeviceHub.app/Contents/x": "Xcode",
+		"/usr/libexec/mds_stores": "mds_stores",
+		"autofsd":                 "autofsd",
+		"/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent": "com.apple.WebKit.WebContent",
+	} {
+		if got := procMacName(comm); got != want {
+			t.Errorf("%s: %q, want %q", comm, got, want)
+		}
+	}
+}
+
+// The real counters: this process is in them, under its own name, and work it
+// does is counted to it and to the machine.
 func TestReadProcTicksLive(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("reads /proc")
+	if !procHistAvailable() {
+		t.Skip("no program can be named here")
 	}
 	procs, total, busy, uptime, ok := readProcTicks()
 	if !ok || total <= 0 || busy <= 0 || busy > total || uptime <= 0 {
@@ -334,11 +434,35 @@ func TestReadProcTicksLive(t *testing.T) {
 	if !found || me.name == "" || me.start <= 0 {
 		t.Fatalf("this process: %+v (found %v) of %d", me, found, len(procs))
 	}
+	n, from := 0.0, time.Now()
+	for until := from.Add(1200 * time.Millisecond); time.Now().Before(until); {
+		n += math.Sqrt(n + 1)
+	}
+	after, total2, busy2, _, ok := readProcTicks()
+	if !ok || n == 0 {
+		t.Fatal("the second reading failed")
+	}
+	// What the list divides by (procsCores) is how many processors are counted.
+	if d, want := total2-total, float64(procsCores())*procUserHZ*time.Since(from).Seconds(); d < want/2 || d > want*2 {
+		t.Errorf("%v ticks in %v of %d processors", d, time.Since(from), procsCores())
+	}
+	mine := after[os.Getpid()].ticks - me.ticks
+	// On a machine with every processor taken this one gets its turn, and no
+	// more: a quarter of the time it asked for is enough to tell.
+	if mine < 30 || mine > 100*procUserHZ {
+		t.Errorf("1.2 s of work counted as %v ticks", mine)
+	}
+	if after[os.Getpid()].start != me.start {
+		t.Errorf("this process started at %v and then at %v", me.start, after[os.Getpid()].start)
+	}
+	if d := busy2 - busy; d < mine*0.8 || total2-total < d {
+		t.Errorf("the machine counted %v busy of %v, this process %v", d, total2-total, mine)
+	}
 }
 
 func BenchmarkReadProcTicks(b *testing.B) {
-	if runtime.GOOS != "linux" {
-		b.Skip("reads /proc")
+	if !procHistAvailable() {
+		b.Skip("no program can be named here")
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

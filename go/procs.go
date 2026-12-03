@@ -36,6 +36,12 @@ package main
 // paused, one waiting on storage at both readings. A program that has ended
 // is listed now too, with nothing to end (Guard zombie).
 //
+// ITS PAST. The page draws a program's past hours from the archive, which
+// keeps names and not processes (prochist.go). Past is the name to look for
+// there, on a row shown under another one (an app's own name over its
+// program's). Hour is the process's own, which no name tells where several
+// share one (prochist_own.go).
+//
 // WHO MAY, and ending one: as ports.go (ports-end is the same command).
 
 import (
@@ -55,7 +61,7 @@ const (
 )
 
 func procsList(ctx context.Context) portsListBody {
-	out := portsListBody{V: 1, OS: runtime.GOOS, Me: portsMe(), Procs: []portProc{}, At: time.Now().Unix(), All: true, Cores: runtime.NumCPU()}
+	out := portsListBody{V: 1, OS: runtime.GOOS, Me: portsMe(), Procs: []portProc{}, At: time.Now().Unix(), All: true, Cores: procsCores()}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		out.Home = filepath.Clean(home)
 	}
@@ -102,6 +108,8 @@ func procsList(ctx context.Context) portsListBody {
 	// let in further (a capability) does not pass on what it was let see.
 	_, out.Disk = io0[self]
 	root := os.Geteuid() == 0
+	var hours map[int]procOwnHour
+	hours, out.HourAt, out.HourN = procOwnNow(out.Cores)
 	for i := range procs {
 		p := &procs[i]
 		if p.PID == self {
@@ -111,6 +119,9 @@ func procsList(ctx context.Context) portsListBody {
 			p.Key = strconv.Itoa(p.PID) + ":" + p.Start
 		}
 		portsTidy(p)
+		if p.past != p.Name {
+			p.Past = p.past
+		}
 		if p.Kind != "other" {
 			p.Guard = portsGuard(p, self, anc)
 		}
@@ -119,6 +130,9 @@ func procsList(ctx context.Context) portsListBody {
 		}
 		if v, ok := cpu[p.PID]; ok && p.PID > 0 {
 			p.CPU = float64(int(v*10+0.5)) / 10
+		}
+		if h, ok := hours[p.PID]; ok && p.PID > 0 && procOwnIs(h.start, p) {
+			p.Hour, p.Top = h.hour, h.top
 		}
 		if v, ok := disk[p.PID]; ok && p.PID > 0 && (p.Own || root) {
 			p.Disk = &v

@@ -2,8 +2,8 @@ package main
 
 // ports.go — the Demos tab's Ports view (index.html #panel-demos,
 // demos-app.js): which programs on this computer listen on a TCP port, what
-// each one is, and ending one (user 2026-11-27: 有办法做吗？集成到我们 demo 这个功能里面
-// … 那么如果这个机器不是 macOS，而是 Linux 或者安卓呢 … 可以做了).
+// each one is, and ending one (the user, 2026-11-27: make it part of the Demos
+// tab, and for Linux and Android as well as macOS).
 //
 // WHAT IS LISTED. Every TCP socket listening here, by the program that holds
 // it: its name, command line, folder, parent, start and memory, and what kind
@@ -65,6 +65,9 @@ const (
 	// The list's JSON, well under a result frame's ceiling once it is
 	// escaped into the frame (transport Limits: 256 KiB).
 	portsBodyMax = 100 << 10
+	// How many of the list's first rows keep their past hour when it is cut to
+	// that size (portsFit).
+	portsHourKept = 60
 	// One icon file, and the icons of one answer.
 	portsIconMax  = 64 << 10
 	portsIconsMax = 110 << 10
@@ -122,10 +125,18 @@ type portProc struct {
 	// Threads: how many it runs; CPUTime: the processor time it has used
 	// since it started, seconds; State: hung, disk, zombie, stopped or ""
 	// (procs.go procsState). All three in procs-list, where Tasks says so.
-	Threads int        `json:"thr,omitempty"`
-	CPUTime float64    `json:"ct,omitempty"`
-	State   string     `json:"state,omitempty"`
-	Ports   []portAddr `json:"ports"`
+	Threads int     `json:"thr,omitempty"`
+	CPUTime float64 `json:"ct,omitempty"`
+	State   string  `json:"state,omitempty"`
+	// Past: what its processor use is kept under in the history
+	// (prochist.go), where that is not Name (procs-list).
+	Past string `json:"past,omitempty"`
+	// Hour: what it used in the past hour, five minutes at a time, as CPU is
+	// counted; Top: the most it used at a time, and when, Unix seconds
+	// (procs-list; prochist_own.go).
+	Hour  []float64  `json:"hour,omitempty"`
+	Top   []float64  `json:"top,omitempty"`
+	Ports []portAddr `json:"ports"`
 	// term (started from a terminal), app, service, sys, proc, helper,
 	// container, other (another account's, or no program to be seen).
 	Kind string `json:"kind"`
@@ -147,6 +158,7 @@ type portProc struct {
 
 	sid      int
 	iconPath string
+	past     string
 }
 
 type portsListBody struct {
@@ -177,7 +189,13 @@ type portsListBody struct {
 	ThreadsAll int     `json:"thrAll,omitempty"`
 	CPUTimeAll float64 `json:"ctAll,omitempty"`
 	Hung       bool    `json:"hung,omitempty"`
-	At         int64   `json:"at"`
+	// HourAt: when the last of each row's Hour began, Unix seconds; HourN: how
+	// many of the hour's stretches were measured; HourCut: rows past the first
+	// portsHourKept go without theirs, so one without is not one that used none.
+	HourAt  int64 `json:"hourAt,omitempty"`
+	HourN   int   `json:"hourN,omitempty"`
+	HourCut bool  `json:"hourCut,omitempty"`
+	At      int64 `json:"at"`
 }
 
 func runPortsCommand(op string, arg filesArgs) (any, string) {
@@ -252,10 +270,16 @@ func portsList(ctx context.Context) portsListBody {
 	return out
 }
 
-// portsFit keeps the list under portsBodyMax: command lines shortened
-// first, then rows left off the end.
+// portsFit keeps the list under portsBodyMax: the past hours of the idle let
+// go first, then command lines shortened, then rows left off the end.
 func portsFit(b *portsListBody) {
 	size := func() int { j, _ := json.Marshal(b); return len(j) }
+	if size() <= portsBodyMax {
+		return
+	}
+	for i := portsHourKept; i < len(b.Procs); i++ {
+		b.Procs[i].Hour, b.Procs[i].Top, b.HourCut = nil, nil, true
+	}
 	if size() <= portsBodyMax {
 		return
 	}

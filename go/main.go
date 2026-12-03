@@ -101,11 +101,11 @@ dashboard, because they are not equally safe.
 diagnostics is on wherever /proc shows other processes (Linux; Android as shell
 or root) and is not a switch. It is read-only and independent of the console:
 the dashboard may request a bounded top-process resource list, but receives no
-command lines, environment, working directories or open files. The helper also
-keeps the five busiest program names beside each five-minute bucket of this
-machine's own history (30 days, in history.jsonl here), so the CPU chart can
-say whose CPU it was. Names only, served over the direct tunnel to browsers you
-allowed, never sent to the relay.
+command lines, environment, working directories or open files. There, and on
+macOS, the helper also keeps the five busiest program names beside each bucket
+of this machine's own history (30 days, in history.jsonl here), so the CPU chart
+can say whose CPU it was. Names only, served over the direct tunnel to browsers
+you allowed, never sent to the relay.
 
 On Linux, a machine with other NAMED network namespaces (ip netns add — a VPN
 exit on a router, say) gets each one's exit on its card as well: every five
@@ -495,7 +495,7 @@ func main() {
 		// refused out loud so an old script or note does not believe it
 		// did something.
 		if len(args) > 1 && (args[1] == "off" || args[1] == "0" || args[1] == "false" || args[1] == "no") {
-			warnf("diagnostics cannot be turned off: program names are read wherever /proc shows other processes")
+			warnf("diagnostics cannot be turned off: program names are read wherever this system shows other processes")
 			os.Exit(1)
 		}
 		if !diagnosticsAvailable() {

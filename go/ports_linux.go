@@ -189,7 +189,7 @@ func linuxProcInto(p *portProc, me int, boot int64, more bool) bool {
 		}
 	}
 	if c, ok := readSmall(dir + "/comm"); ok {
-		p.Name = strings.TrimSpace(c)
+		p.Name, p.past = strings.TrimSpace(c), cleanProcessName(c)
 	}
 	if exe, err := os.Readlink(dir + "/exe"); err == nil {
 		p.Exe = strings.TrimSuffix(exe, " (deleted)")

@@ -30,9 +30,10 @@
 # release by itself. That switch counts only with remote updates on.
 #
 # Read-only host details — a top-process table on the card, and beside each
-# five-minute bucket of the CPU history the names of the programs that used
-# it — are always on where /proc shows other processes (Linux; Android as
-# shell or root). Names only, no shell (go/inspect.go, prochist.go).
+# bucket of the CPU history the names of the programs that used it — are
+# always on where /proc shows other processes (Linux; Android as shell or
+# root); on macOS the names beside the history are. Names only, no shell
+# (go/inspect.go, prochist.go).
 # --diagnostics is still accepted for compatibility and
 # changes nothing.
 #
@@ -470,9 +471,6 @@ UPDATE_ARG=""
 # Whether the helper replaces itself on a timer, unasked — see update.go. Its
 # own file, meaningful only beside the update switch above (or a console).
 AUTO_ARG=""
-# Whether the dashboard may read a bounded process table here, and whether the
-# helper keeps program names beside its own CPU history — inspect.go and
-# prochist.go. Read-only, Linux only, and independent of the console.
 # Whether this machine's agent conversations are pushed to the account's
 # archive. Same rule and same place as the two above, and independent of both:
 # the console decides whether the dashboard may ASK this machine something, and
@@ -1221,7 +1219,7 @@ esac
 # ----------------------------------------------------------- diagnostics file
 # Until 2026-10-13 a marker file here switched the read-only diagnostics on
 # (inspect.go, prochist.go). The helper no longer reads it — program names
-# are kept wherever /proc shows other processes — so a leftover is removed.
+# are kept wherever they can be read — so a leftover is removed.
 rm -f "$conf/diagnostics"
 
 # --------------------------------------------------------- sessions-sync file
@@ -1906,6 +1904,9 @@ case "$goos" in
   linux|android)
     say "diagnostics:    on — the dashboard can read a top-process table here, and the"
     say "                CPU history keeps program names. Read-only, names only." ;;
+  darwin)
+    say "CPU history:    keeps the names of the programs that used the processor."
+    say "                Read-only, names only." ;;
 esac
 # How many network namespaces the machine shows and which one this helper is
 # in: a router with a VPN in a namespace of its own has two, and the card

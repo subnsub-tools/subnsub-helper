@@ -136,18 +136,10 @@ func macFromPS(p *portProc, r portsPSRow, me int, table map[int]portsPSRow) {
 	p.TTY = r.tty != "" && r.tty != "??" && r.tty != "-"
 	p.Own = r.uid == me
 	p.Exe = r.comm
-	p.Name = filepath.Base(r.comm)
+	p.Name, p.past = filepath.Base(r.comm), procMacName(r.comm)
 	if par, ok := table[r.ppid]; ok {
 		p.Parent = filepath.Base(par.comm)
 	}
-}
-
-// macBundle: the app a program belongs to, the outermost .app of its path.
-func macBundle(exe string) string {
-	if i := strings.Index(exe, ".app/"); i > 0 {
-		return exe[:i+4]
-	}
-	return ""
 }
 
 type macInfo struct {
