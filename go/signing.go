@@ -124,6 +124,10 @@ type trust struct {
 	// delegatedKinds, and their presence seals nothing — sealed stays
 	// trusted-keys alone.
 	delegated []ed25519.PublicKey
+	// lapsed: the file holds a key a passkey vouched for that no longer
+	// counts (passkey.go). A list made only of those is not a damaged list:
+	// its browsers are told their key is not trusted, and may enrol again.
+	lapsed bool
 }
 
 // Read on every command rather than cached, for the same reason the console
@@ -158,16 +162,24 @@ func loadTrust() trust {
 		return trust{sealed: true, delegated: delegated}
 	}
 	var out []ed25519.PublicKey
-	content := false
+	content, lapsed := false, false
+	// A key a passkey vouched for counts only while that passkey is pinned
+	// and neither has been removed (passkey.go). Such a line that no longer
+	// counts is still content: the machine stays sealed.
+	judge := newTrustJudge()
 	for _, line := range strings.Split(string(body), "\n") {
 		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
 			content = true
 		}
 		if k := parsePublicKey(line); k != nil {
-			out = append(out, k)
+			if judge.usable(line, k) {
+				out = append(out, k)
+			} else {
+				lapsed = true
+			}
 		}
 	}
-	return trust{keys: out, sealed: len(out) > 0 || content, delegated: delegated}
+	return trust{keys: out, sealed: len(out) > 0 || content, delegated: delegated, lapsed: lapsed}
 }
 
 // One key from one line, or nil. Comments and blanks are skipped so the file
@@ -243,7 +255,7 @@ func verifyCommand(c consoleCmd, agent string, t trust, now time.Time) string {
 		// and behaves as every helper did before signing existed.
 		return ""
 	}
-	if len(t.keys) == 0 {
+	if len(t.keys) == 0 && !t.lapsed {
 		// Sealed with nothing usable in it. Refused with its own reason: "the
 		// list on that machine is broken" and "that machine does not trust this
 		// browser" are fixed in completely different places.
@@ -347,7 +359,10 @@ func trustsKey(k ed25519.PublicKey) bool {
 
 // Add a key. Deliberately a command somebody runs ON the machine: the whole
 // property being bought is that authority is granted at the keyboard, and an
-// endpoint that could add a key over the network would hand it straight back.
+// endpoint that could add a key on the relay's word would hand it straight
+// back. The one other way a key gets here is an enrolment (passkey.go): a
+// passkey pinned at this keyboard vouching for a browser, which the relay
+// cannot produce either.
 func trustKey(line string) error {
 	k := parsePublicKey(line)
 	if k == nil {
@@ -357,10 +372,25 @@ func trustKey(line string) error {
 	if path == "" {
 		return errString("no config directory to write to")
 	}
+	// A key removed earlier comes back when somebody at the keyboard says so
+	// (passkey.go: the stone only stops an enrolment from bringing it back).
+	if err := liftTombstone(k); err != nil {
+		return err
+	}
 	for _, have := range loadTrust().keys {
 		if have.Equal(k) {
 			return nil // already trusted; saying so twice is not an error
 		}
+	}
+	return appendTrustedKey(line)
+}
+
+// appendTrustedKey writes one line to trusted-keys: a key, then whatever
+// names it. The caller has checked the key.
+func appendTrustedKey(line string) error {
+	path := trustedKeysPath()
+	if path == "" {
+		return errString("no config directory to write to")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -381,16 +411,22 @@ func untrustKey(line string) error {
 	if path == "" {
 		return errString("no config directory")
 	}
+	want := parsePublicKey(line)
+	if want == nil {
+		return errString("not an Ed25519 public key in base64")
+	}
+	// The stone before the removal, and whether or not the key is on the
+	// list: a key that is gone with no stone could be enrolled again by the
+	// passkey that vouched for it (passkey.go).
+	if err := tombstoneKey(want); err != nil {
+		return err
+	}
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
-	}
-	want := parsePublicKey(line)
-	if want == nil {
-		return errString("not an Ed25519 public key in base64")
 	}
 	var keep []string
 	for _, l := range strings.Split(string(body), "\n") {

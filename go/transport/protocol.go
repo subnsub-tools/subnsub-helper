@@ -217,6 +217,14 @@ const (
 	// CapStorage: the Storage Manager may walk this machine's volumes and
 	// clear the places it knows (helper storage.go); the same grant.
 	CapStorage = "storage"
+	// CapEnroll: a browser the account's passkey vouches for may have its
+	// key pinned, and a pinned key may remove one or manage the passkeys
+	// (helper passkey.go: enroll, untrust, passkey).
+	CapEnroll = "enroll"
+	// CapAccess: a Mac whose guarded folders (Desktop, Documents, another
+	// disk) a page may ask Full Disk Access for, instead of the system's
+	// question about each (helper access.go); the same grant.
+	CapAccess = "access"
 )
 
 // Frame is the envelope. Body is kept as raw JSON so a router can dispatch on

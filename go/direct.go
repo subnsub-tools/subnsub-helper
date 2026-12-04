@@ -804,6 +804,9 @@ func directCaps() []string {
 	// not, so a dashboard can always REVOKE one; an enrolment is refused with
 	// console-off where the console is.
 	caps = append(caps, transport.CapClone)
+	// Passkey enrolment and its housekeeping (passkey.go), wherever a key is
+	// pinned: this road takes a command from nobody else.
+	caps = append(caps, transport.CapEnroll)
 	if updateAllowed() {
 		caps = append(caps, transport.CapUpdate)
 	}
@@ -892,6 +895,11 @@ func directCapsFor(r *http.Request) []string {
 					if storageSupported() {
 						caps = append(caps, transport.CapStorage)
 					}
+					// Full Disk Access may be asked for from a page
+					// (access.go), on a Mac.
+					if accessOn {
+						caps = append(caps, transport.CapAccess)
+					}
 					// out's History on this Mac (put_history.go), where
 					// out is.
 					if putSupported && putHere() {
@@ -973,7 +981,7 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 			clone = &a
 			return verifyCloneCommand(c, id, a, now)
 		}
-		return verifyCommand(c, id, loadTrust(), time.Now())
+		return admitCommand(c, id, time.Now())
 	}
 	var res consoleResult
 	swap := false

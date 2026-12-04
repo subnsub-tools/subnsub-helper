@@ -161,8 +161,19 @@ type filesListBody struct {
 	Hidden int              `json:"hidden,omitempty"`
 }
 
-func filesListWithin(p string, wait time.Duration) (filesListBody, string) {
-	return musicWithin(wait, "files\n"+p, func() bool { return musicGuardedLinks(p) }, func() (filesListBody, string) { return filesList(p) })
+// acc: the page can offer Full Disk Access (access.go), so a guarded folder
+// it has not been offered for yet is not read: "access-ask".
+//
+// A look a page with the offer asked for is not shared with one a page
+// without it asked for (accKey): theirs may be waiting on the system's
+// question, which this one is there to keep from being asked.
+func filesListWithin(p string, wait time.Duration, acc bool) (filesListBody, string) {
+	return musicWithin(wait, accKey("files", acc)+p, func() bool { return musicGuardedLinks(p) }, func() (filesListBody, string) {
+		if p != "" && accessGate(p, acc) {
+			return filesListBody{}, "access-ask"
+		}
+		return filesList(p)
+	})
 }
 
 func filesList(raw string) (filesListBody, string) {
@@ -303,11 +314,15 @@ type filesJob struct {
 	unread  int      // folders that could not be read
 	odd     int      // a walk's entries no page could copy: names JSON cannot carry, devices, sockets
 	asks    []string // folders held up by the system's question
-	done    bool
-	why     string // limit | time | stopped | idle | busy | ""
-	ms      int64
-	seen    time.Time
-	wake    chan struct{}
+	// hold: the guarded folders are left unread and named in asks, for the
+	// page to offer Full Disk Access (access.go) rather than have the
+	// system ask about each.
+	hold bool
+	done bool
+	why  string // limit | time | stopped | idle | busy | ""
+	ms   int64
+	seen time.Time
+	wake chan struct{}
 }
 
 var filesJobs = struct {
@@ -435,14 +450,25 @@ func filesRootsFor(in string) ([]string, string) {
 	return []string{p}, ""
 }
 
-func filesStartSearch(peer key.NodePublic, signer ed25519.PublicKey, q, in string) (string, string) {
+func filesStartSearch(peer key.NodePublic, signer ed25519.PublicKey, q, in string, acc bool) (string, string) {
 	match, code := filesMatcher(q)
 	if code != "" {
 		return "", code
 	}
 	// Under the command gate: a disk that does not answer (a mount gone
-	// away) is waited on as long as a folder's listing is, no longer.
-	roots, code := musicWithin(filesListWait, "files-roots\n"+in, nil, func() ([]string, string) { return filesRootsFor(in) })
+	// away) is waited on as long as a folder's listing is, no longer. A
+	// folder the system guards, asked for by a page that can offer Full Disk
+	// Access (access.go), is not looked at, here or below: "access-ask".
+	rootsKey := "files-roots\n"
+	if acc {
+		rootsKey = "files-roots+acc\n"
+	}
+	roots, code := musicWithin(filesListWait, rootsKey+in, nil, func() ([]string, string) {
+		if in != "" && accessGate(in, acc) {
+			return nil, "access-ask"
+		}
+		return filesRootsFor(in)
+	})
 	if code != "" {
 		return "", code
 	}
@@ -471,6 +497,9 @@ func filesStartSearch(peer key.NodePublic, signer ed25519.PublicKey, q, in strin
 	now := time.Now()
 	j := &filesJob{tok: tok, peer: peer, signer: signer, match: match, limit: filesSearchHits, page: filesSearchPage,
 		roots: roots, cancel: cancel, start: now, seen: now, wake: make(chan struct{})}
+	// Asked once, at the start: an answer given while it walks is for the
+	// next search.
+	j.hold = accessHold(acc)
 	if len(roots) > 1 {
 		j.skip = map[string]bool{}
 		for _, r := range roots {
@@ -760,6 +789,14 @@ func (j *filesJob) read(dir string) ([]os.DirEntry, bool) {
 		}
 		return out, nil
 	}
+	// Held back for Full Disk Access to be offered (access.go): no folder
+	// the system guards is read, at its top or inside it.
+	if j.hold && accessNamed(dir) {
+		j.mu.Lock()
+		j.asks = append(j.asks, dir)
+		j.mu.Unlock()
+		return nil, false
+	}
 	if !musicSystemAsks || !filesGuarded(dir) || filesGuarded(filepath.Dir(dir)) {
 		ents, err := look()
 		if err != nil {
@@ -864,7 +901,10 @@ type filesPage struct {
 	Unread  int        `json:"unread,omitempty"`
 	Odd     int        `json:"odd,omitempty"`
 	Asks    []string   `json:"asks,omitempty"`
-	Ms      int64      `json:"ms"`
+	// Held: the folders in Asks were left unread for Full Disk Access to
+	// be offered (access.go), not held up by the system's question.
+	Held bool  `json:"held,omitempty"`
+	Ms   int64 `json:"ms"`
 }
 
 // ── the files ───────────────────────────────────────────────────────────
@@ -993,9 +1033,11 @@ func filesLookAt(p string) (filesLooked, string) {
 // the reads here, the changes in fileswrite.go.
 type filesArgs struct {
 	Path string `json:"path"`
-	Q    string `json:"q"`
-	In   string `json:"in"`
-	T    string `json:"t"`
+	// list, search: the page can offer Full Disk Access (access.go).
+	Acc bool   `json:"acc"`
+	Q   string `json:"q"`
+	In  string `json:"in"`
+	T   string `json:"t"`
 	// A file coming in (put), a folder made (mkdir): the folder and the name.
 	Dir  string `json:"dir"`
 	Name string `json:"name"`
@@ -1073,14 +1115,14 @@ func runFilesCommand(c consoleCmd, peer key.NodePublic, hasPeer bool, signer ed2
 	var out any
 	switch c.Target {
 	case "list":
-		body, code := filesListWithin(arg.Path, filesListWait)
+		body, code := filesListWithin(arg.Path, filesListWait, arg.Acc)
 		if code != "" {
 			res.Error = code
 			return res
 		}
 		out = body
 	case "search":
-		tok, code := filesStartSearch(peer, signer, arg.Q, arg.In)
+		tok, code := filesStartSearch(peer, signer, arg.Q, arg.In, arg.Acc)
 		if code != "" {
 			res.Error = code
 			return res
@@ -1139,6 +1181,14 @@ func runFilesCommand(c consoleCmd, peer key.NodePublic, hasPeer bool, signer ed2
 	case "ports-list", "procs-list", "ports-end", "ports-icons", "ports-stop-container":
 		// The Ports view (ports.go).
 		body, code := runPortsCommand(c.Target, arg)
+		if code != "" {
+			res.Error = code
+			return res
+		}
+		out = body
+	case "access", "access-open", "access-folders":
+		// Full Disk Access on a Mac (access.go).
+		body, code := runAccessCommand(c.Target)
 		if code != "" {
 			res.Error = code
 			return res
@@ -1280,6 +1330,7 @@ func (h *directHandler) filesSearchFor(w http.ResponseWriter, r *http.Request, p
 		Done: j.done && end == len(j.hits), Why: j.why,
 		Scanned: j.scanned, Folders: j.folders, Unread: j.unread, Odd: j.odd,
 		Asks: append([]string(nil), j.asks...), Ms: time.Since(j.start).Milliseconds(),
+		Held: j.hold && len(j.asks) > 0,
 	}
 	if j.done {
 		page.Ms = j.ms

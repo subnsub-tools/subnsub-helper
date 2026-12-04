@@ -171,8 +171,14 @@ func musicWithin[T any](wait time.Duration, key string, asks func() bool, look f
 	}
 }
 
-func musicBrowseWithin(p string, wait time.Duration) (musicBrowseBody, string) {
-	return musicWithin(wait, "browse\n"+p, func() bool { return musicGuardedLinks(p) }, func() (musicBrowseBody, string) { return musicBrowse(p) })
+// acc: as filesListWithin's.
+func musicBrowseWithin(p string, wait time.Duration, acc bool) (musicBrowseBody, string) {
+	return musicWithin(wait, accKey("browse", acc)+p, func() bool { return musicGuardedLinks(p) }, func() (musicBrowseBody, string) {
+		if p != "" && accessGate(p, acc) {
+			return musicBrowseBody{}, "access-ask"
+		}
+		return musicBrowse(p)
+	})
 }
 
 func musicBrowse(raw string) (musicBrowseBody, string) {

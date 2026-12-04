@@ -1,0 +1,7 @@
+{
+  "note": "A real enrolment: Chrome/155.0.8059.84 (headless), a passkey made up for the run in its virtual authenticator, the button on https://approve.subnsub.com as served, framed under a stand-in for https://dashboard.subnsub.com. Written by infra/approve-enrol-e2e.mjs; read by TestAnEnrolmentARealBrowserMade.",
+  "made": 1796385241,
+  "passkey": "es256:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGhxdmT+TMAGj/0aHLMULZpiRx4AwDbd8rGofnI6pf4q8hc583ztJoQMMtjHlsLaRK0evHdmqNSOuF8oKL0SoWA==",
+  "sk": "B/6o2NsQPfgps1FFUbJ99kbz2pf5gafhnML9nZVQw/c=",
+  "cert": "{\"v\":1,\"sk\":\"B/6o2NsQPfgps1FFUbJ99kbz2pf5gafhnML9nZVQw/c=\",\"iat\":1796385242,\"label\":\"Chrome · Linux\",\"ad\":\"g+VJ4XbuHa931eHkX7pay8FlG8rPqo2ik/Or1yeR06wFAAAAAg==\",\"cd\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQXNGal9iVlpHZXF5VWd4a0RZUkc1ODJ1NzhKYXgwUF8yS25rOFNqQ2ptcyIsIm9yaWdpbiI6Imh0dHBzOi8vYXBwcm92ZS5zdWJuc3ViLmNvbSIsImNyb3NzT3JpZ2luIjp0cnVlLCJ0b3BPcmlnaW4iOiJodHRwczovL2Rhc2hib2FyZC5zdWJuc3ViLmNvbSJ9\",\"sig\":\"MEUCIQCXUubf3IOGUpYF6AgGX12uots1HwIyeA1J9u/rMcz7QQIgCtNN7qWdiUWLX4SGvJ6xfFvJgah3Jm4n66k5r+hmZoU=\"}"
+}

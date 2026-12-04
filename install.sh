@@ -133,6 +133,12 @@ RELAY="${MON_RELAY:-https://monitor.subnsub.com}"
 # the relay — and what makes the requests the relay does carry (an update, a
 # new name) ones it cannot forge. See go/signing.go.
 PUBKEY="${MON_PUBKEY:-}"
+# The account's passkeys, if the line carries them: PUBLIC keys again, one or
+# more of es256:<base64> or rs256:<base64> with commas between. A browser this
+# machine has never seen is let in when one of these passkeys signs for its
+# key, with its owner present; the relay and the account's server hold nothing
+# that signs. See go/passkey.go.
+PASSKEYS="${MON_PASSKEY:-}"
 BASE="${MON_BASE:-https://tools.subnsub.com/monitor}"   # where the binaries live
 # GitHub first: the public repository's release of this very version, whose
 # files anybody can check against the source. BASE above when GitHub cannot
@@ -422,6 +428,7 @@ uninstall_one() {
           "$HOME/.config/$NAME/primary-drops" "$HOME/.config/$NAME/primary-drops.new" \
           "$HOME/.config/$NAME/delegated-keys" "$HOME/.config/$NAME/delegated-keys.new" \
           "$HOME/.config/$NAME/update-github-down" \
+          "$HOME/.config/$NAME/access-asked" \
           "$HOME/.config/$NAME/pty-keep"
     # The terminal sessions' sockets. Each holder looks for its own every few
     # seconds and, finding it gone, hangs up on its shell and exits — on every
@@ -851,6 +858,30 @@ if [ -n "$PUBKEY" ]; then
   [ "${#PUBKEY}" -eq 44 ] || die "MON_PUBKEY is not a 32-byte Ed25519 key in base64"
 fi
 
+# The passkeys' shape, for the same reason: each is written into a file as a
+# line of its own. The helper checks the key inside; a line it cannot read
+# vouches for nobody.
+if [ -n "$PASSKEYS" ]; then
+  case "$PASSKEYS" in
+    *[!A-Za-z0-9+/=:,]*) die "MON_PASSKEY has characters outside es256:<base64>,rs256:<base64>" ;;
+  esac
+  _rest="$PASSKEYS"
+  while [ -n "$_rest" ]; do
+    _one="${_rest%%,*}"
+    case "$_one" in
+      es256:?*|rs256:?*) ;;
+      *) die "MON_PASSKEY holds something that is not es256:<base64> or rs256:<base64>" ;;
+    esac
+    case "${_one#*:}" in
+      *:*) die "MON_PASSKEY holds something that is not es256:<base64> or rs256:<base64>" ;;
+    esac
+    case "$_rest" in
+      *,*) _rest="${_rest#*,}" ;;
+      *) _rest="" ;;
+    esac
+  done
+fi
+
 # The relay URL is interpolated into the same files. Keep it to an https URL
 # made of characters that cannot terminate an XML string or a unit directive.
 case "$RELAY" in
@@ -1239,10 +1270,30 @@ esac
 # first one — locking whoever is not at this keyboard out of their own machine.
 # Duplicates are harmless; the helper matches any pinned key.
 if [ -n "$PUBKEY" ]; then
-  if ! grep -qxF "$PUBKEY" "$conf/trusted-keys" 2>/dev/null; then
+  # Present when it is a line's first field: the helper writes a browser's
+  # key with the passkey that vouched for it after it, and that key written
+  # again on a line of its own would be one key counted twice.
+  if ! awk -v k="$PUBKEY" '$1 == k { f = 1 } END { exit !f }' "$conf/trusted-keys" 2>/dev/null; then
     printf '%s\n' "$PUBKEY" >> "$conf/trusted-keys"
   fi
   chmod 0600 "$conf/trusted-keys"
+fi
+
+# ------------------------------------------------------- trusted passkey file
+# APPENDED too: a second passkey must not remove the first.
+if [ -n "$PASSKEYS" ]; then
+  _rest="$PASSKEYS"
+  while [ -n "$_rest" ]; do
+    _one="${_rest%%,*}"
+    if ! grep -qxF "$_one" "$conf/trusted-passkeys" 2>/dev/null; then
+      printf '%s\n' "$_one" >> "$conf/trusted-passkeys"
+    fi
+    case "$_rest" in
+      *,*) _rest="${_rest#*,}" ;;
+      *) _rest="" ;;
+    esac
+  done
+  chmod 0600 "$conf/trusted-passkeys"
 fi
 
 # --------------------------------------------------------- direct mode files

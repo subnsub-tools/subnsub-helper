@@ -514,6 +514,11 @@ type Beacon struct {
 	AutoUpdate  bool         `json:"auto"`
 	Diagnostics bool         `json:"diag"`
 	Signed      bool         `json:"sgn"`
+	// The passkeys that may vouch for a browser here and the keys pinned
+	// (types.go Snapshot.Passkeys): on the direct road the beacon is what
+	// tells the relay this machine takes an enrolment.
+	Passkeys    []string `json:"pk"`
+	TrustedKeys []string `json:"tk,omitempty"`
 	// Whether a pinned browser may press this machine's tiles (tileaction.go).
 	Act bool `json:"act"`
 	// Whether this machine takes the `myip` command (myip.go).
@@ -654,6 +659,7 @@ func pushBody() any {
 			AgentLabel: snap.AgentLabel, HelperVersion: helperVersion, DirectAddr: addr,
 			Rename: snap.Rename, Econ: snap.Econ, Ptys: snap.Ptys,
 			Console: snap.Console, Update: snap.Update, AutoUpdate: snap.AutoUpdate, Diagnostics: snap.Diagnostics, Signed: snap.Signed, Act: snap.Act, MyIP: snap.MyIP,
+			Passkeys: snap.Passkeys, TrustedKeys: snap.TrustedKeys,
 			Spaces: snap.Spaces, Wiped: snap.Wiped, Outages: snap.Outages, OutagesSince: snap.OutagesSince, Reach: snap.Reach,
 			Hist:       historyCoarseClosed(beaconHistRows),
 			PublicIPv4: snap.PublicIPv4, PublicCC: snap.PublicCC,

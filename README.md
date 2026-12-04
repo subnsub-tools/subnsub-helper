@@ -34,6 +34,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
 - [Machine identity & naming](#machine-identity--naming)
 - [Remote console & command signing](#remote-console--command-signing)
   - [Command signing (`trust`)](#command-signing-trust)
+  - [A browser the account's passkey vouches for (`passkey`)](#a-browser-the-accounts-passkey-vouches-for-passkey)
   - [Portable terminal access (`clone`)](#portable-terminal-access-clone)
 - [Updates](#updates)
 - [Coding-agent sessions](#coding-agent-sessions)
@@ -164,6 +165,8 @@ From helper 2026.11.05.1, the Monitor page's Files tab can look through, search,
 - **Writing:** `put` opens an upload into a hidden part file beside its destination (`.subnsub-<k>.part`, created `0600` whatever the umask, never through a link), `POST /v1/files/put` carries its bytes in order (at most 4 MiB a piece), and `done` syncs it to the disk and gives it its name: by a hard link where the disk has them, so a name that is taken is never overwritten unless `replace` was asked for (`keep` takes "name (2)" instead, `fail` lets the page ask). An upload the page gave a key resumes from its part file's length after a dropped tunnel or a restart. A save that names what the page saw (`was`: the size and time from the listing) is refused as `changed-since` when the file changed on the disk meanwhile. `mkdir`, `rename`, `move` (within one disk; `cross-device` otherwise) and `trash` complete the set. Nothing is deleted: `trash` moves into this user's own trash (`~/.Trash` on macOS, the freedesktop trash elsewhere, from which the desktop can restore it), and where there is none to move into (Windows, Android, another disk) it answers `trash-unavailable`. The root, the system's top-level folders, the home folder and a mounted disk itself are refused as `too-broad`.
 - **Bounded:** the disk work runs on a 15-second clock outside the command lock, so a network disk that went away holds up nothing else on the machine; a machine keeps at most 32 uploads open, 16 per browser, and closes one that has had no piece for 15 minutes.
 - **Copies between computers:** from helper 2026.11.06.1, a copy or move from one machine (A) to another (B) is fetched by B's helper straight from A's, and the page only gives the orders (`filesgrant.go`, `filesfetch.go`, `fetchtailnet.go`). B makes a node key for the job (`fetch-key`; its private half never leaves B), the page signs a read-only grant for that key with its pinned dashboard key (`mon-grant-v1`: the agent, the node key, the paths, at most 24 hours) and enrolls it on A by a signed `grant` command, then sends B the job (`fetch`, `fetch-status`, `fetch-stop`). From helper 2026.11.15.1 B fetches over A's tailnet listener, where A has one, and over tailcat at once (direct where the two can reach each other, through DERP where they cannot): each road asks for the next piece of the file nobody has asked for, a road with nothing new to ask for asks for the piece the other is still bringing, and whichever copy arrives first is written while the other request is cancelled; with no tailnet listener, over tailcat alone. Pieces are written in order, and `fetch-status` names the roads, how each carries (direct, a peer relay, DERP) and the bytes each brought. (Before 2026.11.15.1: the tailnet first, tailcat when that did not answer.) Under the grant that key reaches A's hello, `/v1/files/grant/open`, `/v1/files/grant/walk`, `/v1/files/file`, `/v1/files/search` and `/v1/files/grant/done` inside the grant's paths, and nothing else: no command, terminal, upload, snapshot or music. A grant counts only while the key that signed it is pinned on A and A's console is on; B writes through the same part files as the page's uploads, so a stopped job resumes, and checks the size, time and hello A answers against what the page saw. The hello reports `files-grant` (A takes grants; only while its tailcat address is up) and `files-fetch` (B fetches).
+
+**Full Disk Access on macOS:** from helper 2026.12.04.2 (`access.go`). macOS asks the person at the screen before a program reads Desktop, Documents, Downloads, the media folders, iCloud Drive or another disk, one folder at a time, and the read waits for the answer. For a `files` or `music` command that carries `acc`, a helper without Full Disk Access does not read such a folder the first time: it answers `access-ask`, and the system shows no question. Three commands follow, behind the gate Files has: `access` says whether the helper has Full Disk Access; `access-open` opens that page of System Settings on the Mac with `/usr/bin/open` (`no-screen` where there is no graphical session); `access-folders` says the folders are to be asked about one at a time. Either answer is kept in `access-asked`, and from then on a guarded folder is read as before, with the system's own question. Whether the helper has the access is tested by opening `~/Library/Application Support/com.apple.TCC/TCC.db`, which macOS refuses at once and without a question. A command without `acc` is handled as before. The hello reports `access` on macOS.
 
 ### Speed
 
@@ -350,12 +353,36 @@ subnsub-helper trust <KEY>           # trust an additional browser/operator key
 subnsub-helper untrust <KEY>         # revoke a key
 ```
 
-The install command copied from a signed-in dashboard automatically pins your account's public key via `MON_PUBKEY`. **No network command can add or remove a trusted key.**
+The install command copied from a signed-in dashboard pins a signing key via `MON_PUBKEY`. Until helper 2026.12.04.2 no network command could add or remove a trusted key. From that version one kind can, on the word of a passkey pinned at the machine: see the next section.
 
 Once at least one key is pinned (`sealed` trust state):
 - Every command must carry a valid Ed25519 signature over the canonical signing payload (`mon-cmd-v1` / `mon-cmd-v2`), generated in your browser by a private key that never leaves the browser.
 - Signatures expire 5 minutes from `issued_at`, and command IDs are deduplicated within the freshness window to prevent replay.
 - Shell commands, sealed console commands, tunnel commands, terminals, screens, renames, custom tile actions, and portable copy enrollments all require a pinned key.
+
+### A browser the account's passkey vouches for (`passkey`)
+
+From helper 2026.12.04.2 (`go/passkey.go`). Each browser makes a signing key of its own, which never leaves it. Beside its trusted keys the machine pins the **public** key of the account's passkey (`trusted-passkeys`). A browser the machine has never seen presents an enrollment: a WebAuthn assertion made by that passkey, with the person present and verified, whose challenge is the SHA-256 of the browser's public key, the time and a label under the version line `mon-enroll-v1`. An enrollment that verifies puts the browser's key in `trusted-keys`, and from then on it is a pinned key like any other. The relay and the account's server hold the passkey's public half and nothing that signs.
+
+```sh
+subnsub-helper passkey                 # list pinned passkeys, and how many keys each vouched for
+subnsub-helper passkey add <LINE>      # pin one: es256:<base64> or rs256:<base64>, the public key
+subnsub-helper passkey remove <FP>     # remove one, and every key it vouched for
+```
+
+The install command pins the account's passkeys via `MON_PASSKEY`. The first passkey is pinned at the machine, by the installer or by `passkey add`, never by a command from the relay's mailbox.
+
+What the helper checks before it takes an enrollment (the `enroll` command):
+- The signature, under a passkey pinned on this machine (ES256 or RS256).
+- The origin: `https://approve.subnsub.com`, a host that serves the one button that asks for this and no sign-in. Signing in asks the same passkey to sign bytes the server chose, so an assertion made on the sign-in pages or on the dashboard itself is refused, whatever it is over. The button is shown in a frame; where the browser names the page on top, it must be `https://dashboard.subnsub.com`.
+- The relying party (`subnsub.com`), user presence and user verification.
+- The command that carries it is signed by the key being enrolled, fresh and unused like any command, so only the browser holding that key can present its own enrollment.
+
+An enrollment does not expire. `untrust` ends a browser's key and records the removal (`trusted-keys.revoked`), so the same enrollment cannot bring the key back; `trust <KEY>` at the machine can. Removing a passkey removes every key it vouched for and records that too; `passkey add` at the machine brings it back.
+
+From the network, only a key that a pinned passkey vouched for may remove a key (the `untrust` command) or add or remove a passkey (the `passkey` command). A key pinned by the install command or by `trust` runs commands as before and can send none of these. With the console on, a pinned key can run any shell line as the helper's account, this binary's own commands among them. `passkey offer <LINE>...` is the form meant for such a line: it pins each passkey given unless that passkey was removed at this machine, and exits 3 when that left nothing to pin.
+
+A machine pins at most 16 passkeys and 64 keys. Its snapshot and its beacon name them by fingerprint (`pk`, `tk`: the first 8 bytes of a SHA-256, in hex), and the hello reports `enroll`.
 
 ### Portable terminal access (`clone`)
 
@@ -605,6 +632,8 @@ subnsub-helper sessions open --id ID  Print messages from a session transcript (
 subnsub-helper sessions sync [on|off] Show or set transcript archiving (--dry-run to preview)
 subnsub-helper trust [KEY]            List or add a trusted Ed25519 command-signing public key
 subnsub-helper untrust KEY            Remove a trusted command-signing public key
+subnsub-helper passkey [add LINE]     List or pin a passkey public key that may vouch for a browser's key
+subnsub-helper passkey remove FP      Remove a pinned passkey and every key it vouched for
 subnsub-helper direct [on|off]        Show or set direct browser tunnel mode
 subnsub-helper allow [KEY]            List or add a browser tailcat node key for direct mode
 subnsub-helper disallow KEY           Revoke a browser tailcat node key
@@ -656,7 +685,7 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 | `MON_AMP_BIN`, `MON_AGY_BIN`, `MON_CODEX_BIN`, `MON_KIRO_BIN` | Explicit absolute path to the respective vendor CLI binary |
 | `MON_AUTOSTART` | Set `off` on OpenWrt to prevent creating `/etc/init.d/subnsub-helper` |
 | `MON_DNS` | Android: comma-separated DNS resolver IPs when the system resolver is restricted |
-| `MON_PUBKEY`, `MON_RELAY`, `MON_BASE`, `MON_BINDIR` | Used by `install.sh` during installation |
+| `MON_PUBKEY`, `MON_PASSKEY`, `MON_RELAY`, `MON_BASE`, `MON_BINDIR` | Used by `install.sh` during installation |
 
 ## Configuration & state files
 
@@ -668,6 +697,8 @@ All state lives in `~/.config/subnsub-helper/` (mode `0700`):
 | `agent-id`, `name`, `host-id` | Random machine ID, display label, and local OS installation UUID (never transmitted) |
 | `console`, `update`, `autoupdate`, `direct`, `sessions-sync`, `derpmap` | Feature switches (file presence enables the feature) |
 | `trusted-keys`, `econ-key` | Pinned Ed25519 command-signing public keys and the machine's X25519 sealing key |
+| `trusted-passkeys`, `trusted-keys.revoked` | Pinned passkey public keys that may vouch for a browser's key, and the keys and passkeys that were removed |
+| `access-asked` | macOS: the Full Disk Access offer has been answered on this Mac |
 | `allowed-clients`, `tailcat.key`, `tailcat.psk`, `address` | Authorized browser node keys and WireGuard/tailcat tunnel credentials |
 | `pairing` | A pairing token from the self-hosted page's line and the browser key it is for, until that browser has the address (at most a week) |
 | `music.json`, `music-index.json` | The shared music folders once chosen (with `off` for `music off` at the machine), with a WebDAV folder's account and password (mode `0600`), and the index of their tracks |

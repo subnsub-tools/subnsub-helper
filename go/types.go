@@ -283,6 +283,14 @@ type Snapshot struct {
 	// The console's spare road, where this machine opened it: its own
 	// X25519 key in text, for the dashboard to seal a line to (econ.go).
 	Econ string `json:"econ,omitempty"`
+	// The passkeys that may vouch for a browser here, and the keys pinned
+	// (passkey.go): fingerprints, 16 hex characters of SHA-256 over each
+	// public key. `pk` is a list, empty or not, in every build that takes
+	// an enrolment, which is how a page knows it may present one; `tk` lets
+	// a page tell its own key and the account's other browsers from a key
+	// nobody there recognises.
+	Passkeys    []string `json:"pk"`
+	TrustedKeys []string `json:"tk,omitempty"`
 	// The terminal sessions running here (pty.go): ids, never tokens.
 	// Absent where the machine offers no terminal; a list, empty or not,
 	// where it does — which is how a page knows they outlive it.
@@ -503,6 +511,7 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 		AdaptersVersion: adaptersVersion(),
 		Diagnostics:     diagnosticsEnabled(), Signed: loadTrust().sealed, Act: tileActionsOn(), MyIP: myipAvailable(),
 		DirectAddr: directAddress(), Econ: econPublic(), Ptys: ptyPushList(), Wiped: outageLastWipe(),
+		Passkeys: passkeyFingerprints(), TrustedKeys: trustedKeyFingerprints(),
 		Outages: outagePending(time.Now()), OutagesSince: outageSince(), Reach: reachPending(time.Now())}
 	// Concurrently, holding the registry's order for the output. Serial was
 	// fine at four collectors; at eight, five of them making real requests

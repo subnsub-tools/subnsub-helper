@@ -453,7 +453,7 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 			}
 			// The gate first, then the verdict: see cmdGate.
 			acquireCmd(context.Background())
-			if why := verifyCommand(c, id, loadTrust(), time.Now()); why != "" {
+			if why := admitCommand(c, id, time.Now()); why != "" {
 				releaseCmd()
 				consoleReport(client, resultURL, id, tok,
 					consoleResult{ID: c.ID, Kind: c.Kind, Target: c.Target,
@@ -669,6 +669,14 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 			return consoleResult{ID: c.ID, Kind: "inspect", Target: c.Target, Code: -1, Error: "diagnostics-off"}, false
 		}
 		return runInspect(c.ID, c.Target), false
+	case "enroll":
+		// A browser the account's passkey vouches for (passkey.go): its key
+		// is pinned. admitCommand has judged the enrolment and the command.
+		return runEnroll(c), false
+	case "untrust":
+		return runUntrust(c), false
+	case "passkey":
+		return runPasskey(c), false
 	case "allow":
 		// A dashboard enrolling its own browser key as a watcher on the
 		// direct road — see runAllow for what it grants. The key rides in

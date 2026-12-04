@@ -1018,6 +1018,9 @@ type musicStatusBody struct {
 	// What a dashboard may add here: WebDAV folders, with a pinned key, and
 	// this machine's own folders where the console is on as well ("dir").
 	CanAdd []string `json:"can_add"`
+	// Access: a page may ask Full Disk Access for the folders this Mac
+	// guards (access.go), where the console is on.
+	Access bool `json:"access,omitempty"`
 }
 
 type musicIndexBody struct {
@@ -1082,6 +1085,7 @@ func (h *directHandler) musicStatus(w http.ResponseWriter, r *http.Request) {
 		body.CanAdd = append(body.CanAdd, "webdav")
 		if musicByConsole() {
 			body.CanAdd = append(body.CanAdd, "dir")
+			body.Access = accessOn
 		}
 	}
 	musicLib.Lock()
@@ -1529,6 +1533,7 @@ func musicDownscale(src image.Image, px int) *image.RGBA {
 //	rescan      {"id"} (or {} for every root)
 //	browse      {"path"} ("" for the places)  → out: a folder's listing (musicBrowseBody)
 //	add-dir     {"path","name"}               → out: the new root's id
+//	access, access-open, access-folders       → Full Disk Access on a Mac (access.go)
 //
 // The last two only where the console is on: see the top of this file.
 //
@@ -1554,6 +1559,8 @@ func runMusicCommand(c consoleCmd) consoleResult {
 		Pass string `json:"pass"`
 		Name string `json:"name"`
 		Pin  string `json:"pin"`
+		// browse, add-dir: the page can offer Full Disk Access (access.go).
+		Acc bool `json:"acc"`
 	}
 	if c.Cmd != "" && json.Unmarshal([]byte(c.Cmd), &arg) != nil {
 		res.Error = "bad-args"
@@ -1638,12 +1645,32 @@ func runMusicCommand(c consoleCmd) consoleResult {
 			return res
 		}
 		res.Code = 0
+	case "access", "access-open", "access-folders":
+		// Full Disk Access on a Mac (access.go), for the folders browse
+		// and add-dir read: theirs is the grant.
+		if !musicByConsole() {
+			res.Error = "console-off"
+			return res
+		}
+		body, code := runAccessCommand(c.Target)
+		if code != "" {
+			res.Error = code
+			return res
+		}
+		b, err := json.Marshal(body)
+		if err != nil {
+			res.Error = "unavailable"
+			return res
+		}
+		res.Code, res.Out = 0, string(b)
+		// Nothing shared changed: no reconcile, no wake.
+		return res
 	case "browse":
 		if !musicByConsole() {
 			res.Error = "console-off"
 			return res
 		}
-		body, code := musicBrowseWithin(arg.Path, musicBrowseWait)
+		body, code := musicBrowseWithin(arg.Path, musicBrowseWait, arg.Acc)
 		if code != "" {
 			res.Error = code
 			return res
@@ -1673,7 +1700,10 @@ func runMusicCommand(c consoleCmd) consoleResult {
 			p, real string
 			reals   map[string]string
 		}
-		plan, code := musicWithin(musicBrowseWait, "add-dir\n"+arg.Path, func() bool { return musicGuardedLinks(arg.Path) }, func() (dirPlan, string) {
+		plan, code := musicWithin(musicBrowseWait, accKey("add-dir", arg.Acc)+arg.Path, func() bool { return musicGuardedLinks(arg.Path) }, func() (dirPlan, string) {
+			if accessGate(arg.Path, arg.Acc) {
+				return dirPlan{}, "access-ask"
+			}
 			p, real, code := musicDirArg(arg.Path)
 			if code != "" {
 				return dirPlan{}, code

@@ -48,6 +48,7 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
   subnsub-helper sessions sync [on|off] show or set whether sessions go to the account archive
   subnsub-helper trust [KEY]            list, or add, a dashboard key allowed to command this machine
   subnsub-helper untrust KEY            stop accepting commands signed by that key
+  subnsub-helper passkey [add|remove]   list, add or remove a passkey that may vouch for a browser's key
   subnsub-helper direct [on|off]        show or set whether a browser may reach this machine directly
   subnsub-helper allow [KEY]            list, or add, a browser key allowed through the direct tunnel
   subnsub-helper disallow KEY           stop serving that browser key
@@ -97,6 +98,18 @@ it unsigned — update (if allowed), refresh, inspect, myip — and nothing else
 shell line never arrives by the relay road at all, sealed lines and tunnel
 commands are refused until a key is pinned. Both states are shown on the
 dashboard, because they are not equally safe.
+
+passkey is how a browser this machine has never seen comes to command it
+without anybody carrying a key to it. The installer pins the public key of the
+account's passkey beside the dashboard's; a browser then presents an enrolment
+that passkey signed for the browser's own key, with its owner present, and one
+that verifies here pins that key. The relay and the account's server hold no
+part of a passkey that signs, so neither can enrol a browser. 'passkey' lists
+them, 'passkey add LINE' pins one, 'passkey remove FINGERPRINT' removes one
+and every key it vouched for ('passkey offer LINE…' is what the dashboard runs
+over the console on a machine that holds none: it pins what was not removed
+here); 'untrust' removes a single browser's key, and a
+key removed is not enrolled again until 'trust' brings it back here.
 
 diagnostics is on wherever /proc shows other processes (Linux; Android as shell
 or root) and is not a switch. It is read-only and independent of the console:
@@ -533,9 +546,10 @@ func main() {
 
 	case "trust":
 		// Granting authority is a thing you do AT the machine, like every other
-		// switch here. There is deliberately no way to add a key over the
-		// network: an endpoint that could would hand back the property this
-		// whole mechanism buys.
+		// switch here. Nothing adds a key on the relay's word: an endpoint
+		// that could would hand back the property this whole mechanism buys.
+		// A passkey pinned here may vouch for a browser's key (passkey.go),
+		// and that passkey is pinned at this keyboard too.
 		if len(args) < 2 {
 			t := loadTrust()
 			keys := t.keys
@@ -577,6 +591,9 @@ func main() {
 		} else {
 			fmt.Println("removed")
 		}
+
+	case "passkey":
+		os.Exit(runPasskeyCLI(args[1:]))
 
 	case "direct":
 		os.Exit(runDirectCLI(args[1:]))

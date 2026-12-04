@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"path/filepath"
 	"syscall"
-	"time"
 )
 
 func storageVolumes() []storageVolume {
@@ -52,17 +50,10 @@ func storageMountPoints() []string {
 
 // storageGuard: the folders a walk leaves unopened. macOS answers the first
 // open of each of these by asking the person at the screen, and the open
-// waits for the answer; with Full Disk Access it asks nothing. Whether the
-// helper has that is told by a file only it unlocks, which is refused at
-// once and without a question.
+// waits for the answer; with Full Disk Access it asks nothing (access.go,
+// accessFull).
 func storageGuard(home string) map[string]bool {
-	if home == "" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if f, err := storageOpen(ctx, filepath.Join(home, "Library/Application Support/com.apple.TCC/TCC.db")); err == nil {
-		f.Close()
+	if home == "" || accessFull() {
 		return nil
 	}
 	m := map[string]bool{}
