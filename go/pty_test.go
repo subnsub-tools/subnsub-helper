@@ -417,6 +417,36 @@ func TestPtySweep(t *testing.T) {
 	if hub.testSess(sidKept) == nil {
 		t.Error("the session outlives a token let go")
 	}
+	// A key taken off with its sessions kept: its token goes like any
+	// other's, and the session it opened stays, for a pinned key to attach.
+	retired, _, _ := ed25519.GenerateKey(nil)
+	hub.trusted = func(k ed25519.PublicKey) bool { return k.Equal(pinned) || k.Equal(retired) }
+	tokRetired, sidRetired, why := hub.open(kept, retired, "80x24")
+	if why != "" {
+		t.Fatalf("open: %s", why)
+	}
+	hub.mu.Lock()
+	recRetired := hub.toks[tokRetired]
+	hub.mu.Unlock()
+	hub.trusted = func(k ed25519.PublicKey) bool { return k.Equal(pinned) }
+	hub.kept = func(k ed25519.PublicKey) bool { return k.Equal(retired) }
+	hub.sweep(time.Now())
+	select {
+	case <-recRetired.gone:
+	default:
+		t.Error("a key taken off keeps no token, whatever becomes of its sessions")
+	}
+	if hub.testSess(sidRetired) == nil {
+		t.Fatal("a session kept past its key was ended")
+	}
+	if _, _, why := hub.attach(kept, sidRetired, nil, pinned); why != "" {
+		t.Errorf("a pinned key could not attach to a kept session: %s", why)
+	}
+	hub.kept = nil
+	hub.sweep(time.Now())
+	if hub.testSess(sidRetired) != nil {
+		t.Error("with the word taken back, the session of an unpinned key must end")
+	}
 	t.Setenv(consoleEnvVar, "0")
 	hub.sweep(time.Now())
 	if n := hub.testCount(); n != 0 {

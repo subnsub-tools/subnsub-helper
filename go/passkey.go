@@ -95,6 +95,12 @@ import (
 const (
 	passkeysFile    = "trusted-passkeys"
 	keysRevokedFile = "trusted-keys.revoked"
+	// Keys taken off with their terminals left running (runUntrust, "keep").
+	keysKeptFile = "trusted-keys.kept"
+	keysKeptMax  = 16
+	// What an untrust command's Cmd says, in place of a tunnel key, when the
+	// terminals the key opened are to go on.
+	untrustKeepWord = "keep"
 	// The relying party the account's passkeys are made for. An assertion for
 	// another party is not an enrolment here.
 	passkeyRPID      = "subnsub.com"
@@ -882,6 +888,15 @@ func trustManager(c consoleCmd) (ed25519.PublicKey, string) {
 // when given, is the same browser's tunnel key, struck from the allowlist
 // with it. The last key is not removed this way: that returns the machine to
 // unsigned operation, which is a thing to decide at its keyboard.
+//
+// Cmd "keep" is the other removal: of a key its own holder has stopped
+// using, not of one that got away. An account's browsers once shared one
+// signing key, and the terminals they opened were opened under it; taking
+// that key off ends them (pty.go sweep), which is right for a key that
+// leaked and wrong for one that is being put down. So "keep" takes the key
+// off as any removal does — it verifies no command from then on, and every
+// token and stream it opened is let go — and leaves the terminals it opened
+// running, for a key still pinned to attach to (trusted-keys.kept).
 func runUntrust(c consoleCmd) consoleResult {
 	start := time.Now()
 	r := consoleResult{ID: c.ID, Kind: "untrust", Target: c.Target}
@@ -896,7 +911,8 @@ func runUntrust(c consoleCmd) consoleResult {
 	if _, why := trustManager(c); why != "" {
 		return fail(why)
 	}
-	if c.Cmd != "" {
+	keep := c.Cmd == untrustKeepWord
+	if c.Cmd != "" && !keep {
 		if _, ok := exactNodeKey(c.Cmd); !ok {
 			return fail("bad-key")
 		}
@@ -904,19 +920,112 @@ func runUntrust(c consoleCmd) consoleResult {
 	if distinctKeys(loadTrust().keys, k) == 0 {
 		return fail("last-key")
 	}
-	if err := untrustKey(c.Target); err != nil {
+	// Put down with its terminals kept is a key retired, not one revoked:
+	// a portable copy it signed, which would die with it (clone.go
+	// checkClone), holds it here until the copy has run out or is revoked.
+	// A plain removal takes the copies with the key, as it always has.
+	if keep && cloneIssuedBy(k) {
+		return fail("has-copies")
+	}
+	if err := untrustKeyKeeping(c.Target, keep); err != nil {
 		warnf("untrust: could not remove a key: %v", err)
 		return fail("untrust-failed")
 	}
-	if c.Cmd != "" {
+	if c.Cmd != "" && !keep {
 		if err := disallowClient(c.Cmd); err != nil {
 			warnf("untrust: could not strike a tunnel key: %v", err)
 			return fail("untrust-failed")
 		}
 	}
-	warnf("untrust: a vouched key removed the key %s", keyFingerprint(k))
+	if keep {
+		warnf("untrust: a vouched key removed the key %s; the terminals it opened go on", keyFingerprint(k))
+	} else {
+		warnf("untrust: a vouched key removed the key %s", keyFingerprint(k))
+	}
 	r.Ms = time.Since(start).Milliseconds()
 	return r
+}
+
+func keysKeptPath() string {
+	dir := configDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, keysKeptFile)
+}
+
+// keptKeys reads the keys whose terminals outlive them, newest last.
+func keptKeys() []ed25519.PublicKey {
+	path := keysKeptPath()
+	if path == "" {
+		return nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || len(body) > 4096 {
+		return nil
+	}
+	var out []ed25519.PublicKey
+	for _, l := range strings.Split(string(body), "\n") {
+		if k := exactKey(strings.TrimSpace(l)); k != nil {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// sessionsKept reports whether k was taken off with its terminals left
+// running. It says nothing of commands: a key here verifies none.
+func sessionsKept(k ed25519.PublicKey) bool {
+	if len(k) == 0 {
+		return false
+	}
+	for _, have := range keptKeys() {
+		if have.Equal(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// setSessionsKept writes k onto the list, or takes it off.
+func setSessionsKept(k ed25519.PublicKey, keep bool) error {
+	path := keysKeptPath()
+	if path == "" {
+		return errString("no config directory")
+	}
+	var keys []ed25519.PublicKey
+	had := false
+	for _, have := range keptKeys() {
+		if have.Equal(k) {
+			had = true
+			continue
+		}
+		keys = append(keys, have)
+	}
+	if !keep && !had {
+		return nil
+	}
+	if keep {
+		keys = append(keys, k)
+		if len(keys) > keysKeptMax {
+			keys = keys[len(keys)-keysKeptMax:]
+		}
+	}
+	if len(keys) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	var b strings.Builder
+	for _, have := range keys {
+		b.WriteString(base64.StdEncoding.EncodeToString(have))
+		b.WriteString("\n")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, []byte(b.String()))
 }
 
 // keysWithout is the keys that would still count here with one passkey

@@ -248,6 +248,79 @@ func TestAnEnrolmentARealBrowserMade(t *testing.T) {
 	}
 }
 
+// An account's old shared key is put down, not chased off: a vouched key
+// removes it with "keep", and the terminals it opened are left running. A
+// plain removal, by command or at the keyboard, takes that word back.
+func TestAKeyPutDownKeepsItsTerminals(t *testing.T) {
+	passkeyHome(t)
+	agent := agentID()
+	p := newP256Passkey(t, elliptic.P256())
+	oldPub, oldPriv, _ := ed25519.GenerateKey(nil)
+	if err := trustKey(b64(oldPub)); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinPasskey(p.line); err != nil {
+		t.Fatal(err)
+	}
+	mgrPub, mgrPriv := enrolled(t, p, "kk0")
+	// Only a vouched key may, as for any removal; and the word is one word.
+	bad := signedCmd(t, oldPriv, agent, consoleCmd{ID: "k1", Kind: "untrust", Target: b64(mgrPub), Cmd: "keep"})
+	if res, _ := runCommand(bad); res.Error != "not-vouched" || sessionsKept(mgrPub) || !trustsKey(mgrPub) {
+		t.Fatalf("the install line's key put a browser's key down: %+v", res)
+	}
+	odd := signedCmd(t, mgrPriv, agent, consoleCmd{ID: "k2", Kind: "untrust", Target: b64(oldPub), Cmd: "keep "})
+	if res, _ := runCommand(odd); res.Error != "bad-key" || !trustsKey(oldPub) || sessionsKept(oldPub) {
+		t.Fatalf("a word that is not the word: %+v", res)
+	}
+	// A portable copy it signed holds it here; revoked, it goes.
+	cf := newCloneFixture(t, false)
+	cert := cf.cert("00000000000000c1", time.Now().Add(-time.Minute), time.Now().Add(time.Hour), "*", "sh,pty", oldPriv)
+	if _, why := enrollClone(certText(cert), agent, time.Now()); why != "" {
+		t.Fatalf("enrolling a copy: %s", why)
+	}
+	held := signedCmd(t, mgrPriv, agent, consoleCmd{ID: "k2b", Kind: "untrust", Target: b64(oldPub), Cmd: "keep"})
+	if res, _ := runCommand(held); res.Error != "has-copies" || !trustsKey(oldPub) || keyRevoked(oldPub) {
+		t.Fatalf("with a copy it signed still good: %+v", res)
+	}
+	if _, err := revokeClone(cert.ID, agent, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	down := signedCmd(t, mgrPriv, agent, consoleCmd{ID: "k3", Kind: "untrust", Target: b64(oldPub), Cmd: "keep"})
+	if res, _ := runCommand(down); res.Error != "" {
+		t.Fatalf("putting the old key down: %+v", res)
+	}
+	if trustsKey(oldPub) || !keyRevoked(oldPub) || !sessionsKept(oldPub) || sessionsKept(mgrPub) || !trustsKey(mgrPub) {
+		t.Errorf("after it: pinned %v, stone %v, kept %v", trustsKey(oldPub), keyRevoked(oldPub), sessionsKept(oldPub))
+	}
+	// It signs nothing now.
+	sh := signedCmd(t, oldPriv, agent, consoleCmd{ID: "k4", Kind: "rename", Target: "x"})
+	if why := admitCommand(sh, agent, time.Now()); why != "bad-signature" {
+		t.Errorf("a command signed by the key put down: %q, want bad-signature", why)
+	}
+	// The console does not bring it back, and pins a key never removed here.
+	t.Setenv(consoleChildEnv, "1")
+	if !trustFromConsoleRefused(b64(oldPub)) || trustFromConsoleRefused(b64(mgrPub)) {
+		t.Errorf("from the console: removed key refused %v, another refused %v", trustFromConsoleRefused(b64(oldPub)), trustFromConsoleRefused(b64(mgrPub)))
+	}
+	t.Setenv(consoleChildEnv, "")
+	if trustFromConsoleRefused(b64(oldPub)) {
+		t.Error("at the keyboard the removed key is refused")
+	}
+	// Brought back at the keyboard and removed there: the word goes too.
+	if err := trustKey(b64(oldPub)); err != nil {
+		t.Fatal(err)
+	}
+	if err := untrustKey(b64(oldPub)); err != nil {
+		t.Fatal(err)
+	}
+	if sessionsKept(oldPub) {
+		t.Error("a plain removal left the word that keeps the key's terminals")
+	}
+	if _, err := os.Stat(keysKeptPath()); !os.IsNotExist(err) {
+		t.Errorf("the list of one is left behind: %v", err)
+	}
+}
+
 // The dashboard's hand-over to a machine that holds no passkey: pinned as
 // the keyboard pins one, except that what somebody removed here is not
 // brought back by it.

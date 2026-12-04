@@ -380,7 +380,9 @@ What the helper checks before it takes an enrollment (the `enroll` command):
 
 An enrollment does not expire. `untrust` ends a browser's key and records the removal (`trusted-keys.revoked`), so the same enrollment cannot bring the key back; `trust <KEY>` at the machine can. Removing a passkey removes every key it vouched for and records that too; `passkey add` at the machine brings it back.
 
-From the network, only a key that a pinned passkey vouched for may remove a key (the `untrust` command) or add or remove a passkey (the `passkey` command). A key pinned by the install command or by `trust` runs commands as before and can send none of these. With the console on, a pinned key can run any shell line as the helper's account, this binary's own commands among them. `passkey offer <LINE>...` is the form meant for such a line: it pins each passkey given unless that passkey was removed at this machine, and exits 3 when that left nothing to pin.
+From the network, only a key that a pinned passkey vouched for may remove a key (the `untrust` command) or add or remove a passkey (the `passkey` command). A key pinned by the install command or by `trust` runs commands as before and can send neither command. With the console on, a pinned key can run any shell line as the helper's account, this binary's own commands among them. `passkey offer <LINE>...` is the form meant for the console: it pins each passkey given unless that passkey was removed at this machine, and exits 3 when that leaves nothing to pin. From helper 2026.12.04.3, `trust <KEY>` run from the console does not bring back a key that was removed at this machine (it exits 3); typed at the machine, it does.
+
+From helper 2026.12.04.3, the `untrust` command takes the word `keep`. The key is removed and recorded as any other: it signs nothing afterward, and the terminal tokens it was given are revoked. The terminal sessions it opened keep running (`trusted-keys.kept`), and a key that is still pinned can attach to them. A removal without `keep`, from the network or with `untrust` at the machine, ends those sessions as before. A removal with `keep` is refused (`has-copies`) while a portable copy signed by that key is still valid on this machine.
 
 A machine pins at most 16 passkeys and 64 keys. Its snapshot and its beacon name them by fingerprint (`pk`, `tk`: the first 8 bytes of a SHA-256, in hex), and the hello reports `enroll`.
 
@@ -698,6 +700,7 @@ All state lives in `~/.config/subnsub-helper/` (mode `0700`):
 | `console`, `update`, `autoupdate`, `direct`, `sessions-sync`, `derpmap` | Feature switches (file presence enables the feature) |
 | `trusted-keys`, `econ-key` | Pinned Ed25519 command-signing public keys and the machine's X25519 sealing key |
 | `trusted-passkeys`, `trusted-keys.revoked` | Pinned passkey public keys that may vouch for a browser's key, and the keys and passkeys that were removed |
+| `trusted-keys.kept` | Removed keys whose terminal sessions were left running (at most 16) |
 | `access-asked` | macOS: the Full Disk Access offer has been answered on this Mac |
 | `allowed-clients`, `tailcat.key`, `tailcat.psk`, `address` | Authorized browser node keys and WireGuard/tailcat tunnel credentials |
 | `pairing` | A pairing token from the self-hosted page's line and the browser key it is for, until that browser has the address (at most a week) |

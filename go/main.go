@@ -571,6 +571,10 @@ func main() {
 			}
 			break
 		}
+		if trustFromConsoleRefused(args[1]) {
+			warnf("that key was removed on this machine, so it is not trusted from the console; run 'trust' at the machine itself to bring it back")
+			os.Exit(3)
+		}
 		if err := trustKey(args[1]); err != nil {
 			warnf("could not trust that key: %v", err)
 			os.Exit(1)

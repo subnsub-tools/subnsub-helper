@@ -209,6 +209,9 @@ type ptyHub struct {
 	// key is still pinned; nil admits (a test).
 	allowed func(key.NodePublic) bool
 	trusted func(ed25519.PublicKey) bool
+	// Whether a key no longer pinned was taken off with its sessions left
+	// running (passkey.go sessionsKept); nil keeps none.
+	kept func(ed25519.PublicKey) bool
 	// The sweeper runs only while there is a session to sweep.
 	sweeping bool
 	// The keep the relay said last, and whether it has said one.
@@ -244,6 +247,7 @@ var ptySessions = func() *ptyHub {
 		return ok
 	}
 	hub.trusted = func(k ed25519.PublicKey) bool { return trustsKey(k) || cloneSignerActive(k) }
+	hub.kept = sessionsKept
 	return hub
 }()
 
@@ -629,10 +633,11 @@ func (hub *ptyHub) endAll() {
 // one whose signing key was unpinned; and lets go of every token whose
 // tunnel key left the allowlist or whose command's signing key was
 // unpinned, with the streams opened by it. The keep is the holders' own
-// clock.
+// clock. A key taken off with its sessions kept loses its tokens like any
+// other, and its sessions stay for a pinned key to attach to.
 func (hub *ptyHub) sweep(t time.Time) {
 	hub.mu.Lock()
-	allowed, trusted := hub.allowed, hub.trusted
+	allowed, trusted, kept := hub.allowed, hub.trusted, hub.kept
 	all := make([]*ptySess, 0, len(hub.sess))
 	for _, s := range hub.sess {
 		all = append(all, s)
@@ -648,7 +653,7 @@ func (hub *ptyHub) sweep(t time.Time) {
 	}
 	open := consoleEnabled()
 	for _, s := range all {
-		if !open || (trusted != nil && !trusted(s.signer)) {
+		if !open || (trusted != nil && !trusted(s.signer) && !(kept != nil && kept(s.signer))) {
 			hub.end(s)
 		}
 	}

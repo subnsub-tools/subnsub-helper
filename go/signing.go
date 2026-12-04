@@ -357,6 +357,20 @@ func trustsKey(k ed25519.PublicKey) bool {
 
 /* ── administering the list, from the machine itself ───────────────────── */
 
+// trustFromConsoleRefused reports whether `trust LINE`, run by the console
+// rather than typed at the machine, is to be refused: the key was removed
+// here, and a removal is undone at the keyboard alone. A dashboard from
+// before 2026-12-04 hands the account's former key to machines this way
+// (its trustSweep), and would otherwise bring that key back to a machine
+// that had just put it down. A key never removed here is pinned as before.
+func trustFromConsoleRefused(line string) bool {
+	if os.Getenv(consoleChildEnv) == "" {
+		return false
+	}
+	k := parsePublicKey(line)
+	return k != nil && keyRevoked(k)
+}
+
 // Add a key. Deliberately a command somebody runs ON the machine: the whole
 // property being bought is that authority is granted at the keyboard, and an
 // endpoint that could add a key on the relay's word would hand it straight
@@ -407,6 +421,15 @@ func appendTrustedKey(line string) error {
 // Remove a key, or all of them. Removing the last one returns this machine to
 // unsigned operation, which is a real choice and is reported as such.
 func untrustKey(line string) error {
+	return untrustKeyKeeping(line, false)
+}
+
+// untrustKeyKeeping removes a key and says what becomes of the terminals it
+// opened: ended with it, as at the keyboard and by any plain removal, or
+// left running (passkey.go runUntrust, "keep"). The word is written before
+// the key goes, so the sweep that finds the key gone finds the word too; a
+// plain removal takes back a word an earlier one left.
+func untrustKeyKeeping(line string, keepSessions bool) error {
 	path := trustedKeysPath()
 	if path == "" {
 		return errString("no config directory")
@@ -414,6 +437,9 @@ func untrustKey(line string) error {
 	want := parsePublicKey(line)
 	if want == nil {
 		return errString("not an Ed25519 public key in base64")
+	}
+	if err := setSessionsKept(want, keepSessions); err != nil {
+		return err
 	}
 	// The stone before the removal, and whether or not the key is on the
 	// list: a key that is gone with no stone could be enrolled again by the

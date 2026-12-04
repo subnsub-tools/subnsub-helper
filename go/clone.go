@@ -434,6 +434,20 @@ func cloneSignerActive(pub ed25519.PublicKey) bool {
 	return false
 }
 
+// cloneIssuedBy reports whether a copy that counts here now was signed by
+// pub: taking pub off this machine would end that copy before its time.
+func cloneIssuedBy(pub ed25519.PublicKey) bool {
+	if len(pub) == 0 {
+		return false
+	}
+	for _, a := range activeClones(agentID(), time.Now()) {
+		if by := exactKey(a.cert.By); by != nil && by.Equal(pub) {
+			return true
+		}
+	}
+	return false
+}
+
 // writeClones replaces the file. Beside it and renamed over it, 0600, for
 // the reasons untrustKey gives.
 func writeClones(certs []cloneCert) error {

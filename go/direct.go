@@ -1021,7 +1021,12 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 				if clone != nil {
 					signer = clone.sign
 				}
-				if tok, sid, why := h.ptys.open(peer, signer, c.Target); why != "" {
+				// The gate is let go above, so the key that signed this may
+				// have been taken off since the verdict: a session or a token
+				// with no signer would be one no removal ends (pty.go sweep).
+				if signer == nil {
+					res.Error = "bad-signature"
+				} else if tok, sid, why := h.ptys.open(peer, signer, c.Target); why != "" {
 					res.Error = why
 				} else {
 					// The token is the page's; the id is the session's,
@@ -1042,7 +1047,10 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 				if clone != nil {
 					own, signer = clone.sign, clone.sign
 				}
-				if tok, keys, why := h.ptys.attach(peer, c.Target, own, signer); why != "" {
+				// As for a new session: no token without the key behind it.
+				if signer == nil {
+					res.Error = "bad-signature"
+				} else if tok, keys, why := h.ptys.attach(peer, c.Target, own, signer); why != "" {
 					res.Error = why
 				} else {
 					// The id, and "/w" where the keys stayed with

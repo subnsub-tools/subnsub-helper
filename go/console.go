@@ -65,6 +65,8 @@ const (
 	// a `--dry-run`, a test. Same precedence rule the agent id follows: the
 	// environment wins over the file.
 	consoleEnvVar = "MON_CONSOLE"
+	// Set for what the console runs (runConsoleCommand), and for nothing else.
+	consoleChildEnv = "SUBNSUB_HELPER_CONSOLE"
 	// The file whose EXISTENCE is the switch. Content is ignored: a switch
 	// whose meaning depends on whether it says "0" or "false" or "off" is a
 	// switch someone will get wrong in the direction that leaves it on.
@@ -898,6 +900,10 @@ func runConsoleCommand(id, line string) consoleResult {
 	// down rather than the shell only — `sh -c 'sleep 999'` leaves the sleep
 	// behind otherwise, holding the output pipe open.
 	cmd := consoleCommand(ctx, line)
+	// Marked as the console's, for the one thing this helper's own commands
+	// do at the keyboard and not from here: bringing back a key that was
+	// removed on this machine (main.go, "trust").
+	cmd.Env = append(os.Environ(), consoleChildEnv+"=1")
 	// The user's own home. Not the working directory the service manager
 	// happened to start us in, which is `/` under systemd and would make every
 	// relative path in a typed command mean something surprising.
