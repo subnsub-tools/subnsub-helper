@@ -44,7 +44,9 @@ package main
 //	primary-hosts      on the primary: [{"agent","addr","kid","key"}]
 //	host-at            on a member: the primary's tunnel address
 //
-// The primary role ending (primary-off) removes what was hosted with it.
+// The primary role ending (primary-off) removes what was hosted with it,
+// unless the page moves the role to another machine (host_move.go): the
+// items then go there, and their links here redirect.
 // Off with MON_HOST=off; MON_HOST_MAX_GB is the most the primary keeps (10).
 
 import (
@@ -274,8 +276,11 @@ func hostFind(id string) (hostItem, bool) {
 	return hostItem{}, false
 }
 
+// hostByToken is the item a link names, while its bytes are here: on the
+// primary, and on a machine that was the primary until its items have moved
+// (host_move.go).
 func hostByToken(token string) (hostItem, bool) {
-	if !hostTokenRE.MatchString(token) || hostOff() || !primaryIsPrimary() {
+	if !hostTokenRE.MatchString(token) || hostOff() {
 		return hostItem{}, false
 	}
 	hostState.Lock()
@@ -311,6 +316,13 @@ func hostSweepLocked() {
 // arrive, for whoever holds a deadline over the read. The code is "" or why
 // not: off, not-primary, bad-args, full, bad-size, dropped, failed.
 func hostAccept(id, name string, size int64, from string, body io.Reader, tick func()) (hostItem, string) {
+	return hostAcceptAs(id, name, size, from, body, tick, false)
+}
+
+// hostAcceptAs is hostAccept for an item a machine that was the primary moves
+// here (moving): one taken down here meanwhile is refused (dropped), where
+// out asking for a link again clears that (host_move.go).
+func hostAcceptAs(id, name string, size int64, from string, body io.Reader, tick func(), moving bool) (hostItem, string) {
 	if hostOff() {
 		return hostItem{}, "off"
 	}
@@ -330,6 +342,10 @@ func hostAccept(id, name string, size int64, from string, body io.Reader, tick f
 	}
 	hostState.Lock()
 	hostSweepLocked()
+	if moving && hostWasDroppedLocked(id) {
+		hostState.Unlock()
+		return hostItem{}, "dropped"
+	}
 	list := hostLoadLocked()
 	var used int64
 	for _, it := range list {
@@ -427,6 +443,9 @@ func hostAccept(id, name string, size int64, from string, body io.Reader, tick f
 		os.Remove(filepath.Join(dir, token))
 		return hostItem{}, "failed"
 	}
+	if !moving {
+		hostDroppedMarkLocked(id, false)
+	}
 	return it, ""
 }
 
@@ -471,6 +490,11 @@ func hostDrop(id string) bool {
 	for _, p := range hostState.arriving[id] {
 		p.dropped = true
 	}
+	// Whether here or not: a machine that was the primary may still be
+	// bringing it (host_move.go).
+	if primaryIsPrimary() {
+		hostDroppedMarkLocked(id, true)
+	}
 	list := hostLoadLocked()
 	kept := list[:0]
 	var gone []string
@@ -494,6 +518,17 @@ func hostDrop(id string) bool {
 	return true
 }
 
+// hostKeysClear removes the members' keys: the role ended.
+func hostKeysClear() {
+	hostKeysMu.Lock()
+	defer hostKeysMu.Unlock()
+	if path := primaryPath(hostKeysFile); path != "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			warnf("host: could not remove %s: %v", path, err)
+		}
+	}
+}
+
 // hostClear removes everything hosted and the members' keys: the role ended.
 func hostClear() {
 	hostState.Lock()
@@ -508,13 +543,7 @@ func hostClear() {
 		}
 	}
 	hostState.Unlock()
-	hostKeysMu.Lock()
-	if path := primaryPath(hostKeysFile); path != "" {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			warnf("host: could not remove %s: %v", path, err)
-		}
-	}
-	hostKeysMu.Unlock()
+	hostKeysClear()
 }
 
 // ── the link itself, on the tailnet listener ─────────────────────────────
@@ -574,6 +603,13 @@ func hostedServe(w http.ResponseWriter, r *http.Request) {
 	token, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/s/"), "/")
 	it, ok := hostByToken(token)
 	if !ok {
+		// Moved to the primary that came after this one (host_move.go). Not
+		// a permanent redirect: it may move again, and a browser keeps those.
+		if to, moved := hostMovedTo(token); moved {
+			h.Set("Location", to)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -802,6 +838,8 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 		}
 		answer(map[string]bool{"ok": true})
 	case r.Method == http.MethodPost && r.URL.Path == hostPutPath:
+		// moved=1: the machine that was the primary brings what it hosted
+		// (host_move.go).
 		size, err := strconv.ParseInt(q.Get("size"), 10, 64)
 		if err != nil || size <= 0 || r.ContentLength != size {
 			h.refuse(w, http.StatusBadRequest, "bad-args")
@@ -814,9 +852,9 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 			return
 		}
 		rc := http.NewResponseController(w)
-		it, code := hostAccept(id, q.Get("name"), size, agent, r.Body, func() {
+		it, code := hostAcceptAs(id, q.Get("name"), size, agent, r.Body, func() {
 			rc.SetReadDeadline(time.Now().Add(hostIdle))
-		})
+		}, q.Get("moved") == "1")
 		if code != "" {
 			status := http.StatusInternalServerError
 			switch code {
@@ -894,7 +932,9 @@ func hostAtClear() {
 // delegated one.
 func runHostKey(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
-	if !putSupported {
+	// Where out runs; and on a machine that was the primary, wherever it is,
+	// so that what it hosted can move (host_move.go).
+	if !putSupported && !hostHolding() {
 		res.Error = "unsupported"
 		return res
 	}
@@ -943,6 +983,7 @@ func runHostKey(c consoleCmd) consoleResult {
 			res.Error = "save-failed"
 			return res
 		}
+		hostMoveKick()
 	}
 	text, _ := priv.Public().MarshalText()
 	b, _ := json.Marshal(map[string]string{"key": string(text)})
@@ -962,6 +1003,8 @@ func hostAvailable() bool {
 type hostRoad interface {
 	have(ctx context.Context, id string) (link, code string, err error)
 	put(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
+	// move is put for an item this machine hosted as the primary (host_move.go).
+	move(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
 	drop(ctx context.Context, id string) (code string, err error)
 	sync(ctx context.Context) (code string, err error)
 	Close()
@@ -1121,6 +1164,11 @@ func (t *hostTunnel) have(ctx context.Context, id string) (string, string, error
 
 func (t *hostTunnel) put(ctx context.Context, id, name string, size int64, body io.Reader) (string, string, error) {
 	q := url.Values{"id": {id}, "name": {name}, "size": {strconv.FormatInt(size, 10)}}
+	return t.do(ctx, http.MethodPost, hostPutPath, q, body, size)
+}
+
+func (t *hostTunnel) move(ctx context.Context, id, name string, size int64, body io.Reader) (string, string, error) {
+	q := url.Values{"id": {id}, "name": {name}, "size": {strconv.FormatInt(size, 10)}, "moved": {"1"}}
 	return t.do(ctx, http.MethodPost, hostPutPath, q, body, size)
 }
 

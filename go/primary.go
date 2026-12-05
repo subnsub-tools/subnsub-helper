@@ -389,13 +389,26 @@ func runPrimaryOn(c consoleCmd) consoleResult {
 
 // runPrimaryOff ends the primary role: the signing key, the roster, the
 // tickets and what was hosted go; primary-seed stays, so a later primary-on derives the same
-// dial keys for the same kids.
+// dial keys for the same kids. Cmd {"keep":true} — the page moving the role to
+// another machine — keeps what was hosted, to move to the next primary
+// (host_move.go).
 func runPrimaryOff(c consoleCmd) consoleResult {
 	res, ok := primarySealed(c)
 	if !ok {
 		return res
 	}
-	if strings.TrimSpace(c.Target) != "" || strings.TrimSpace(c.Cmd) != "" {
+	keep := false
+	if cmd := strings.TrimSpace(c.Cmd); cmd != "" {
+		var a struct {
+			Keep bool `json:"keep"`
+		}
+		if json.Unmarshal([]byte(cmd), &a) != nil {
+			res.Error = "bad-args"
+			return res
+		}
+		keep = a.Keep
+	}
+	if strings.TrimSpace(c.Target) != "" {
 		res.Error = "bad-args"
 		return res
 	}
@@ -421,8 +434,14 @@ func runPrimaryOff(c consoleCmd) consoleResult {
 	}
 	primaryFileMu.Unlock()
 	// What this machine hosted goes with the role (host.go): the links
-	// were the primary's to give.
-	hostClear()
+	// were the primary's to give. Unless another machine takes the role:
+	// then it goes there, and its links here redirect (host_move.go).
+	if keep {
+		hostKeysClear()
+		hostMoveKick()
+	} else {
+		hostClear()
+	}
 	primaryConnsReset()
 	primaryWake()
 	res.Code, res.Out = 0, "{}"

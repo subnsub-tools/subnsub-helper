@@ -627,6 +627,9 @@ type fakeHostRoad struct {
 	refuse  string
 	closedN int
 	syncs   int
+	// host_move_test.go: what was moved, and the codes a move is refused with.
+	moved      []string
+	refuseMove map[string]string
 }
 
 func (r *fakeHostRoad) link(id string) string {

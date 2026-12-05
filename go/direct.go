@@ -503,6 +503,9 @@ func runDirect(ctx context.Context) {
 		// And a member asks its primary for the list of the owner's Macs
 		// when something here has changed (primary_ask.go).
 		go runPrimaryAsk(pctx)
+		// And what this machine hosted while it was the primary goes to
+		// the one after it (host_move.go).
+		go runHostMove(pctx)
 		serveDirect(ctx, tc)
 		pcancel()
 		setDirectProbe(nil)
@@ -921,6 +924,10 @@ func directCapsFor(r *http.Request) []string {
 				if !hostOff() {
 					caps = append(caps, transport.CapHost)
 				}
+			} else if hostHolding() {
+				// A machine without out that was the primary: the next one
+				// asks it where to take what it hosted (host_move.go).
+				caps = append(caps, transport.CapHost)
 			}
 			caps = append(caps, transport.CapPrimary, transport.CapDelegate)
 		}
