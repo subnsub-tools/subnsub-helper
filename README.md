@@ -20,7 +20,6 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
 ## Contents
 
 - [Installation](#installation)
-  - [Android over USB](#android-over-usb)
 - [Direct mode](#direct-mode)
   - [Tailnet road](#tailnet-road)
   - [Music](#music)
@@ -58,7 +57,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
 
 ## Installation
 
-**Supported platforms:** `linux/amd64`, `linux/arm64`, `linux/arm` (ARMv7), `darwin/amd64`, `darwin/arm64`, `freebsd/amd64`, `freebsd/arm64`, and `android/arm64` (installed over USB).
+**Supported platforms:** `linux/amd64`, `linux/arm64`, `linux/arm` (ARMv7), `darwin/amd64`, `darwin/arm64`, `freebsd/amd64`, and `freebsd/arm64`.
 
 ```sh
 curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- <TOKEN>
@@ -112,15 +111,7 @@ gh attestation verify subnsub-helper-linux-amd64 --repo subnsub-tools/subnsub-he
 - **FreeBSD:** Because FreeBSD has no default per-user service manager, `install.sh` installs the binary and token without modifying system files, then prints a ready-to-use `daemon(8)` command and an `/etc/rc.d` script you can install if desired.
 - **OpenWrt:** When run as `root`, the helper registers `/etc/init.d/subnsub-helper` (`procd`) via `subnsub-helper autostart` so it survives router reboots.
 - **Windows:** Windows support is maintained in the Go source tree behind `//go:build windows` tags, but prebuilt Windows binaries are not currently published (`install.ps1` declines with placeholder checksums).
-
-### Android over USB
-
-Android devices are installed from a desktop browser (Chrome or Edge) over USB rather than from Termux. Running inside Termux executes under an Android app UID, where SELinux and `/proc` restrictions hide system CPU usage, load average, disk I/O, network counters, process counts, and thermal sensors.
-
-With **USB debugging** enabled on the phone, open the [Monitor page](https://tools.subnsub.com/monitor) on a desktop computer and choose **Android phone over USB** in the install card:
-1. The browser speaks ADB over WebUSB, downloads `subnsub-helper-android-arm64`, verifies its SHA-256 against `SHA256SUMS`, pushes it to `/data/local/tmp`, and starts it as the `shell` user (UID 2000), which has read access to system health metrics without root.
-2. Standard ADB shell processes do not survive a reboot. On rooted devices with **Magisk**, enabling the root option in the dialog installs the helper under `/data/adb/subnsub-monitor` with a `/data/adb/service.d` boot script.
-3. Supported on Android 11 and later. Set `MON_DNS=<ip>[,<ip>]` if the device blocks the shell user from querying the system DNS resolver. Run `subnsub-helper selftest` to inspect what the device allows the helper to read.
+- **Android:** Android support was withdrawn on 2026-12-05. No Android binary is published, the Monitor page no longer installs a phone over USB, and `install.sh` stops on Android and says so; the Android source is still in the Go tree. A helper installed earlier keeps reporting while it runs (one started over USB stops when the phone restarts or USB debugging is switched off) and finds no newer build to update to. To take one installed over USB off a phone, from a computer with `adb`: `adb shell 'pkill -f "/data/local/tmp/subnsub-monitor-home/[s]ubnsub-helper"; rm -rf /data/local/tmp/subnsub-monitor-home /data/local/tmp/subnsub-monitor /data/local/tmp/subnsub-setup.sh'`. Installed with root (Magisk), the same as root for `/data/adb/subnsub-monitor` and `/data/adb/service.d/subnsub-helper.sh`. Installed under Termux before 2026-10-02: `sh install.sh --uninstall`.
 
 ## Direct mode
 
