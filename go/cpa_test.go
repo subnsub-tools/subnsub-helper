@@ -248,7 +248,7 @@ func TestCPAAntigravityNeedsAProject(t *testing.T) {
 // (found on the first real machine, 2026-09-09: the file carried both lines
 // and the helper reported no CPA at all).
 func TestCPASettingsComeFromTheInstalledFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(cpaURLEnv, "")
 	t.Setenv(cpaKeyEnv, "")
 	os.Unsetenv(cpaURLEnv)

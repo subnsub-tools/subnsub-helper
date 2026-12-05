@@ -92,10 +92,10 @@ func TestHostStore(t *testing.T) {
 		t.Fatal("the read's deadline was never pushed on")
 	}
 	fi, err := os.Stat(filepath.Join(hostDir(), it.Token))
-	if err != nil || fi.Mode().Perm() != 0o600 || fi.Size() != 5 {
+	if err != nil || !permIs(fi, 0o600) || fi.Size() != 5 {
 		t.Fatalf("the kept file: %v %v", fi, err)
 	}
-	if di, err := os.Stat(hostDir()); err != nil || di.Mode().Perm() != 0o700 {
+	if di, err := os.Stat(hostDir()); err != nil || !permIs(di, 0o700) {
 		t.Fatalf("the folder: %v %v", di, err)
 	}
 	// Again, from another Mac: the same item, and the new bytes are not read.
@@ -355,7 +355,7 @@ func TestHostKey(t *testing.T) {
 	if hostAtRead() != addr || !hostAvailable() {
 		t.Fatalf("host-at: %q", hostAtRead())
 	}
-	if fi, err := os.Stat(primaryPath(hostAtFile)); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(primaryPath(hostAtFile)); err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("host-at's mode: %v %v", fi, err)
 	}
 	again := f.command(t, "host-key", "", string(cmd))
@@ -476,7 +476,7 @@ func TestHostRoundAndDoor(t *testing.T) {
 	if nodes := activeHostNodes(); len(nodes) != 1 || nodes[0] != keyA {
 		t.Fatalf("admitted: %v", nodes)
 	}
-	if fi, err := os.Stat(primaryPath(hostKeysFile)); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(primaryPath(hostKeysFile)); err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("primary-hosts: %v %v", fi, err)
 	}
 	// A round that began under another role's key leaves nothing behind.

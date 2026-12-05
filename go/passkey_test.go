@@ -30,7 +30,7 @@ import (
 func passkeyHome(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	if err := os.MkdirAll(filepath.Dir(trustedKeysPath()), 0o700); err != nil {

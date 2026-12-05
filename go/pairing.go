@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -76,15 +77,34 @@ func readPairing(dir string, now time.Time) (pairingFile, error) {
 	if !fi.Mode().IsRegular() {
 		return zero, errString("the pairing file is not a regular file")
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if !transport.OwnerOnly(path, fi) {
 		return zero, errString("the pairing file is readable by others; chmod 600 it")
 	}
 	if fi.Size() > pairingFileMax {
 		return zero, errString("the pairing file is too large")
 	}
-	b, err := os.ReadFile(path)
+	// Read through one open file, and that file is the one remembered
+	// (removePairing): what Lstat gave names the file by its path on
+	// Windows, where it would later stand for whichever file is there then.
+	f, err := os.Open(path)
 	if err != nil {
 		return zero, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return zero, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+		return zero, errString("the pairing file changed while it was read")
+	}
+	fi = opened
+	b, err := io.ReadAll(io.LimitReader(f, pairingFileMax+1))
+	if err != nil {
+		return zero, err
+	}
+	if len(b) > pairingFileMax {
+		return zero, errString("the pairing file is too large")
 	}
 	sig := strings.TrimSpace(string(b))
 	until := fi.ModTime().Add(pairingTTL)

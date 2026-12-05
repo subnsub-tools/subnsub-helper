@@ -270,6 +270,7 @@ func TestPutHistoryWhyNot(t *testing.T) {
 
 // The page reaches out's History only where the console is on.
 func TestPutHistoryConsoleGate(t *testing.T) {
+	needsPutSocket(t)
 	f := putHistoryFixture(t)
 	fakeOutHistory(t, `{"entries":[]}`)
 	waitHistoryParked(t, 1)
@@ -285,6 +286,7 @@ func TestPutHistoryConsoleGate(t *testing.T) {
 // An out that takes the ask and never answers holds up the page's other
 // commands no longer than it takes to verify this one.
 func TestPutHistorySlowOutHoldsNothing(t *testing.T) {
+	needsPutSocket(t)
 	f := putHistoryFixture(t)
 	c, err := net.Dial("unix", putSockPath())
 	if err != nil {

@@ -209,15 +209,18 @@ func TestKeyPersistsAndRefusesLooseModes(t *testing.T) {
 		t.Fatal("key changed between two loads — that is an identity rotation")
 	}
 	fi, _ := os.Stat(filepath.Join(dir, nodeKeyFile))
-	if fi.Mode().Perm()&0o077 != 0 {
+	if !OwnerOnly(filepath.Join(dir, nodeKeyFile), fi) {
 		t.Fatalf("key file is %v, want owner-only", fi.Mode().Perm())
 	}
-	// A key file other users can read is refused, not used, and NOT replaced.
-	os.Chmod(filepath.Join(dir, nodeKeyFile), 0o644)
-	if _, err := loadOrCreateKey(dir); err == nil {
-		t.Fatal("world-readable key was accepted")
+	// A key file other users can read is refused, not used, and NOT replaced
+	// (where a file has bits that say so; owner_windows_test.go has Windows').
+	if permBits {
+		os.Chmod(filepath.Join(dir, nodeKeyFile), 0o644)
+		if _, err := loadOrCreateKey(dir); err == nil {
+			t.Fatal("world-readable key was accepted")
+		}
+		os.Chmod(filepath.Join(dir, nodeKeyFile), 0o600)
 	}
-	os.Chmod(filepath.Join(dir, nodeKeyFile), 0o600)
 	k3, err := loadOrCreateKey(dir)
 	if err != nil || !k3.Equal(k1) {
 		t.Fatalf("refusal must not have rotated the key: %v", err)
@@ -234,7 +237,7 @@ func TestKeyPersistsAndRefusesLooseModes(t *testing.T) {
 	if _, err := loadOrCreateKey(wide); err != nil {
 		t.Fatalf("0755 state dir was not tightened: %v", err)
 	}
-	if fi, _ := os.Stat(wide); fi.Mode().Perm()&0o077 != 0 {
+	if fi, _ := os.Stat(wide); !OwnerOnly(wide, fi) {
 		t.Fatalf("state dir left at %v", fi.Mode().Perm())
 	}
 }

@@ -113,7 +113,7 @@ func TestIPv4SnapshotStale(t *testing.T) {
 
 func TestIPv4SourceFromInstalledConfig(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	if err := os.Unsetenv(ipv4EnvVar); err != nil {
 		t.Fatal(err)

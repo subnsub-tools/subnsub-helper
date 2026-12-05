@@ -15,9 +15,13 @@ func resetOutages(t *testing.T) {
 	outages.Lock()
 	outages.loaded, outages.rows, outages.prev, outages.stamped, outages.booted = false, nil, time.Time{}, 0, 0
 	outages.bootAt, outages.bootEnd = 0, 0
+	// The sampler an earlier test started ticks on the real clock, into this
+	// test's folder: held off until the test is over (outageTickLive).
+	outages.hold = true
 	outages.Unlock()
 	t.Cleanup(func() {
 		outages.Lock()
+		outages.hold = false
 		outages.loaded, outages.rows, outages.prev, outages.stamped, outages.booted = false, nil, time.Time{}, 0, 0
 		outages.bootAt, outages.bootEnd = 0, 0
 		outages.Unlock()

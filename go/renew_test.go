@@ -153,7 +153,7 @@ func TestPickTokenRefusesAnotherAccountsToken(t *testing.T) {
 
 func TestStoredTokenIsScopedToItsRelay(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	conf := filepath.Join(dir, ".config", "subnsub-helper")
 	if err := os.MkdirAll(conf, 0o700); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestStoredTokenIsScopedToItsRelay(t *testing.T) {
 
 func TestSaveTokenLeavesNoTempFileBehind(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	if err := saveToken(officialRelay, fakeToken(time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestRenewalRefusalsAreTyped(t *testing.T) {
 
 func TestRenewedTokenIsCommittedOnlyAfterAPushSucceeds(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	now := time.Now()
 	held := fakeTokenFor(0xA1, now.Add(3*24*time.Hour))
 	good := fakeTokenFor(0xA1, now.Add(30*24*time.Hour))
@@ -415,7 +415,7 @@ func TestRenewedTokenIsCommittedOnlyAfterAPushSucceeds(t *testing.T) {
 
 func TestRejectedRenewalRollsBackToTheWorkingToken(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	now := time.Now()
 	held := fakeTokenFor(0xA1, now.Add(3*24*time.Hour))
 	good := fakeTokenFor(0xA1, now.Add(30*24*time.Hour))
@@ -452,8 +452,9 @@ func TestRejectedRenewalRollsBackToTheWorkingToken(t *testing.T) {
 }
 
 func TestConfirmRetriesASaveThatFailed(t *testing.T) {
+	needsPermBits(t)
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	now := time.Now()
 	held := fakeTokenFor(0xA1, now.Add(3*24*time.Hour))
 	good := fakeTokenFor(0xA1, now.Add(30*24*time.Hour))
@@ -500,7 +501,7 @@ func newRenewerAt(t *testing.T, srvURL string) *renewer {
 
 func TestAfterPushCommitsOnlyOnAcceptance(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	now := time.Now()
 	held := fakeTokenFor(0xA1, now.Add(3*24*time.Hour))
 	good := fakeTokenFor(0xA1, now.Add(30*24*time.Hour))
@@ -535,7 +536,7 @@ func TestAfterPushCommitsOnlyOnAcceptance(t *testing.T) {
 
 func TestAfterPushRollsBackWhenTheRelayRefusesARenewal(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	now := time.Now()
 	held := fakeTokenFor(0xA1, now.Add(3*24*time.Hour))
 	good := fakeTokenFor(0xA1, now.Add(30*24*time.Hour))
@@ -632,7 +633,7 @@ func TestRetryAfterKeepsItsFloorThroughTheJitter(t *testing.T) {
 func writeTokenFile(t *testing.T, body string) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	dir := filepath.Join(home, ".config", "subnsub-helper")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -673,7 +674,7 @@ func TestInstalledEnvIsNotAnEnvironment(t *testing.T) {
 }
 
 func TestInstalledEnvSurvivesTheAbsentAndTheOdd(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // no file at all
+	setHome(t, t.TempDir()) // no file at all
 	if env := installedEnv(); len(env) != 0 {
 		t.Fatalf("a missing file produced settings: %v", env)
 	}
@@ -715,7 +716,7 @@ func TestInstalledEnvRefusesWhatItCannotVouchFor(t *testing.T) {
 
 	// A directory where the file should be.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".config", "subnsub-helper", "token"), 0o700); err != nil {
 		t.Fatal(err)
 	}

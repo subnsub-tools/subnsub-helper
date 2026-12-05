@@ -288,7 +288,7 @@ func TestCLIsBoundedAndNewestNodeFirst(t *testing.T) {
 
 func TestCLISnapshotHeldAndSwitchedOff(t *testing.T) {
 	home, _ := cliMachine(t)
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	cliMem.Lock()
 	cliMem.at, cliMem.list = time.Time{}, nil
 	cliMem.Unlock()

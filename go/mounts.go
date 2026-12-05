@@ -283,9 +283,13 @@ const mountsRefreshSec = 30
 var mountsCache struct {
 	sync.Mutex
 	at      float64 // when the cached scan FINISHED
-	started float64 // when it began — see fillMounts
-	out     []Mount
-	done    bool
+	started float64 // when it began
+	// Scans in the order they began, and the cached one's place in it — see
+	// fillMounts. Counted, not timed: two scans can begin within one tick of
+	// the clock (a millisecond or more on Windows).
+	seq, won uint64
+	out      []Mount
+	done     bool
 }
 
 // Run the platform's scan, or hand back the last one if it is still fresh.
@@ -295,7 +299,7 @@ var mountsCache struct {
 //
 // That freedom needs two rules, and neither was here at first:
 //
-//	A LATER SCAN WINS, decided by when each one STARTED. Two collections can
+//	A LATER SCAN WINS, decided by which one STARTED later. Two collections can
 //	overlap, and without this the one that began first and finished last
 //	overwrites the fresher answer with its own older view of the mount table.
 //
@@ -307,6 +311,8 @@ var mountsCache struct {
 func fillMounts(s *System, scan func() ([]Mount, bool)) {
 	started := now()
 	mountsCache.Lock()
+	mountsCache.seq++
+	mine := mountsCache.seq
 	fresh := mountsCache.done && started-mountsCache.at < mountsRefreshSec && started >= mountsCache.at
 	out := mountsCache.out
 	mountsCache.Unlock()
@@ -314,7 +320,8 @@ func fillMounts(s *System, scan func() ([]Mount, bool)) {
 	if !fresh {
 		list, ok := scan()
 		mountsCache.Lock()
-		if ok && (!mountsCache.done || started >= mountsCache.started) {
+		if ok && (!mountsCache.done || mine >= mountsCache.won) {
+			mountsCache.won = mine
 			mountsCache.started, mountsCache.at = started, now()
 			mountsCache.out, mountsCache.done = capMounts(list), true
 		}

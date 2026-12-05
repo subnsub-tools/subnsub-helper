@@ -38,7 +38,7 @@ func stWait(t *testing.T, root string) storageStatus {
 
 func TestStorageScan(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	root := filepath.Join(home, "vol")
 	stWrite(t, filepath.Join(root, "big/a.mkv"), 9<<20)
 	stWrite(t, filepath.Join(root, "big/b.bin"), 3<<20)
@@ -120,7 +120,7 @@ func TestStorageStop(t *testing.T) {
 
 func TestStorageClean(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	cache := filepath.Join(home, ".npm/_cacache")
 	stWrite(t, filepath.Join(cache, "content/a"), 1<<20)
 	stWrite(t, filepath.Join(cache, "index/b"), 1<<20)
@@ -256,7 +256,7 @@ func TestStorageEmptyTrash(t *testing.T) {
 
 func TestStorageTrashChanged(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_DATA_HOME", "")
 	p := filepath.Join(home, "work/big")
 	stWrite(t, p, 100)
@@ -280,7 +280,7 @@ func TestStorageTrashChanged(t *testing.T) {
 
 func TestStorageKept(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	root := filepath.Join(home, "vol")
 	stWrite(t, filepath.Join(root, "a/big"), 3<<20)
 	stWrite(t, filepath.Join(root, "b/small"), 1<<20)
@@ -312,7 +312,7 @@ func TestStorageKept(t *testing.T) {
 
 func TestStorageGuardAndWait(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	root := filepath.Join(home, "vol")
 	stWrite(t, filepath.Join(root, "open/f"), 1<<20)
 	stWrite(t, filepath.Join(root, "asks/f"), 1<<20)

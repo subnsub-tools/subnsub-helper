@@ -82,7 +82,7 @@ func TestAdapterSignature(t *testing.T) {
 }
 
 func TestAdapterRefreshInstallsOnlyNewer(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	resetAdapters()
 	t.Cleanup(resetAdapters)
 	pub, priv := testAdapterKey(t)
@@ -135,7 +135,7 @@ func TestAdapterRefreshInstallsOnlyNewer(t *testing.T) {
 	if err != nil || string(kept) != string(served["adapters.json"]) {
 		t.Fatalf("the table was not kept: %v", err)
 	}
-	if fi, _ := os.Stat(filepath.Join(configDir(), adapterFeedFile)); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(filepath.Join(configDir(), adapterFeedFile)); !permIs(fi, 0o600) {
 		t.Errorf("kept table mode %o, want 0600", fi.Mode().Perm())
 	}
 
@@ -156,7 +156,7 @@ func TestAdapterRefreshInstallsOnlyNewer(t *testing.T) {
 }
 
 func TestPersistedAdaptersLoadAtStart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	resetAdapters()
 	t.Cleanup(resetAdapters)
 	pub, priv := testAdapterKey(t)

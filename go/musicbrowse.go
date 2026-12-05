@@ -396,6 +396,12 @@ func musicPathWithin(p, dir string) bool {
 func musicFolderErr(p string, err error) string {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		// Windows says "path not found" of a file read as a folder.
+		if runtime.GOOS == "windows" {
+			if fi, e := os.Stat(p); e == nil && !fi.IsDir() {
+				return "not-a-folder"
+			}
+		}
 		return "missing"
 	case errors.Is(err, fs.ErrPermission):
 		return "no-access"

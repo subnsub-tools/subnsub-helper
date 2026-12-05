@@ -262,7 +262,7 @@ func TestFetchCopiesAFileHelperToHelper(t *testing.T) {
 	if strings.Contains(r.Out, "privkey:") || strings.Contains(r.Out, "tcTESTADDRESS") || !strings.Contains(r.Out, "job-copy-0001") {
 		t.Fatalf("status says %s", r.Out)
 	}
-	if fi, err := os.Stat(fetchesPath()); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(fetchesPath()); err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("fetches file: %v %v", err, fi)
 	}
 	if b, _ := os.ReadFile(fetchesPath()); strings.Contains(string(b), "privkey:") {

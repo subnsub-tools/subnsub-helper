@@ -142,7 +142,7 @@ func TestCloneEnrollRevokePrune(t *testing.T) {
 	if _, why := enrollClone(certText(a), agent, now); why != "" {
 		t.Fatalf("enroll: %s", why)
 	}
-	if fi, err := os.Stat(clonesPath()); err != nil || fi.Mode().Perm()&0o077 != 0 {
+	if fi, err := os.Stat(clonesPath()); err != nil || !ownerOnly(clonesPath(), fi) {
 		t.Fatalf("clones file: %v %v", err, fi)
 	}
 	got, ok := cloneForNode(f.node.Public(), agent, now)

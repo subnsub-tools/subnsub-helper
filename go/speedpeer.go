@@ -683,7 +683,10 @@ func speedPingOnce(ctx context.Context, hc *http.Client) (float64, string) {
 	if resp.StatusCode != http.StatusOK {
 		return 0, speedCode(b, resp.StatusCode)
 	}
-	return ms, ""
+	// Never nothing, as speedNetPing's is not: a clock that ticks once a
+	// millisecond or less often (Windows) reads a near machine's answer as
+	// having taken no time, and 0 is what the page takes for no reading.
+	return max(ms, 0.1), ""
 }
 
 // speedCode is why A said no: an A from before the Speed tab answers its

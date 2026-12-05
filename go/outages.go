@@ -138,6 +138,11 @@ var outages struct {
 	// if that clock is then stepped back (audit 2026-10-16). Zero once the
 	// clock has passed it.
 	bootAt, bootEnd int64
+	// Set by the tests of this record alone, which give it a clock of
+	// their own: the sampler's tick on the real clock (outageTickLive) is
+	// kept from it meanwhile, or it writes its own alive-stamp into the
+	// folder under test and the next step reads that as time away.
+	hold bool
 }
 
 // ── the relay's copy ─────────────────────────────────────────────────────
@@ -422,6 +427,19 @@ func outageAdd(o outage) {
 func outageTick(now time.Time) {
 	outages.Lock()
 	defer outages.Unlock()
+	outageTickLocked(now)
+}
+
+// outageTickLive is the sampler's tick, on the real clock.
+func outageTickLive() {
+	outages.Lock()
+	defer outages.Unlock()
+	if !outages.hold {
+		outageTickLocked(time.Now())
+	}
+}
+
+func outageTickLocked(now time.Time) {
 	if !outages.prev.IsZero() {
 		if gap := outageGap(outages.prev, now); gap >= outageMinSec {
 			outageAdd(outage{At: outages.prev.Unix(), End: now.Unix(), Kind: outageKindSuspend})

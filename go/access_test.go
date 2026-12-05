@@ -14,7 +14,7 @@ import (
 func accessStub(t *testing.T, full *bool, guarded func(string) bool) (opened *int) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("XDG_CONFIG_HOME", "")
 	if dir := configDir(); dir != "" {

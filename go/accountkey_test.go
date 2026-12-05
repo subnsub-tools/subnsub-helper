@@ -285,7 +285,7 @@ func TestIdentityReadersRefuseSymlinksAndOversize(t *testing.T) {
 func TestStampAccountKeysUsesTheAccountThenTheReader(t *testing.T) {
 	withRoom(t, fakeToken(time.Now().Add(time.Hour)))
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	for _, k := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"} {
 		t.Setenv(k, "")
 	}
@@ -370,7 +370,7 @@ func TestAmpAccountKeyAndNameFromTheAddress(t *testing.T) {
 // e-mail the name is.
 func TestStampAccountNames(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv(copilotTokenEnv, "")
 	for _, k := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"} {
 		t.Setenv(k, "")
@@ -425,7 +425,7 @@ func TestStampAccountNames(t *testing.T) {
 func TestStampAccountFollowsTheReadingsOwnSignIn(t *testing.T) {
 	withRoom(t, fakeToken(time.Now().Add(time.Hour)))
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	identReset()
 	tok := func(email string) string { return jwtWith(t, map[string]any{"email": email}) }
 	writeIdent(t, filepath.Join(home, ".codex", "auth.json"), `{"tokens":{"id_token":"`+tok("a@example.com")+`","account_id":"acct_a"}}`)

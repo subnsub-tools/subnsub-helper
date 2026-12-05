@@ -67,9 +67,11 @@ func TestReadPairing(t *testing.T) {
 	}
 
 	// Readable by others: refused, as the helper's other secrets are.
-	writePairing(t, dir, tok+"\n"+browser.String()+"\n", 0o644)
-	if _, err := readPairing(dir, now); err == nil {
-		t.Fatal("a world-readable pairing file was read")
+	if !noPermBits {
+		writePairing(t, dir, tok+"\n"+browser.String()+"\n", 0o644)
+		if _, err := readPairing(dir, now); err == nil {
+			t.Fatal("a world-readable pairing file was read")
+		}
 	}
 
 	// A week old: over, and said so with the contents to remove.
@@ -106,8 +108,13 @@ func TestRemovePairingOnlyTheOneItRead(t *testing.T) {
 	}
 	// The line run again meanwhile, the same contents renamed into place as
 	// the installer does it: another file, and not the read one's to remove.
+	// With the first one's time, too, as a clock that ticks once a
+	// millisecond or less often (Windows) can give it.
 	tmp := filepath.Join(dir, pairingFileName+".new")
 	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, first.fi.ModTime(), first.fi.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(tmp, filepath.Join(dir, pairingFileName)); err != nil {

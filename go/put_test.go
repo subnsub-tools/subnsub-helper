@@ -154,7 +154,7 @@ func TestPutPeerCommands(t *testing.T) {
 		t.Fatalf("admitted keys: %v", ks)
 	}
 	fi, err := os.Stat(filepath.Join(configDir(), putPeersFile))
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("the list is kept 0600: %v %v", fi, err)
 	}
 	// Read back from the file by a fresh process.
@@ -514,6 +514,7 @@ func cachedClient(agent string) *putClient {
 // and a fresh one carries the stream in the same open; a wake closes them all,
 // streams included, each once.
 func TestPutStaleClientReplaced(t *testing.T) {
+	needsPutSocket(t)
 	f := newPutFixture(t)
 	stale, fresh := &fakeTunnel{stale: true}, &fakeTunnel{}
 	withFakeTunnels(t, f, stale, fresh)
@@ -560,6 +561,7 @@ func TestPutStaleClientReplaced(t *testing.T) {
 // An answer that began is not retried, however it ends: the tunnel works, and
 // the other side may have handed the stream on. The client is kept.
 func TestPutPartialAnswerNotRetried(t *testing.T) {
+	needsPutSocket(t)
 	f := newPutFixture(t)
 	partial := &fakeTunnel{partial: true}
 	made := withFakeTunnels(t, f, partial, &fakeTunnel{})
@@ -578,6 +580,7 @@ func TestPutPartialAnswerNotRetried(t *testing.T) {
 
 // A peer removed while its stale client waits is not dialed again.
 func TestPutRetrySkipsRemovedPeer(t *testing.T) {
+	needsPutSocket(t)
 	f := newPutFixture(t)
 	made := withFakeTunnels(t, f, &fakeTunnel{stale: true}, &fakeTunnel{})
 	go func() {
@@ -626,7 +629,7 @@ func TestPutPresent(t *testing.T) {
 	}
 	// A lookup that fails other than by the app not being there tells
 	// nothing: put-key fails rather than say put is not here.
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 && !noPermBits {
 		dir := filepath.Join(f.home, "Applications")
 		os.Chmod(dir, 0)
 		r := f.command(t, "put-key", "", `["macStudy01"]`)
@@ -656,6 +659,7 @@ func TestPutPresent(t *testing.T) {
 }
 
 func TestPutLocalSocket(t *testing.T) {
+	needsPutSocket(t)
 	f := newPutFixture(t)
 	f.addPeer(t, "macStudy01", "Study", testPutAddr(t), key.NewNode().Public())
 	putLocal.Lock()

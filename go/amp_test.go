@@ -628,6 +628,7 @@ func TestAmpClampsPercentages(t *testing.T) {
 // ── binary resolution ─────────────────────────────────────────────────────
 
 func TestUsableBinaryRefusesWorldWritable(t *testing.T) {
+	needsPermBits(t)
 	dir := t.TempDir()
 	good := filepath.Join(dir, "amp")
 	if err := os.WriteFile(good, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -665,6 +666,7 @@ func TestUsableBinaryRefusesWorldWritable(t *testing.T) {
 }
 
 func TestAmpBinaryHonoursOverride(t *testing.T) {
+	needsSh(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "amp")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -702,7 +704,7 @@ func TestAmpBinaryIgnoresPATH(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv(ampBinEnv, "")
-	t.Setenv("HOME", t.TempDir()) // so the real machine's install cannot answer
+	setHome(t, t.TempDir()) // so the real machine's install cannot answer
 
 	if got := ampBinary(); got == planted {
 		t.Fatal("a binary found only on PATH must never be executed")
@@ -719,7 +721,7 @@ func TestAmpEnvWithholdsOurCredentials(t *testing.T) {
 	t.Setenv("MON_AMP_BIN", "/nonexistent")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "unrelated-but-still-not-amps")
 	t.Setenv("AMP_API_KEY", "amps-own-key")
-	t.Setenv("HOME", "/home/somebody")
+	setHome(t, "/home/somebody")
 	t.Setenv("HTTPS_PROXY", "http://proxy.internal:8080")
 
 	env := ampEnv()
@@ -740,6 +742,7 @@ func TestAmpEnvWithholdsOurCredentials(t *testing.T) {
 
 // End to end, through a real subprocess: what the child actually sees.
 func TestAmpChildProcessNeverSeesTheRelayToken(t *testing.T) {
+	needsSh(t)
 	bin, _, envDump := fakeAmp(t, "echo 'Signed in as x@y.z'; echo 'Individual credits: $1.00 remaining'")
 	t.Setenv("SUBNSUB_MONITOR_TOKEN", "relay-bearer-do-not-share")
 	t.Setenv(ampBinEnv, bin)
@@ -763,6 +766,7 @@ func TestAmpChildProcessNeverSeesTheRelayToken(t *testing.T) {
 // ── how often the CLI is allowed to run ───────────────────────────────────
 
 func TestAmpFloorAppliesToFailuresToo(t *testing.T) {
+	needsSh(t)
 	// Exits non-zero with an unfamiliar message: a failure, and one that must
 	// not be retried on every push for as long as the outage lasts.
 	bin, calls, _ := fakeAmp(t, "echo 'Error: service unavailable' >&2; exit 1")
@@ -784,6 +788,7 @@ func TestAmpFloorAppliesToFailuresToo(t *testing.T) {
 }
 
 func TestAmpSuccessIsCachedNotRerun(t *testing.T) {
+	needsSh(t)
 	bin, calls, _ := fakeAmp(t, "echo 'Signed in as x@y.z'; echo 'Amp Free: 60% remaining today'")
 	t.Setenv(ampBinEnv, bin)
 	resetAmpCache()
@@ -805,6 +810,7 @@ func TestAmpSuccessIsCachedNotRerun(t *testing.T) {
 // Output that will not stop is not output to parse a prefix of, however
 // well-formed that prefix looks.
 func TestAmpRefusesRunawayOutput(t *testing.T) {
+	needsSh(t)
 	bin, _, _ := fakeAmp(t, `echo 'Signed in as x@y.z'
 echo 'Individual credits: $5.00 remaining'
 i=0; while [ $i -lt 3000 ]; do echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; i=$((i+1)); done`)

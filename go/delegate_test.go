@@ -314,7 +314,7 @@ func TestDelegatedKeysFilePerms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if !permIs(fi, 0o600) {
 		t.Fatalf("delegated-keys mode %v", fi.Mode().Perm())
 	}
 }

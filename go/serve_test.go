@@ -184,7 +184,7 @@ func TestServeItemsOf(t *testing.T) {
 	if it := got["443/"]; it.Kind != "proxy" || it.Target != "http://127.0.0.1:3000" || !it.HTTPS || !it.Funnel {
 		t.Errorf("443/: %+v", it)
 	}
-	if it := got["443/docs"]; it.Kind != "path" || it.Dir != "/srv/docs" {
+	if it := got["443/docs"]; it.Kind != "path" || it.Dir != filepath.FromSlash("/srv/docs") {
 		t.Errorf("443/docs: %+v", it)
 	}
 	if it := got["8800/"]; it.Kind != "text" || it.HTTPS {

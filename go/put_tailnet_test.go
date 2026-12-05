@@ -151,6 +151,7 @@ func TestPutTailnetRefusesOthers(t *testing.T) {
 // A tailnet that refuses, or says nothing, is given up for tailcat within the
 // same open, and not tried again for a while.
 func TestPutTailnetFallsBack(t *testing.T) {
+	needsPutSocket(t)
 	f := newPutFixture(t)
 	putTnReset(t)
 	withTailnetRoad(t, "100.100.7.7", 41641)

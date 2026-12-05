@@ -1,0 +1,83 @@
+# Builds, tests and runs the helper on Windows.
+#
+# Windows binaries are not published (go/build.sh, install.ps1): the port is
+# kept in the source behind `//go:build windows`, and this is where it is run,
+# on Windows itself, for both processors. Three things, each on its own:
+#
+#   - go vet and go test, the same tests the release runs on Linux;
+#   - the build, as go/build.sh makes the other platforms' (static, trimmed);
+#   - go/smoke-windows.ps1, which runs the built program: its version, one
+#     reading of this machine, a relay on this machine alone that it pushes
+#     to, and its local server.
+#
+# Nothing here is published, and no secret is used.
+
+name: windows
+
+on:
+  push:
+    branches: [main]
+    paths: ['go/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: amd64
+          - runner: windows-11-arm
+            arch: arm64
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: auto     # the exact Go go/go.mod names
+      CGO_ENABLED: '0'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: go
+    steps:
+      # The files as they are in the repository: Git for Windows would
+      # otherwise rewrite line endings, and the tests read some of them
+      # byte for byte.
+      - name: Line endings
+        working-directory: ${{ runner.temp }}
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          go version
+          $arch = (go env GOARCH)
+          if ($arch -ne '${{ matrix.arch }}') { throw "this runner's Go builds for $arch, not ${{ matrix.arch }}" }
+
+      - name: Build
+        id: build
+        run: go build -trimpath -buildvcs=false -ldflags="-s -w" -o "${{ runner.temp }}\subnsub-helper.exe" .
+
+      - name: Vet
+        if: ${{ !cancelled() }}
+        run: go vet ./...
+
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: go test ./...
+
+      - name: Smoke
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./smoke-windows.ps1 -Exe "${{ runner.temp }}\subnsub-helper.exe" -Arch ${{ matrix.arch }}

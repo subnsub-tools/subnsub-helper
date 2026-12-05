@@ -128,7 +128,7 @@ func TestUpdateAllowedFollowsTheEnvironmentAndTheConsole(t *testing.T) {
 	// A config directory that does not exist stands in for a machine with
 	// neither switch set; HOME is redirected so the test never reads the
 	// developer's own install.
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	if updateAllowed() {
 		t.Fatal("no switch set should be off")
 	}
@@ -160,7 +160,7 @@ func TestUpdateAllowedFollowsTheEnvironmentAndTheConsole(t *testing.T) {
 func TestSetRemoteUpdateWritesAndRemovesTheFile(t *testing.T) {
 	t.Setenv(consoleEnvVar, "")
 	t.Setenv(updateEnvVar, "")
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 
 	if err := setRemoteUpdate(true); err != nil {
 		t.Fatalf("on: %v", err)
@@ -184,7 +184,7 @@ func TestSetRemoteUpdateWritesAndRemovesTheFile(t *testing.T) {
 // The timer's switch counts only beside the update switch: on its own it is
 // a file that grants nothing.
 func TestAutoUpdateNeedsRemoteUpdate(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("MON_UPDATE", "")
 	t.Setenv("MON_CONSOLE", "")
 	t.Setenv("MON_AUTOUPDATE", "")

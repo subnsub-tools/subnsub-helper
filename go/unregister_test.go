@@ -12,7 +12,7 @@ import (
 func installUnregisterFixture(t *testing.T, relay string) (string, string) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv(tokenEnv, "")
 	dir := filepath.Join(home, ".config", "subnsub-helper")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -57,7 +57,7 @@ func TestUnregisterUsesInstalledIdentityAndCredential(t *testing.T) {
 
 func TestUnregisterDoesNotCreateMissingIdentity(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	if err := unregisterMachine("https://relay.example", &http.Client{}); err == nil {
 		t.Fatal("expected missing installation error")
 	}

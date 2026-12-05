@@ -26,7 +26,7 @@ import (
 func scratchHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(directEnvVar, "")
 	os.Unsetenv(directEnvVar)
@@ -47,7 +47,7 @@ func TestDirectSwitchIsAFile(t *testing.T) {
 		t.Fatal("direct is off after setDirect(true)")
 	}
 	fi, err := os.Stat(filepath.Join(home, ".config", "subnsub-helper", directFileName))
-	if err != nil || fi.Mode().Perm()&0o077 != 0 {
+	if err != nil || !ownerOnly(filepath.Join(home, ".config", "subnsub-helper", directFileName), fi) {
 		t.Fatalf("switch file: %v %v", err, fi)
 	}
 	if err := setDirect(false); err != nil {
@@ -109,7 +109,7 @@ func TestAllowlistAppendsAndStrikes(t *testing.T) {
 	}
 	path := filepath.Join(home, ".config", "subnsub-helper", allowedClientsFile)
 	fi, _ := os.Stat(path)
-	if fi.Mode().Perm()&0o077 != 0 {
+	if !ownerOnly(path, fi) {
 		t.Fatalf("allowlist is %v, want owner-only", fi.Mode().Perm())
 	}
 	// Garbage is refused before it can reach the file.
@@ -426,6 +426,7 @@ func TestRunAllowSetsTheSwitchBeforeTheKey(t *testing.T) {
 	t.Cleanup(func() { startDirect = prev; directOnce = sync.Once{} })
 	directOnce = sync.Once{}
 	// A config directory that exists but cannot take a new file.
+	needsPermBits(t)
 	conf := configDir()
 	if err := os.MkdirAll(conf, 0o700); err != nil {
 		t.Fatal(err)

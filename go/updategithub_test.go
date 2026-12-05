@@ -77,7 +77,7 @@ func goneURL(t *testing.T) string {
 func githubHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	dir := filepath.Join(home, ".config", helperName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

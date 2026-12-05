@@ -146,7 +146,7 @@ func TestPrimaryOnOff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if fi.Mode().Perm() != 0o600 {
+		if !permIs(fi, 0o600) {
 			t.Fatalf("%s mode %v", name, fi.Mode().Perm())
 		}
 	}

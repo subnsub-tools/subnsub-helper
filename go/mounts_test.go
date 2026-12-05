@@ -1,7 +1,6 @@
 package main
 
 import (
-	"runtime"
 	"sync"
 	"testing"
 )
@@ -270,20 +269,20 @@ func TestFillMountsPrefersTheLaterScan(t *testing.T) {
 	resetMountsCache()
 	var wg sync.WaitGroup
 	release := make(chan struct{})
+	begun := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		var s System
 		// Starts first, finishes last.
 		fillMounts(&s, func() ([]Mount, bool) {
+			close(begun)
 			<-release
 			return []Mount{{Path: "/mnt/stale"}}, true
 		})
 	}()
-	// Let the slow scan start, then run a fast one to completion behind it.
-	for i := 0; i < 1000; i++ {
-		runtime.Gosched()
-	}
+	// The slow scan has begun; a fast one runs to completion behind it.
+	<-begun
 	var fast System
 	fillMounts(&fast, func() ([]Mount, bool) { return []Mount{{Path: "/mnt/fresh"}}, true })
 	close(release)
@@ -309,6 +308,7 @@ func expireMountsCache() {
 func resetMountsCache() {
 	mountsCache.Lock()
 	mountsCache.at, mountsCache.started, mountsCache.out, mountsCache.done = 0, 0, nil, false
+	mountsCache.seq, mountsCache.won = 0, 0
 	mountsCache.Unlock()
 }
 

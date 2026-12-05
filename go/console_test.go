@@ -49,7 +49,7 @@ func TestCapWriterUnderTheCapIsUntouched(t *testing.T) {
 // the whole security posture of the feature, so it gets a test rather than a
 // comment.
 func TestConsoleIsOffWithoutTheFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(consoleEnvVar, "")
 	if consoleEnabled() {
 		t.Fatal("console on with no file and no env")
@@ -74,7 +74,7 @@ func TestConsoleIsOffWithoutTheFile(t *testing.T) {
 }
 
 func TestConsoleEnvOverridesTheFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(consoleEnvVar, "1")
 	if !consoleEnabled() {
 		t.Fatal("MON_CONSOLE=1 did not enable it")
@@ -91,6 +91,7 @@ func TestConsoleEnvOverridesTheFile(t *testing.T) {
 }
 
 func TestRunConsoleCommandReportsOutputAndExitCode(t *testing.T) {
+	needsSh(t)
 	r := runConsoleCommand("c1", "printf 'a\\nb\\n'; printf 'e\\n' >&2; exit 3")
 	if r.ID != "c1" {
 		t.Fatalf("id %q", r.ID)
@@ -111,6 +112,7 @@ func TestRunConsoleCommandReportsOutputAndExitCode(t *testing.T) {
 // backgrounded subshell keeps the output pipe open, which is exactly the shape
 // that hangs a naive implementation forever.
 func TestRunConsoleCommandSurvivesABackgroundedChild(t *testing.T) {
+	needsSh(t)
 	done := make(chan consoleResult, 1)
 	go func() { done <- runConsoleCommand("c2", "(sleep 30 &); echo started") }()
 	select {
@@ -197,7 +199,7 @@ func TestMailboxRefusesShellLines(t *testing.T) {
 // Diagnostics follow the probe alone (2026-10-13): no marker file, no
 // environment variable, and never a reason for the console to be on.
 func TestDiagnosticsFollowTheProbeAndImplyNoConsole(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(consoleEnvVar, "")
 	t.Setenv("MON_DIAGNOSTICS", "0")
 	if diagnosticsEnabled() != diagnosticsAvailable() {

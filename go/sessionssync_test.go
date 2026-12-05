@@ -368,7 +368,7 @@ func TestSyncUIDIsStableAndDistinguishesSameStem(t *testing.T) {
 
 func TestSyncStateRoundTripsAndPrunes(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	if configDir() == "" {
 		t.Skip("no config dir on this platform")
 	}
@@ -385,14 +385,14 @@ func TestSyncStateRoundTripsAndPrunes(t *testing.T) {
 	if back.Files["claude/old.jsonl"] != nil {
 		t.Fatal("an entry older than the TTL should have been pruned on save")
 	}
-	if fi, err := os.Stat(syncStatePath()); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(syncStatePath()); err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("the state file must not be world readable: %v %v", fi, err)
 	}
 }
 
 func TestSyncSwitchIsOffUntilTurnedOn(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	t.Setenv(syncEnvVar, "")
 	if configDir() == "" {
 		t.Skip("no config dir on this platform")
@@ -425,7 +425,7 @@ func TestSyncSwitchIsOffUntilTurnedOn(t *testing.T) {
 
 func TestSyncEnvironmentOverridesTheFile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	t.Setenv(syncEnvVar, "1")
 	if !syncEnabled() {
 		t.Fatal("MON_SYNC=1 should turn it on without a file")

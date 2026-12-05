@@ -33,7 +33,7 @@ func TestConfigDirUnderEitherName(t *testing.T) {
 
 func TestInstallNameFollowsTheDirectory(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	if n := installName(); n != helperName {
 		t.Fatalf("a first install is %s", n)
 	}

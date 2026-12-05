@@ -103,6 +103,7 @@ func sessCursorChat(t *testing.T, projects, dir, id string) {
 }
 
 func TestSessionsWhereCursorResolvesSlug(t *testing.T) {
+	needsCursorNames(t)
 	projects, sources := sessCursorTestSource(t)
 	dir := filepath.Join(t.TempDir(), "my.app")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -124,6 +125,7 @@ func TestSessionsWhereCursorResolvesSlug(t *testing.T) {
 }
 
 func TestSessionsWhereCursorChatBreaksTheTie(t *testing.T) {
+	needsCursorNames(t)
 	projects, sources := sessCursorTestSource(t)
 	base := t.TempDir()
 	flat := filepath.Join(base, "x-y")

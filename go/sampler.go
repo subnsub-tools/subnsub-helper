@@ -93,7 +93,7 @@ func startSysSampler() {
 		t := time.NewTicker(time.Duration(samplerStep * float64(time.Second)))
 		defer t.Stop()
 		for range t.C {
-			outageTick(time.Now())
+			outageTickLive()
 			recordSysSample(collectSystem())
 		}
 	}()

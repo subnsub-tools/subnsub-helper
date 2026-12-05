@@ -556,7 +556,7 @@ func TestFilesPutKeepsBothOrReplaces(t *testing.T) {
 	if got, _ := os.ReadFile(orig); string(got) != "replaced" {
 		t.Fatalf("replaced: %q", got)
 	}
-	if fi, err := os.Stat(orig); err != nil || fi.Mode().Perm() != 0o640 {
+	if fi, err := os.Stat(orig); err != nil || !permIs(fi, 0o640) {
 		t.Fatalf("who may read it: %v %v", fi, err)
 	}
 	if r := f.command(t, f.peer, "put", map[string]any{"dir": f.home, "name": "Reports", "size": 1, "mode": "replace"}); r.Error != "exists" {
@@ -851,7 +851,7 @@ func TestFilesFoldersNamesAndMoves(t *testing.T) {
 	}{
 		{map[string]any{"path": renamed, "name": "report-2024.pdf"}, "exists"},
 		{map[string]any{"path": f.home, "name": "elsewhere"}, "too-broad"},
-		{map[string]any{"path": "/", "name": "elsewhere"}, "too-broad"},
+		{map[string]any{"path": filepath.VolumeName(f.home) + string(filepath.Separator), "name": "elsewhere"}, "too-broad"},
 		{map[string]any{"path": filepath.Join(f.home, "gone.txt"), "name": "x"}, "missing"},
 		{map[string]any{"path": renamed, "name": "../out.txt"}, "bad-name"},
 	} {

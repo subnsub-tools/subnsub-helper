@@ -88,7 +88,7 @@ func TestGrantVerdicts(t *testing.T) {
 	if !containsKey(activeGrantNodes(), node) {
 		t.Fatal("an enrolled grant does not let its key in")
 	}
-	if fi, err := os.Stat(grantsPath()); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(grantsPath()); err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("grants file: %v %v", err, fi)
 	}
 

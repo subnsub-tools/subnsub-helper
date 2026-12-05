@@ -50,7 +50,7 @@ func TestMyIPSource(t *testing.T) {
 // switches the check off for the service, which never sees the shell.
 func TestMyIPSourceInstalledConfig(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(myipEnvVar, "x")
 	if err := os.Unsetenv(myipEnvVar); err != nil {
@@ -257,7 +257,7 @@ func myipSite(t *testing.T, addr string, conns *atomic.Int32, rdapStatus int) *h
 // four's, so the certificate (httptest's, for 127.0.0.1) matches on both.
 func myipHarness(t *testing.T, four, six *httptest.Server, sixDown bool) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(consoleEnvVar, "1")
 	t.Setenv(myipEnvVar, four.URL)
@@ -400,7 +400,7 @@ func TestMyIPRefusals(t *testing.T) {
 // The tunnel names the check where a key is pinned and the check is on; the
 // reading says the same.
 func TestMyIPCaps(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv(consoleEnvVar, "1")
 	t.Setenv(myipEnvVar, "")

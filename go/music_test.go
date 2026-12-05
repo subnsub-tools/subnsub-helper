@@ -176,7 +176,7 @@ func TestMusicOnSharesWhatIsNamedAndWalksIt(t *testing.T) {
 		t.Fatalf("music on: %d", rc)
 	}
 	fi, err := os.Stat(musicConfPath())
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("the settings file is the owner's alone: %v %v", fi.Mode(), err)
 	}
 	musicSettle(t)

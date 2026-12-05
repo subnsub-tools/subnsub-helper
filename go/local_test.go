@@ -24,16 +24,17 @@ func writeCred(t *testing.T, rel string, doc any) string {
 }
 
 func TestLocalExpand(t *testing.T) {
-	t.Setenv("HOME", "/h")
+	home, kimi := t.TempDir(), t.TempDir()
+	setHome(t, home)
 	t.Setenv("GROK_HOME", "")
-	t.Setenv("KIMI_HOME", "/k")
-	if got := localExpand("~/.grok/auth.json"); got != "/h/.grok/auth.json" {
+	t.Setenv("KIMI_HOME", kimi)
+	if got := localExpand("~/.grok/auth.json"); got != home+"/.grok/auth.json" {
 		t.Errorf("tilde: %q", got)
 	}
 	if got := localExpand("$GROK_HOME/auth.json"); got != "" {
 		t.Errorf("unset variable must yield no path, got %q", got)
 	}
-	if got := localExpand("$KIMI_HOME/credentials/x.json"); got != "/k/credentials/x.json" {
+	if got := localExpand("$KIMI_HOME/credentials/x.json"); got != kimi+"/credentials/x.json" {
 		t.Errorf("set variable: %q", got)
 	}
 	if got := localExpand("relative/path"); got != "" {
@@ -42,7 +43,7 @@ func TestLocalExpand(t *testing.T) {
 }
 
 func TestLocalPrepareReadsTheToolsOwnFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("GROK_HOME", "")
 	claude := vendorOf(t, "claude")
 	xai := vendorOf(t, "xai")
@@ -91,7 +92,7 @@ func TestLocalPrepareReadsTheToolsOwnFile(t *testing.T) {
 // the seam, since the test machine has no keychain. The file, where it
 // exists, comes first; and with neither the error names the table's file.
 func TestLocalCredentialReadsTheKeychainWhenTheFileIsAbsent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", "")
 	claude := vendorOf(t, "claude")
@@ -152,7 +153,7 @@ func TestKeychainEnvIsNeverNil(t *testing.T) {
 	if env == nil || len(env) != 0 {
 		t.Fatalf("with none of the four set: %#v", env)
 	}
-	t.Setenv("HOME", "/h")
+	setHome(t, "/h")
 	env = keychainEnv()
 	if len(env) != 1 || env[0] != "HOME=/h" {
 		t.Fatalf("HOME alone: %#v", env)
@@ -167,7 +168,7 @@ func TestKeychainEnvIsNeverNil(t *testing.T) {
 func TestLocalSenderFillsTheToken(t *testing.T) {
 	// The sender is exercised through adapterFetch with the real table and a
 	// vendor that only checks what it was sent.
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	writeCred(t, ".claude/.credentials.json", map[string]any{"claudeAiOauth": map[string]any{
 		"accessToken": "tok-claude", "expiresAt": float64(now()*1000 + 3600e3), "subscriptionType": "pro"}})
 	claude := vendorOf(t, "claude")
@@ -255,7 +256,7 @@ func TestCPAAntigravityAsksTheQuotaWithItsProject(t *testing.T) {
 }
 
 func TestCollectLocalOrFallsBackToNative(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	native := func() Provider { return Provider{ID: "kimi", OK: true, Source: "api", Name: "native"} }
 	// No file on disk: the table's answer is "not signed in", which stands —
 	// it is a real answer, and the native collector would say the same.
@@ -278,7 +279,7 @@ func TestCollectLocalOrFallsBackToNative(t *testing.T) {
 // then: its cache is its own, and empty or holding an unseen press it would
 // ask the vendor with nobody pressing anything.
 func TestCollectLocalOrDoesNotAskOnAgeAlone(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	paceDaemon(t)
 	calls := 0
 	native := func() Provider { calls++; return Provider{ID: "kimi", OK: true, Source: "api", Name: "native"} }

@@ -633,7 +633,7 @@ func readKeyFile(path string) (key.NodePrivate, error) {
 	if !fi.Mode().IsRegular() {
 		return zero, fmt.Errorf("%s is not a regular file (mode %v); refusing to use it", path, fi.Mode())
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if !OwnerOnly(path, fi) {
 		return zero, fmt.Errorf("%s is group/other-accessible (%v); chmod 600 it and retry", path, fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(path)
@@ -666,7 +666,7 @@ func requireOwnerOnly(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
-	if fi.Mode().Perm()&0o077 == 0 {
+	if OwnerOnly(dir, fi) {
 		return nil
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -676,7 +676,7 @@ func requireOwnerOnly(dir string) error {
 	if err != nil {
 		return err
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if !OwnerOnly(dir, fi) {
 		return fmt.Errorf("%s is still group/other-accessible (%v); chmod 700 it and retry", dir, fi.Mode().Perm())
 	}
 	return nil
@@ -706,7 +706,7 @@ func loadOrCreatePSK(dir string, logf logger.Logf) tailcat.PresharedKey {
 		return tailcat.NewPresharedKey()
 	}
 	path := filepath.Join(dir, pskFile)
-	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o077 == 0 {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && OwnerOnly(path, fi) {
 		if b, err := os.ReadFile(path); err == nil {
 			var p tailcat.PresharedKey
 			if p.UnmarshalText([]byte(strings.TrimSpace(string(b)))) == nil && !p.IsZero() {

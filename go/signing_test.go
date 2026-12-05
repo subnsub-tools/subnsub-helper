@@ -154,7 +154,7 @@ func TestSigningInputIsUnambiguous(t *testing.T) {
 // silent downgrade back to "the relay may command this machine".
 func TestABrokenTrustFileRefusesEverything(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	if err := os.MkdirAll(filepath.Dir(trustedKeysPath()), 0o700); err != nil {
@@ -224,7 +224,7 @@ func TestUnpinnedMachineStillTakesCommands(t *testing.T) {
 // A second browser is added at the keyboard, and both keys work afterwards.
 func TestTrustFileAddsAndRemovesKeys(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 
@@ -260,7 +260,7 @@ func TestTrustFileAddsAndRemovesKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm()&0o077 != 0 {
+	if !ownerOnly(trustedKeysPath(), st) {
 		t.Errorf("trusted-keys is mode %v", st.Mode().Perm())
 	}
 
@@ -290,7 +290,7 @@ func TestTrustFileAddsAndRemovesKeys(t *testing.T) {
 // case entirely and is covered by TestABrokenTrustFileRefusesEverything.
 func TestTrustFileIgnoresJunkLines(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	pub, _, _ := ed25519.GenerateKey(nil)

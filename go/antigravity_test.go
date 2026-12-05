@@ -309,7 +309,7 @@ func TestAntigravityReadsNoCredential(t *testing.T) {
 	if localAdapterFor("antigravity") != nil {
 		t.Error("the local rung must not know antigravity")
 	}
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(agyBinEnv, filepath.Join(t.TempDir(), "agy"))
 	p := fetchAntigravity()
 	if p.OK || p.Error != "not-installed" || p.DetailCode != "cli-missing" || p.DetailArg != "agy" || p.Source != "cli" {
@@ -321,7 +321,7 @@ func TestAntigravityReadsNoCredential(t *testing.T) {
 // lists is the one the reading runs.
 func TestAgyBinCandidatesMatchTheInventory(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("USERPROFILE", home)
 	c := agyBinCandidates()
 	if runtime.GOOS == "windows" {

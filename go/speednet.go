@@ -241,12 +241,15 @@ func speedNetTrace(ctx context.Context, hc *http.Client) (string, string, string
 func speedNetPing(ctx context.Context, hc *http.Client) (float64, *speedTCP, string) {
 	c, cancel := context.WithTimeout(ctx, speedNetPingWait)
 	defer cancel()
-	// Atomics: the hooks run on the connection's own goroutines.
+	// Atomics: the hooks run on the connection's own goroutines. Never 0,
+	// which is "the hook did not run" below: on a clock that ticks once a
+	// millisecond or less often (Windows) the request is written, and on a
+	// near server answered, within the tick the clock was read in.
 	var wrote, first atomic.Int64
 	t0 := time.Now()
 	c = httptrace.WithClientTrace(c, &httptrace.ClientTrace{
-		WroteRequest:         func(httptrace.WroteRequestInfo) { wrote.Store(int64(time.Since(t0))) },
-		GotFirstResponseByte: func() { first.Store(int64(time.Since(t0))) },
+		WroteRequest:         func(httptrace.WroteRequestInfo) { wrote.Store(max(int64(time.Since(t0)), 1)) },
+		GotFirstResponseByte: func() { first.Store(max(int64(time.Since(t0)), 1)) },
 	})
 	req, err := speedNetReq(c, http.MethodGet, "/__down?bytes=0", nil)
 	if err != nil {
