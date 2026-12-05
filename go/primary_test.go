@@ -68,6 +68,16 @@ func primaryReset() {
 	primaryLinkCache.Lock()
 	primaryLinkCache.m = nil
 	primaryLinkCache.Unlock()
+	primaryQuiet.Lock()
+	primaryQuiet.m = nil
+	primaryQuiet.Unlock()
+	primaryAsked.Lock()
+	primaryAsked.at = time.Time{}
+	primaryAsked.Unlock()
+	select {
+	case <-primaryAskCh:
+	default:
+	}
 	select {
 	case <-primaryWakeCh:
 	default:
@@ -1137,11 +1147,12 @@ func TestPrimaryCoordinatorFollowsPrimaryOn(t *testing.T) {
 	if primaryIsPrimary() {
 		t.Fatal("primary before primary-on")
 	}
+	// The fakes are in place before the first round can begin.
+	fa := &fakeMemberConn{agent: "memberAA", caps: []string{transport.CapPut}}
+	withFakeMembers(t, map[string]*fakeMemberConn{"memberAA": fa})
 	f.primaryOn(t)
 	f.command(t, "primary-roster", "", rosterJSON(t,
 		rosterMember("memberAA", "Member A", testPutAddr(t))))
-	fa := &fakeMemberConn{agent: "memberAA", caps: []string{transport.CapPut}}
-	withFakeMembers(t, map[string]*fakeMemberConn{"memberAA": fa})
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && fa.hellos() == 0 {
 		time.Sleep(20 * time.Millisecond)
@@ -1288,11 +1299,11 @@ func TestPrimaryConnCacheFollowsKey(t *testing.T) {
 	}
 	t.Cleanup(func() { primaryDialFor = old })
 	ctx := context.Background()
-	if _, err := primaryConnFor(ctx, m, sign); err != nil {
+	if _, _, err := primaryConnFor(ctx, m, sign); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := primaryConnFor(ctx, m, sign); err != nil {
-		t.Fatal(err)
+	if _, reused, err := primaryConnFor(ctx, m, sign); err != nil || !reused {
+		t.Fatal(reused, err)
 	}
 	if dials != 1 {
 		t.Fatalf("cached conn redialed: %d", dials)
@@ -1300,7 +1311,7 @@ func TestPrimaryConnCacheFollowsKey(t *testing.T) {
 	// A different signing key never reuses the conn.
 	_, other, _ := ed25519.GenerateKey(nil)
 	otherPub := base64.StdEncoding.EncodeToString(other.Public().(ed25519.PublicKey))
-	if _, err := primaryConnFor(ctx, m, other); err != nil {
+	if _, _, err := primaryConnFor(ctx, m, other); err != nil {
 		t.Fatal(err)
 	}
 	if dials != 2 || lastPub != otherPub {
@@ -1317,7 +1328,7 @@ func TestPrimaryConnCacheFollowsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := primaryConnFor(ctx, m, sign2); err != nil {
+	if _, _, err := primaryConnFor(ctx, m, sign2); err != nil {
 		t.Fatal(err)
 	}
 	if dials != 3 {

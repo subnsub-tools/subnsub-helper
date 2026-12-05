@@ -200,7 +200,20 @@ func TestTheEnrolmentChallengeIsWhatThePageSigns(t *testing.T) {
 // it, for the key it names and under the passkey that signed it, and not
 // under another passkey or for another key.
 func TestAnEnrolmentARealBrowserMade(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("testdata", "browser-enrolment.json"))
+	aRealEnrolment(t, "browser-enrolment.json")
+}
+
+// The same from the page opened on top, with nothing around it, as the
+// SUB&SUB app opens it in the system's sign-in sheet
+// (testdata/browser-enrolment-alone.json, made by
+// infra/approve-alone-e2e.mjs against the page as served).
+func TestAnEnrolmentMadeOnThePageAlone(t *testing.T) {
+	aRealEnrolment(t, "browser-enrolment-alone.json")
+}
+
+func aRealEnrolment(t *testing.T, file string) {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -903,8 +903,12 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history":
-		putSeen.Store(true)
+	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "sync":
+		if !putSeen.Swap(true) {
+			// out has just begun to run here: the other Macs are to hear of
+			// this one (primary_ask.go).
+			primaryAsk(0)
+		}
 	}
 	switch ask.Op {
 	case "peers":
@@ -950,6 +954,12 @@ func servePutLocal(c net.Conn) {
 		putOpen(c, r, ask.Agent)
 	case "host", "unhost":
 		hostLocal(c, r, ask)
+	case "sync":
+		// The owner is looking at the list of Macs: the primary is asked to
+		// give it out again. "primary" says whether there is one to ask.
+		primaryAsk(primaryAskGap)
+		putAnswer(c, map[string]any{"ok": true, "primary": primaryIsPrimary() || hostAtRead() != ""})
+		c.Close()
 	default:
 		putAnswer(c, map[string]any{"ok": false, "error": "unknown-op"})
 		c.Close()
@@ -1028,6 +1038,9 @@ func putOpen(c net.Conn, r *bufio.Reader, agent string) {
 		// that one starts afresh. One that was answered has a tunnel that works.
 		if errors.Is(err, errPutSilent) {
 			putDiscardClient(pc)
+			// Asleep, or a Mac that does not have this one on its list and
+			// so does not answer it: the primary can tell it.
+			primaryAsk(primaryAskGapUnreached)
 		}
 		fail("unreachable")
 		return

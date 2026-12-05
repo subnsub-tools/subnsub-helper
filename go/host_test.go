@@ -626,6 +626,7 @@ type fakeHostRoad struct {
 	down    bool
 	refuse  string
 	closedN int
+	syncs   int
 }
 
 func (r *fakeHostRoad) link(id string) string {
@@ -667,6 +668,16 @@ func (r *fakeHostRoad) drop(ctx context.Context, id string) (string, error) {
 	delete(r.items, id)
 	r.drops = append(r.drops, id)
 	return "", nil
+}
+
+func (r *fakeHostRoad) sync(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.down {
+		return "", io.ErrUnexpectedEOF
+	}
+	r.syncs++
+	return r.refuse, nil
 }
 
 func (r *fakeHostRoad) Close() { r.mu.Lock(); r.closedN++; r.mu.Unlock() }

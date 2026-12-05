@@ -500,6 +500,9 @@ func runDirect(ctx context.Context) {
 		// step (primary.go).
 		go runPrimaryJoin(pctx, conf)
 		go runPrimaryCoordinator(pctx)
+		// And a member asks its primary for the list of the owner's Macs
+		// when something here has changed (primary_ask.go).
+		go runPrimaryAsk(pctx)
 		serveDirect(ctx, tc)
 		pcancel()
 		setDirectProbe(nil)
@@ -643,7 +646,7 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/command", "/v1/pty/in", "/v1/pty/resize", "/v1/pty/close", "/v1/files/put",
 		"/v1/screen/in", "/v1/screen/beat", "/v1/screen/close",
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done", "/v1/speed/up",
-		"/v1/primary/join", hostPutPath, hostDropPath:
+		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath:
 		if r.Method != http.MethodPost {
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 			return
@@ -679,7 +682,8 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// One of a primary's members, with a file for it to host or to
-		// take down (host.go): those three paths and nothing else.
+		// take down (host.go), or asking for the list of Macs
+		// (primary_ask.go): those paths and nothing else.
 		if agent, ok := hostMemberForNode(k); ok {
 			h.hostServe(w, r, agent)
 			return

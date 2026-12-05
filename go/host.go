@@ -23,11 +23,16 @@ package main
 // (host-key, one of the delegated kinds) and tells it the primary's tunnel
 // address in the same command. The member keeps the address (host-at); the
 // primary keeps the key beside the member's roster identity (primary-hosts)
-// and admits it to three paths on the tunnel and nothing else:
+// and admits it to these paths on the tunnel and nothing else:
 //
 //	GET  /v1/host/have?id=            the link of an item already here
 //	POST /v1/host/put?id=&name=&size= its bytes, exactly size of them
 //	POST /v1/host/drop?id=            taken down
+//
+// and to a fourth that is not about files, where a member asks the primary to
+// give the list of the owner's Macs out again (primary_ask.go):
+//
+//	POST /v1/host/sync
 //
 // Any of the owner's Macs may ask for, put or take down any item: an item on
 // the Shelf is the same item on all of them.
@@ -756,6 +761,15 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 
 // hostServe is the only door a member's host key reaches on the primary.
 func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent string) {
+	if r.Method == http.MethodPost && r.URL.Path == hostSyncPath {
+		// It is there now, whatever the connection kept to it thinks.
+		primaryConnsStale(agent)
+		primaryWake()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, `{"ok":true}`)
+		return
+	}
 	q := r.URL.Query()
 	id := strings.ToLower(q.Get("id"))
 	if !hostIDRE.MatchString(id) {
@@ -949,6 +963,7 @@ type hostRoad interface {
 	have(ctx context.Context, id string) (link, code string, err error)
 	put(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
 	drop(ctx context.Context, id string) (code string, err error)
+	sync(ctx context.Context) (code string, err error)
 	Close()
 }
 
@@ -1042,6 +1057,16 @@ func (t *hostTunnel) Close() {
 	})
 }
 
+// hostForgetRoad gives the shared tunnel up: this Mac slept, and no tunnel
+// outlives that (primaryWoke).
+func hostForgetRoad() {
+	hostShared.Lock()
+	defer hostShared.Unlock()
+	if t := hostShared.cur; t != nil {
+		t.retireLocked()
+	}
+}
+
 // silent: a request got no answer at all, so the next one starts afresh.
 func (t *hostTunnel) silent() {
 	hostShared.Lock()
@@ -1103,6 +1128,13 @@ func (t *hostTunnel) drop(ctx context.Context, id string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, hostDialWait)
 	defer cancel()
 	_, code, err := t.do(ctx, http.MethodPost, hostDropPath, url.Values{"id": {id}}, nil, 0)
+	return code, err
+}
+
+func (t *hostTunnel) sync(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, hostDialWait)
+	defer cancel()
+	_, code, err := t.do(ctx, http.MethodPost, hostSyncPath, url.Values{}, nil, 0)
 	return code, err
 }
 

@@ -69,7 +69,12 @@ const (
 	primaryRoundEvery  = 10 * time.Minute
 	primaryConnIdle    = 10 * time.Minute
 	primaryCallWait    = 30 * time.Second
-	primaryDropMaxAge  = 30 * 24 * time.Hour
+	// How long a member has to say who it is. Every member is asked at once
+	// and the list goes out when all have answered or given up, so a Mac that
+	// is away holds the others up this long; a fresh tunnel over a relay
+	// answers in a few seconds.
+	primaryHelloWait  = 12 * time.Second
+	primaryDropMaxAge = 30 * 24 * time.Hour
 )
 
 // primaryFileMu serialises roster/tickets read-modify-write: the join door
@@ -1094,10 +1099,21 @@ var primaryLinkCache = struct {
 
 type primaryLinkEntry struct {
 	conn      memberConn
-	closer    interface{ Close() }
 	pub       string // the signing key's base64 — a conn never crosses keys
 	addr, kid string
 	last      time.Time
+	stale     bool // its tunnel is likely gone: the next use dials afresh
+}
+
+// How long a connection kept from an earlier round gets to answer before it
+// is given up for a fresh one: a healthy one answers well inside it. A test
+// shortens it.
+var primaryReusedWait = 8 * time.Second
+
+func primaryConnClose(conn memberConn) {
+	if c, ok := conn.(interface{ Close() }); ok {
+		c.Close()
+	}
 }
 
 // primaryConnsReset drops every cached member connection: a signing-key
@@ -1106,36 +1122,117 @@ func primaryConnsReset() {
 	primaryLinkCache.Lock()
 	defer primaryLinkCache.Unlock()
 	for _, e := range primaryLinkCache.m {
-		if c, ok := e.conn.(interface{ Close() }); ok {
-			c.Close()
-		}
+		primaryConnClose(e.conn)
 	}
 	primaryLinkCache.m = nil
 }
 
-func primaryConnFor(ctx context.Context, m primaryMember, sign ed25519.PrivateKey) (memberConn, error) {
+// primaryConnsStale: the connection to this member, or to every one for "",
+// is not to be used again. The next round closes it and dials afresh; a round
+// under way now keeps what it has.
+func primaryConnsStale(agent string) {
+	primaryLinkCache.Lock()
+	defer primaryLinkCache.Unlock()
+	for a, e := range primaryLinkCache.m {
+		if agent == "" || a == agent {
+			e.stale = true
+		}
+	}
+}
+
+// primaryConnDiscard closes a connection that did not answer and takes it out
+// of the cache, so the next use dials afresh.
+func primaryConnDiscard(agent string, conn memberConn) {
+	primaryLinkCache.Lock()
+	defer primaryLinkCache.Unlock()
+	if e := primaryLinkCache.m[agent]; e != nil && e.conn == conn {
+		delete(primaryLinkCache.m, agent)
+	}
+	primaryConnClose(conn)
+}
+
+// primaryHello opens the member's connection and asks who is there. A
+// connection kept from an earlier round can have lost its tunnel without
+// knowing it — the member slept, or its helper restarted — and, asked every
+// round, it is never idle long enough to be reaped: the member then stayed
+// off every list for as long as this helper ran (user 2026-12-05; put.go
+// putOpen has the same cure for the same thing). So one that does not answer
+// is closed, a fresh one is tried once, and that one is not kept either when
+// it does not answer.
+func primaryHello(ctx context.Context, m primaryMember, sign ed25519.PrivateKey) (memberConn, []string, error) {
+	for {
+		conn, reused, err := primaryConnFor(ctx, m, sign)
+		if err != nil {
+			return nil, nil, err
+		}
+		wait := primaryHelloWait
+		if reused {
+			wait = primaryReusedWait
+		}
+		hctx, cancel := context.WithTimeout(ctx, wait)
+		agent, caps, err := conn.hello(hctx)
+		cancel()
+		if err == nil && agent != m.Agent {
+			err = errors.New("another machine answers at its address")
+		}
+		if err == nil {
+			return conn, caps, nil
+		}
+		primaryConnDiscard(m.Agent, conn)
+		if !reused || ctx.Err() != nil {
+			return nil, nil, err
+		}
+	}
+}
+
+// primaryQuiet says once in the log that a member does not answer, and once
+// that it does again: what this machine knew of a Mac nobody could reach was
+// nowhere to be read.
+var primaryQuiet = struct {
+	sync.Mutex
+	m map[string]bool
+}{}
+
+func primaryHeard(m primaryMember, err error) {
+	primaryQuiet.Lock()
+	defer primaryQuiet.Unlock()
+	if primaryQuiet.m == nil {
+		primaryQuiet.m = map[string]bool{}
+	}
+	was := primaryQuiet.m[m.Agent]
+	switch {
+	case err != nil && !was:
+		primaryQuiet.m[m.Agent] = true
+		warnf("primary: %s does not answer: %v", m.Name, err)
+	case err == nil && was:
+		delete(primaryQuiet.m, m.Agent)
+		warnf("primary: %s answers again", m.Name)
+	}
+}
+
+// primaryConnFor is the member's connection, and whether it is one kept from
+// an earlier round.
+func primaryConnFor(ctx context.Context, m primaryMember, sign ed25519.PrivateKey) (memberConn, bool, error) {
 	primaryLinkCache.Lock()
 	defer primaryLinkCache.Unlock()
 	if primaryLinkCache.m == nil {
 		primaryLinkCache.m = map[string]*primaryLinkEntry{}
 	}
 	pubText := base64.StdEncoding.EncodeToString(sign.Public().(ed25519.PublicKey))
-	if e := primaryLinkCache.m[m.Agent]; e != nil && e.addr == m.Addr && e.kid == m.Kid && e.pub == pubText {
+	if e := primaryLinkCache.m[m.Agent]; e != nil && e.addr == m.Addr && e.kid == m.Kid && e.pub == pubText && !e.stale {
 		e.last = time.Now()
-		return e.conn, nil
+		return e.conn, true, nil
 	}
 	if e := primaryLinkCache.m[m.Agent]; e != nil {
 		delete(primaryLinkCache.m, m.Agent)
-		if c, ok := e.conn.(interface{ Close() }); ok {
-			c.Close()
-		}
+		primaryConnClose(e.conn)
 	}
 	conn, err := primaryDialFor(ctx, m, sign)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	primaryLinkCache.m[m.Agent] = &primaryLinkEntry{conn: conn, pub: pubText, addr: m.Addr, kid: m.Kid, last: time.Now()}
-	return conn, nil
+	return conn, false, nil
 }
 
 func primaryReapConns() {
@@ -1144,9 +1241,7 @@ func primaryReapConns() {
 	for agent, e := range primaryLinkCache.m {
 		if time.Since(e.last) > primaryConnIdle {
 			delete(primaryLinkCache.m, agent)
-			if c, ok := e.conn.(interface{ Close() }); ok {
-				c.Close()
-			}
+			primaryConnClose(e.conn)
 		}
 	}
 }
@@ -1265,6 +1360,9 @@ func primaryRound(ctx context.Context) {
 	for _, m := range roster {
 		agents = append(agents, m.Agent)
 	}
+	// Everyone is asked at once: a Mac that is away takes its whole wait, and
+	// the ones that are here must not wait behind it.
+	var asking sync.WaitGroup
 	for _, m := range roster {
 		if m.Agent == agentID() {
 			// The primary can be a put member itself; in-process, never
@@ -1278,15 +1376,21 @@ func primaryRound(ctx context.Context) {
 			continue
 		}
 		l := &sweepLink{agent: m.Agent, name: m.Name, addr: m.Addr, kid: m.Kid}
-		if conn, err := primaryConnFor(ctx, m, sign); err == nil {
-			if agent, caps, herr := conn.hello(ctx); herr == nil && agent == m.Agent {
-				l.conn = conn
-				l.put = capsHas(caps, transport.CapPut)
-				l.host = capsHas(caps, transport.CapHost)
-			}
-		}
 		links = append(links, l)
+		asking.Add(1)
+		go func(m primaryMember) {
+			defer asking.Done()
+			conn, caps, err := primaryHello(ctx, m, sign)
+			primaryHeard(m, err)
+			if err != nil {
+				return
+			}
+			l.conn = conn
+			l.put = capsHas(caps, transport.CapPut)
+			l.host = capsHas(caps, transport.CapHost)
+		}(m)
 	}
+	asking.Wait()
 	// put-key for every put-capable link; dests are all roster agents but
 	// the asker's own, as the page sends them.
 	for _, l := range links {
@@ -1418,7 +1522,7 @@ func primaryRound(ctx context.Context) {
 
 // runPrimaryCoordinator keeps the rounds coming for as long as the carrier
 // lives: a 10-minute timer and the wake signal (roster change, join,
-// primary-on/off). It stays up even while this machine is not the primary —
+// primary-on/off, a member asking — primary_ask.go). It stays up even while this machine is not the primary —
 // primary-on takes effect without a restart — and simply idles then.
 func runPrimaryCoordinator(ctx context.Context) {
 	tick := time.NewTicker(primaryRoundEvery)

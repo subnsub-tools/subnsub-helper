@@ -1,0 +1,14 @@
+{
+  "note": "A real enrolment: Chrome/155.0.8059.84 (headless), a passkey made up for the run in its virtual authenticator, the card on https://approve.subnsub.com as served, opened on top as the SUB&SUB app opens it. Written by infra/approve-alone-e2e.mjs; read by TestAnEnrolmentMadeOnThePageAlone.",
+  "made": 1796424353,
+  "passkey": "es256:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAER5MTjQF0YdLxU2esyVf5z5bUGT+ZLBcap9od0duT5hQkEuNdURX5J/uVcJBRg5x8Tf22/8AyMXmaJ+UW0v3EyA==",
+  "sk": "LEl+j6MFM0ybI0AB1ZCN4S4uUpKf4fj8X35ddS6iUbc=",
+  "cert": "{\"v\":1,\"sk\":\"LEl+j6MFM0ybI0AB1ZCN4S4uUpKf4fj8X35ddS6iUbc=\",\"iat\":1796424355,\"label\":\"SUB&SUB · iPhone\",\"ad\":\"g+VJ4XbuHa931eHkX7pay8FlG8rPqo2ik/Or1yeR06wFAAAAAg==\",\"cd\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWNWcTlEVDRLOHo1V3U1UGNEa2UtcVNjMjU1ek15N3owOWV1dlpsRlhibyIsIm9yaWdpbiI6Imh0dHBzOi8vYXBwcm92ZS5zdWJuc3ViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0=\",\"sig\":\"MEQCIHfFEGjRboM0cs9GimwAyQwUtGXhXfna5h++cu0MsH/kAiBMgsXLe0F9xctVA/zmvsx32ZkHAmwmKBgdt3nutqfGbQ==\"}",
+  "clientData": {
+    "type": "webauthn.get",
+    "challenge": "QcVq9DT4K8z5Wu5PcDke-qSc255zMy7z09euvZlFXbo",
+    "origin": "https://approve.subnsub.com",
+    "crossOrigin": false
+  },
+  "chrome": "Chrome/155.0.8059.84"
+}
