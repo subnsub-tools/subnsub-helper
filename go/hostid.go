@@ -157,7 +157,7 @@ func hostIDWrite(id string) {
 	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o600); err != nil {
 		return
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := renameOver(tmp, p); err != nil {
 		os.Remove(tmp)
 	}
 }

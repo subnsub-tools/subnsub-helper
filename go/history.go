@@ -297,7 +297,7 @@ func histCompact() bool {
 		os.Remove(tmp)
 		return false
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := renameOver(tmp, p); err != nil {
 		os.Remove(tmp)
 		return false
 	}

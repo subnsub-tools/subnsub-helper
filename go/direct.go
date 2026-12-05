@@ -261,7 +261,7 @@ func disallowClient(line string) error {
 	if err := os.WriteFile(tmp, []byte(out), 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameOver(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
 	}
@@ -558,7 +558,7 @@ func publishAddress(conf string, tc *transport.Tailcat) {
 	path := filepath.Join(conf, addressFileName)
 	tmp := path + ".new"
 	if err := os.WriteFile(tmp, []byte(blob+"\n"), 0o600); err == nil {
-		os.Rename(tmp, path)
+		renameOver(tmp, path)
 	}
 }
 

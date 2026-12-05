@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"subnsubmonitor/transport"
 )
@@ -83,5 +85,26 @@ func needsCursorNames(t testing.TB) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Cursor's folder names on Windows are not known here")
+	}
+}
+
+// uniqueNano is the clock in nanoseconds, and never the same number twice.
+// The fixtures name their commands by it and by a count of their own that
+// starts again with each test, and the helper refuses a name it has seen
+// (rememberCommand). On a clock that ticks once a millisecond or less often
+// (Windows), two tests ran within one tick, the second's command took the
+// first's name and was refused as a replay; a test that did not look at
+// that answer went on to read a list nothing had been added to.
+var lastNano atomic.Int64
+
+func uniqueNano() int64 {
+	for {
+		now, last := time.Now().UnixNano(), lastNano.Load()
+		if now <= last {
+			now = last + 1
+		}
+		if lastNano.CompareAndSwap(last, now) {
+			return now
+		}
 	}
 }

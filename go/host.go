@@ -435,7 +435,7 @@ func hostAcceptAs(id, name string, size int64, from string, body io.Reader, tick
 		}
 		os.Remove(filepath.Join(dir, have.Token))
 	}
-	if err := os.Rename(part, filepath.Join(dir, token)); err != nil {
+	if err := renameOver(part, filepath.Join(dir, token)); err != nil {
 		os.Remove(part)
 		return hostItem{}, "failed"
 	}
@@ -978,7 +978,7 @@ func runHostKey(c consoleCmd) consoleResult {
 			res.Error = "save-failed"
 			return res
 		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := renameOver(tmp, path); err != nil {
 			os.Remove(tmp)
 			res.Error = "save-failed"
 			return res

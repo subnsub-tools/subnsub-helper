@@ -66,7 +66,7 @@ func (f *delegatedFixture) delegatedFile(t *testing.T) {
 func (f *delegatedFixture) command(t *testing.T, priv ed25519.PrivateKey, kind, target, cmd string) consoleResult {
 	t.Helper()
 	f.n++
-	c := signedCmd(t, priv, agentID(), consoleCmd{ID: fmt.Sprintf("d%x-%d", time.Now().UnixNano(), f.n), Kind: kind, Target: target, Cmd: cmd})
+	c := signedCmd(t, priv, agentID(), consoleCmd{ID: fmt.Sprintf("d%x-%d", uniqueNano(), f.n), Kind: kind, Target: target, Cmd: cmd})
 	fr, _ := transport.New(transport.TypeCommand, "", c.ID, transport.Command{Kind: c.Kind, Cmd: c.Cmd, Target: c.Target, Sig: c.Sig, At: c.IssuedAt})
 	body, _ := transport.Encode(fr)
 	req := httptest.NewRequest(http.MethodPost, "/v1/command", strings.NewReader(string(body)))

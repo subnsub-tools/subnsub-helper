@@ -89,7 +89,7 @@ func primaryReset() {
 func (f *primaryFixture) command(t *testing.T, kind, target, cmd string) consoleResult {
 	t.Helper()
 	f.n++
-	c := signedCmd(t, f.priv, agentID(), consoleCmd{ID: fmt.Sprintf("r%x-%d", time.Now().UnixNano(), f.n), Kind: kind, Target: target, Cmd: cmd})
+	c := signedCmd(t, f.priv, agentID(), consoleCmd{ID: fmt.Sprintf("r%x-%d", uniqueNano(), f.n), Kind: kind, Target: target, Cmd: cmd})
 	fr, _ := transport.New(transport.TypeCommand, "", c.ID, transport.Command{Kind: c.Kind, Cmd: c.Cmd, Target: c.Target, Sig: c.Sig, At: c.IssuedAt})
 	body, _ := transport.Encode(fr)
 	req := httptest.NewRequest(http.MethodPost, "/v1/command", strings.NewReader(string(body)))

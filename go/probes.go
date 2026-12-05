@@ -418,7 +418,7 @@ func probeIDKey() []byte {
 		if err := os.MkdirAll(dir, 0o700); err == nil {
 			tmp := path + ".new"
 			if err := os.WriteFile(tmp, key, 0o600); err == nil {
-				err = os.Rename(tmp, path)
+				err = renameOver(tmp, path)
 			}
 			if err != nil {
 				warnf("probes: could not keep the id key (%v): derived probe ids change on every restart", err)
@@ -887,7 +887,7 @@ func probesSave(force bool) {
 		warnf("probes: could not save history: %v", err)
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameOver(tmp, path); err != nil {
 		warnf("probes: could not save history: %v", err)
 	}
 }

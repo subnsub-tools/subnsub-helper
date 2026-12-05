@@ -219,7 +219,7 @@ func ensureAutostart() (changed bool, note string) {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Rename(tmp, script)
+		werr = renameOver(tmp, script)
 	}
 	if werr != nil {
 		os.Remove(tmp)

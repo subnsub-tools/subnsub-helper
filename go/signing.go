@@ -480,7 +480,7 @@ func untrustKeyKeeping(line string, keepSessions bool) error {
 	if err := os.WriteFile(tmp, []byte(out), 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameOver(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
 	}

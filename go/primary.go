@@ -163,7 +163,7 @@ func ensurePrimarySeeds() (string, error) {
 		if err := os.WriteFile(tmp, []byte(hex.EncodeToString(b)+"\n"), 0o600); err != nil {
 			return "", err
 		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := renameOver(tmp, path); err != nil {
 			os.Remove(tmp)
 			return "", err
 		}
@@ -244,7 +244,7 @@ func writeJSONFile(path string, v any) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameOver(tmp, path)
 }
 
 // primaryRosterLoad/Save are the unlocked halves; callers hold primaryFileMu

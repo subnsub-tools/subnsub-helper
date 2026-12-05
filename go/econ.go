@@ -128,7 +128,7 @@ func econPrivate() (*ecdh.PrivateKey, error) {
 	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(k.Bytes())+"\n"), 0o600); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameOver(tmp, path); err != nil {
 		os.Remove(tmp)
 		return nil, err
 	}

@@ -278,7 +278,7 @@ func runCloneCLI(args []string) int {
 			warnf("%v", err)
 			return 1
 		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := renameOver(tmp, path); err != nil {
 			os.Remove(tmp)
 			warnf("%v", err)
 			return 1

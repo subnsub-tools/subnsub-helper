@@ -156,7 +156,7 @@ func writeID(dir, path, id string) error {
 	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameOver(tmp, path)
 }
 
 // Save the operator's name for this machine. Written next to the id so
@@ -179,7 +179,7 @@ func setLabel(s string) error {
 	if err := os.WriteFile(tmp, []byte(label+"\n"), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameOver(tmp, path)
 }
 
 func newID() string {

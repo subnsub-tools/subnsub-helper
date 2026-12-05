@@ -368,7 +368,7 @@ func saveToken(relay, tok string) error {
 	if err := os.WriteFile(tmp, append(body, '\n'), 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameOver(tmp, path); err != nil {
 		// Do not leave a bearer secret lying around under a name nothing will
 		// ever read or clean up.
 		os.Remove(tmp)

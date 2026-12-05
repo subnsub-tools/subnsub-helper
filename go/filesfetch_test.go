@@ -265,8 +265,16 @@ func TestFetchCopiesAFileHelperToHelper(t *testing.T) {
 	if fi, err := os.Stat(fetchesPath()); err != nil || !permIs(fi, 0o600) {
 		t.Fatalf("fetches file: %v %v", err, fi)
 	}
-	if b, _ := os.ReadFile(fetchesPath()); strings.Contains(string(b), "privkey:") {
-		t.Fatal("a finished job's key is still kept")
+	// The key leaves the file with the write that follows the job's end, and
+	// the job says it is over a moment before that write.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		b, err := os.ReadFile(fetchesPath())
+		if err == nil && !strings.Contains(string(b), "privkey:") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a finished job's key is still kept (%v)", err)
+		}
 	}
 }
 

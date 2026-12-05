@@ -255,7 +255,7 @@ func putSaveLocked() error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameOver(tmp, path)
 }
 
 func putPeers() []putPeer {
@@ -338,7 +338,7 @@ func putSeed() ([]byte, error) {
 	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(seed)+"\n"), 0o600); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameOver(tmp, path); err != nil {
 		return nil, err
 	}
 	putSeedState.seed = seed

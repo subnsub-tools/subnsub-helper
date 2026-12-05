@@ -254,7 +254,7 @@ func saveSyncState(st *syncState) error {
 		os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := renameOver(name, path); err != nil {
 		os.Remove(name)
 		return err
 	}

@@ -86,7 +86,7 @@ func (f *filesFixture) command(t *testing.T, peer key.NodePublic, op string, arg
 	t.Helper()
 	b, _ := json.Marshal(arg)
 	f.n++
-	c := signedCmd(t, f.priv, agentID(), consoleCmd{ID: fmt.Sprintf("f%x-%d", time.Now().UnixNano(), f.n), Kind: "files", Target: op, Cmd: string(b)})
+	c := signedCmd(t, f.priv, agentID(), consoleCmd{ID: fmt.Sprintf("f%x-%d", uniqueNano(), f.n), Kind: "files", Target: op, Cmd: string(b)})
 	fr, _ := transport.New(transport.TypeCommand, "", c.ID, transport.Command{Kind: c.Kind, Cmd: c.Cmd, Target: c.Target, Sig: c.Sig, At: c.IssuedAt})
 	body, _ := transport.Encode(fr)
 	req := httptest.NewRequest(http.MethodPost, "/v1/command", strings.NewReader(string(body)))

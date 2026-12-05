@@ -1156,7 +1156,7 @@ func TestFilesPutOnTheTailnetRoad(t *testing.T) {
 		t.Helper()
 		a, _ := json.Marshal(arg)
 		n++
-		cc := signedCmd(t, signPriv, agentID(), consoleCmd{ID: fmt.Sprintf("tn%x-%d", time.Now().UnixNano(), n), Kind: "files", Target: op, Cmd: string(a)})
+		cc := signedCmd(t, signPriv, agentID(), consoleCmd{ID: fmt.Sprintf("tn%x-%d", uniqueNano(), n), Kind: "files", Target: op, Cmd: string(a)})
 		fr, _ := transport.New(transport.TypeCommand, "", cc.ID, transport.Command{Kind: cc.Kind, Cmd: cc.Cmd, Target: cc.Target, Sig: cc.Sig, At: cc.IssuedAt})
 		body, _ := transport.Encode(fr)
 		inner, b := c.call("POST", "/v1/command", body)

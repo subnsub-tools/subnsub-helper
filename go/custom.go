@@ -2046,5 +2046,5 @@ func writeCustomCLI(path string, cfg customConfig) error {
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameOver(tmp, path)
 }

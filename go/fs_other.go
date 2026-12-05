@@ -21,6 +21,8 @@ func openLinkCount(_ *os.File, _ os.FileInfo) (uint64, bool) { return 0, false }
 
 func linkCount(_ string) uint64 { return 0 }
 
+func renameOver(from, to string) error { return os.Rename(from, to) }
+
 func usableBinary(_ string) bool { return false }
 
 // Never reached — usableBinary above refuses everything, so nothing gets this

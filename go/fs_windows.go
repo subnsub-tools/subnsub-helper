@@ -7,11 +7,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // NTFS keeps a link count and Windows will hand it over, but only for an OPEN
@@ -121,4 +123,34 @@ func toolCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
 		CreationFlags: createNoWindow,
 	}
 	return cmd
+}
+
+// renameOver puts the file at from in the place of the one at to, which is
+// how the helper writes the files it keeps: whole, or not at all.
+//
+// On Windows a file cannot be replaced while somebody has it open, unless
+// they opened it saying it may be (FILE_SHARE_DELETE), and Go's os.Open does
+// not say so. The somebody is ordinarily this process, reading the same file
+// on another goroutine for the instant that takes, and the rename that met
+// it failed: a list just changed read back as it was, and a job's key that
+// was to be struck from its file stayed in it (found by the tests on
+// windows-11-arm, 2026-12-05). So the rename is asked again for about a
+// second, on the two errors Windows gives for this, and only then given up.
+// A virus scanner holding the new file open for a moment gets the same wait.
+func renameOver(from, to string) error {
+	const (
+		accessDenied     = syscall.Errno(5)  // ERROR_ACCESS_DENIED
+		sharingViolation = syscall.Errno(32) // ERROR_SHARING_VIOLATION
+	)
+	var err error
+	for wait := time.Millisecond; ; wait *= 2 {
+		err = os.Rename(from, to)
+		if err == nil || (!errors.Is(err, accessDenied) && !errors.Is(err, sharingViolation)) {
+			return err
+		}
+		if wait > 512*time.Millisecond {
+			return err
+		}
+		time.Sleep(wait)
+	}
 }

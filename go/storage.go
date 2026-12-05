@@ -1479,7 +1479,7 @@ func storageSave(root string) {
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil || os.Rename(tmp.Name(), storageKeptFile(root)) != nil {
+	if err != nil || renameOver(tmp.Name(), storageKeptFile(root)) != nil {
 		os.Remove(tmp.Name())
 		return
 	}

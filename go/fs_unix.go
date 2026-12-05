@@ -60,6 +60,12 @@ func linkCount(path string) uint64 {
 // account, and refusing those would break real installs to defend against an
 // attacker who, by construction, can already rewrite the user's own copy of
 // the same binary and take their Amp session with it.
+// renameOver puts the file at from in the place of the one at to, which is
+// how the helper writes the files it keeps: whole, or not at all. Here that
+// is rename, which does not mind who has the old file open. Windows' does
+// (fs_windows.go).
+func renameOver(from, to string) error { return os.Rename(from, to) }
+
 func usableBinary(path string) bool {
 	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
