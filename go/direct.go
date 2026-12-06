@@ -421,6 +421,7 @@ func runDirect(ctx context.Context) {
 	startProbes()
 	startCustom()
 	startPutSocket()
+	startMeshSocket()
 	startIPv4()
 	go runTailnet(ctx)
 	musicStart()
@@ -458,10 +459,12 @@ func runDirect(ctx context.Context) {
 			// read-only grants another computer is copying under
 			// (filesgrant.go), the owner's other Macs, for put (put.go),
 			// the live join tickets of a primary (primary.go), the
-			// coordinators' tunnel keys (delegate.go), and on a primary the
-			// keys its members put files to host from (host.go).
+			// coordinators' tunnel keys (delegate.go), on a primary the
+			// keys its members put files to host from (host.go), and the
+			// owner's other computers that may come for a port or to be
+			// carried onward (mesh.go).
 			Allowed: func() []key.NodePublic {
-				return append(append(append(append(append(append(loadAllowedClients(), activeCloneNodes()...), activeGrantNodes()...), activePutNodes()...), activeJoinNodes()...), activeDelegateNodes()...), activeHostNodes()...)
+				return append(append(append(append(append(append(append(loadAllowedClients(), activeCloneNodes()...), activeGrantNodes()...), activePutNodes()...), activeJoinNodes()...), activeDelegateNodes()...), activeHostNodes()...), activeMeshNodes()...)
 			},
 			Handler: h,
 		})
@@ -542,7 +545,7 @@ func serveDirect(ctx context.Context, tc *transport.Tailcat) {
 					warnf("direct: allowed a new browser")
 				}
 			}
-			for _, k := range append(append(append(append(append(activeCloneNodes(), activeGrantNodes()...), activePutNodes()...), activeJoinNodes()...), activeDelegateNodes()...), activeHostNodes()...) {
+			for _, k := range append(append(append(append(append(append(activeCloneNodes(), activeGrantNodes()...), activePutNodes()...), activeJoinNodes()...), activeDelegateNodes()...), activeHostNodes()...), activeMeshNodes()...) {
 				if !tc.Known(k) {
 					tc.AddAllowed(k)
 				}
@@ -632,6 +635,9 @@ func newDirectHandler() *directHandler {
 	// What this machine's Tailscale knows of its network (tsview.go): reads
 	// only, for an allowlisted key.
 	h.mux.HandleFunc("/v1/tailnet", h.tailnetView)
+	// Who logs in to this machine and how one could (logins.go): reads
+	// only, for an allowlisted key.
+	h.mux.HandleFunc("/v1/logins", h.loginsView)
 	// The way the browser's machine and this one reach each other on the
 	// tailnet, and the round trip (tsping.go): the tailnet road alone.
 	h.mux.HandleFunc("/v1/tsping", h.tailnetPing)
@@ -676,6 +682,12 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// here, and nothing else.
 		if p, ok := putPeerForNode(k); ok {
 			h.putServe(w, r, p)
+			return
+		}
+		// One of the owner's other computers, for a port here or to be
+		// carried to another (mesh.go): its stream, and nothing else.
+		if p, ok := meshPeerForNode(k); ok {
+			h.meshServe(w, r, p)
 			return
 		}
 		// A ticket's join key, for the one path a primary lets it reach
@@ -814,6 +826,12 @@ func directCaps() []string {
 	// Passkey enrolment and its housekeeping (passkey.go), wherever a key is
 	// pinned: this road takes a command from nobody else.
 	caps = append(caps, transport.CapEnroll)
+	// The owner's other computers and what each may ask here (mesh.go):
+	// wherever a key is pinned and the system has it, so a page can always
+	// take an entry away; what a switch here holds back, mesh-key says.
+	if meshSupported && !meshOff() {
+		caps = append(caps, transport.CapMesh)
+	}
 	if updateAllowed() {
 		caps = append(caps, transport.CapUpdate)
 	}
@@ -848,6 +866,11 @@ func directCapsFor(r *http.Request) []string {
 				// The map of who reaches whom on its tailnet (tsview.go):
 				// read-only, whatever the switches.
 				caps = append(caps, transport.CapTailnetMap)
+				// Who logs in to it and how one could (logins.go): read-only,
+				// whatever the switches, where its logs are read.
+				if loginsSupported() {
+					caps = append(caps, transport.CapLogins)
+				}
 				// The machine's screen (screen.go): the console's grant, to a
 				// browser on the list and not a portable copy, where a key is
 				// pinned. On a Mac, only where out is installed.

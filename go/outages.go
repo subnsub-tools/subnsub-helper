@@ -445,6 +445,8 @@ func outageTickLocked(now time.Time) {
 			outageAdd(outage{At: outages.prev.Unix(), End: now.Unix(), Kind: outageKindSuspend})
 			// Awake again: put's tunnels to the other Macs start afresh (put.go).
 			go putForgetClients()
+			// And so do the tunnels to the owner's other computers (mesh_stream.go).
+			go meshForgetClients()
 			go primaryWoke()
 		}
 	}

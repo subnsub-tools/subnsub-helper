@@ -423,6 +423,9 @@ uninstall_one() {
           "$HOME/.config/$NAME/delegated-keys" "$HOME/.config/$NAME/delegated-keys.new" \
           "$HOME/.config/$NAME/update-github-down" \
           "$HOME/.config/$NAME/access-asked" \
+          "$HOME/.config/$NAME/mesh-peers" "$HOME/.config/$NAME/mesh-peers.new" \
+          "$HOME/.config/$NAME/mesh-seed" "$HOME/.config/$NAME/mesh-seed.new" \
+          "$HOME/.config/$NAME/mesh-carry" "$HOME/.config/$NAME/mesh.sock" \
           "$HOME/.config/$NAME/pty-keep"
     # The terminal sessions' sockets. Each holder looks for its own every few
     # seconds and, finding it gone, hangs up on its shell and exits — on every

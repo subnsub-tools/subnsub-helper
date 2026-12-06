@@ -104,7 +104,9 @@ func accessSetAsked() {
 // instead. acc: the page knows the offer. Where a link leads is looked up
 // last and only when everything else says yes, since that look may be slow.
 func accessGate(p string, acc bool) bool {
-	return acc && accessOn && !accessAsked() && accessGuarded(p) && !accessFull()
+	// A Photos or Music library is refused as it is (private.go), and is
+	// never what the offer is made for.
+	return acc && accessOn && !privatePath(p) && !accessAsked() && accessGuarded(p) && !privateBeforeGuard(p) && !accessFull()
 }
 
 // accKey is the name a look goes by among the looks under way

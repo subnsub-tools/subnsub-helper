@@ -97,6 +97,11 @@ func cleanDavURL(raw string) (*url.URL, error) {
 		u.Path += "/"
 	}
 	u.RawPath = ""
+	// A Photos or Music library on a server is no more opened than one here
+	// (private.go).
+	if privatePath(u.Path) {
+		return nil, davFail("private")
+	}
 	return u, nil
 }
 
@@ -136,7 +141,7 @@ func newDav(raw, user, pass, pin string) (*davRoot, error) {
 		// A redirect may leave the folder, or the scheme: followed only
 		// within the same origin, and never from https to http.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 4 || req.URL.Scheme != u.Scheme || req.URL.Host != u.Host {
+			if len(via) >= 4 || req.URL.Scheme != u.Scheme || req.URL.Host != u.Host || privatePath(req.URL.Path) {
 				return http.ErrUseLastResponse
 			}
 			return nil

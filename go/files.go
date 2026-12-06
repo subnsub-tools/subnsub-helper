@@ -381,7 +381,7 @@ func filesNoDescend(name string) bool {
 		".imovielibrary", ".band", ".logicx", ".xcarchive", ".kext", ".plugin":
 		return true
 	}
-	return false
+	return privateName(name)
 }
 
 // filesSkipPath: the system's own trees that are not files at all, or are
@@ -661,6 +661,12 @@ func (j *filesJob) walk(ctx context.Context) string {
 				// A link is a name, never a way in.
 				isDir := e.IsDir()
 				if j.every {
+					// A Photos or Music library (private.go): the copy goes
+					// without it, and says something was left.
+					if privateName(name) {
+						odd++
+						continue
+					}
 					t := e.Type()
 					link := t&fs.ModeSymlink != 0
 					if !isDir && !link && !t.IsRegular() {
@@ -767,6 +773,10 @@ func (j *filesJob) walk(ctx context.Context) string {
 // the system holds up asking the person at the machine is not waited on
 // past filesAskWait: the walk goes on without it and the page is told.
 func (j *filesJob) read(dir string) ([]os.DirEntry, bool) {
+	// Never read, nor counted as unread (private.go).
+	if privatePath(dir) {
+		return nil, false
+	}
 	look := func() ([]os.DirEntry, error) {
 		f, err := os.Open(dir)
 		if err != nil {
@@ -951,7 +961,7 @@ type filesLooked struct {
 
 func filesOpenFile(peer key.NodePublic, signer ed25519.PublicKey, raw string) (filesOpenBody, string) {
 	var b filesOpenBody
-	p, code := musicPathArg(raw)
+	p, code := musicPathSyntax(raw)
 	if code != "" {
 		return b, code
 	}
@@ -993,6 +1003,10 @@ func filesOpenToken(peer key.NodePublic, signer ed25519.PublicKey, grant string,
 // filesLookAt: a regular file this account can open, as it is now.
 func filesLookAt(p string) (filesLooked, string) {
 	var b filesLooked
+	// A Photos or Music library, or a link into one (private.go).
+	if privateIn(p) {
+		return b, "private"
+	}
 	fi, err := os.Stat(p)
 	if err != nil {
 		switch {

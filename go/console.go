@@ -566,6 +566,10 @@ func mailboxRefusal(c consoleCmd) string {
 		// the primary's, for the files it hosts (host.go): an address holds
 		// the tunnel's pre-shared key, and never goes through the relay.
 		return "tunnel-only"
+	case "mesh-key", "mesh-peer", "mesh-peers", "mesh-narrow", "mesh-links":
+		// The owner's other computers, their tunnel addresses and what each
+		// may ask here (mesh.go): tunnel business, as put's list is.
+		return "tunnel-only"
 	case "primary-on", "primary-off", "primary-roster", "primary-ticket",
 		"delegate", "undelegate":
 		// The primary helper's coordination (primary.go, delegate.go):
@@ -603,6 +607,19 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 		// Where this Mac's primary is, and the key this Mac puts files
 		// to host there from (host.go).
 		return runHostKey(c), false
+	case "mesh-key":
+		// The owner's other computers and what each may ask here
+		// (mesh.go): from the tunnel alone (mailboxRefusal), under a
+		// pinned key, and never a delegated one (delegatedKinds).
+		return runMeshKey(c), false
+	case "mesh-peer":
+		return runMeshPeer(c), false
+	case "mesh-links":
+		return runMeshLinks(c), false
+	case "mesh-peers":
+		return runMeshPeers(c), false
+	case "mesh-narrow":
+		return runMeshNarrow(c), false
 	case "primary-on":
 		// This machine becomes the primary (primary.go): its own signing
 		// key is made here and never leaves.

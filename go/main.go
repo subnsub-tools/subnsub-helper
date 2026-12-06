@@ -59,6 +59,11 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
   subnsub-helper run MACHINE -- CMD     run a command on a machine using a portable copy
   subnsub-helper shell MACHINE          open an interactive terminal on a machine using a portable copy
   subnsub-helper clones [revoke ID]     list or revoke portable copies admitted on this machine
+  subnsub-helper peers                  list your other computers this machine reaches, and what each may ask here
+  subnsub-helper nc MACHINE SERVICE     join standard input and output to a port on another of your computers
+                                         (SERVICE: ssh or a port number; --via MACHINE,… to go through others,
+                                         --direct to go straight there)
+  subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
   subnsub-helper version                print this build's version and exit
   subnsub-helper selftest               show what the collectors can and cannot open
 
@@ -163,6 +168,21 @@ runs one console line there and returns its output and exit status, 'shell
 dashboard's console does, signed with keys of its own; each machine admits it
 for console lines and terminals only, and refuses it once it expires. On a
 machine, 'clones' lists the copies it admits and 'clones revoke <id>' ends one.
+
+peers are your other computers as the Monitor page named them to this machine:
+which of them it may dial, and what each may ask here: ssh, a port on this
+machine's own loopback, or to be carried onward. 'nc <machine> ssh' joins this
+command's input and output to that computer's sshd, which still asks for its
+own key or password, so ssh can go through it:
+  ssh -o ProxyCommand='subnsub-helper nc %h ssh' user@machine
+It goes the way the Monitor page chose for that computer: straight there, or
+through others of your computers. '--via a,b' goes through those in that order
+instead, and '--direct' straight there; what passes through a computer on the
+way is encrypted between the two ends. A port is
+given here only while the console is on, and this machine carries for others
+only after 'carry on' here. Entries come over the direct tunnel, signed by a
+dashboard key this machine has pinned, and count while that key stays pinned.
+MON_MESH=off turns all of it off.
 
 music is OFF until 'music on' here, or until the console is: a machine whose
 console is on and which has pinned a dashboard key has music on, and that
@@ -610,6 +630,15 @@ func main() {
 
 	case "address":
 		os.Exit(runAddressCLI())
+
+	case "peers":
+		os.Exit(runPeersCLI(args[1:]))
+
+	case "nc":
+		os.Exit(runNcCLI(args[1:]))
+
+	case "carry":
+		os.Exit(runCarryCLI(args[1:]))
 
 	case "clones":
 		os.Exit(runClonesCLI(args[1:]))

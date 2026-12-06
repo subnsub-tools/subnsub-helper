@@ -278,6 +278,9 @@ func tokCandidates(src tokSource, from time.Time) (out []candidate, partial bool
 			return nil
 		}
 		if d.IsDir() {
+			if privateName(d.Name()) {
+				return fs.SkipDir // private.go
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(src.root, p)

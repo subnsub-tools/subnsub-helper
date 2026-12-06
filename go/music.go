@@ -290,6 +290,17 @@ func musicNewID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// musicDropPrivate: tracks, without any inside a Photos or Music library.
+func musicDropPrivate(tracks []musicTrack) []musicTrack {
+	out := tracks[:0:0]
+	for _, t := range tracks {
+		if !privatePath(t.P) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // musicRelOK is the shape of a path under a root: relative, slash-separated,
 // no empty, "." or ".." segment, no NUL or backslash, valid UTF-8.
 func musicRelOK(p string) bool {
@@ -297,7 +308,7 @@ func musicRelOK(p string) bool {
 		return false
 	}
 	for _, seg := range strings.Split(p, "/") {
-		if seg == "" || seg == "." || seg == ".." {
+		if seg == "" || seg == "." || seg == ".." || privateName(seg) {
 			return false
 		}
 	}
@@ -319,7 +330,7 @@ func musicSkipDir(name string) bool {
 	case ".musiclibrary", ".photoslibrary", ".band", ".logicx", ".app", ".tvlibrary", ".imovielibrary":
 		return true
 	}
-	return false
+	return privateName(name)
 }
 
 func musicMime(p string) string {
@@ -571,13 +582,20 @@ func musicReconcile() {
 			if d, err := newDav(r.URL, r.User, r.Pass, r.Pin); err == nil {
 				rs.dav = d
 			} else {
-				rs.err = "bad-url"
+				rs.err = musicErrCode(err)
 			}
 		}
 		if s := saved[id]; s != nil && s.Sig == r.sig() {
-			rs.tracks, rs.rev, rs.at = s.Tracks, s.Rev, s.At
+			// Kept by a helper that did not pass every library by: what is
+			// in one is dropped before anyone is shown it (private.go).
+			rs.tracks, rs.rev, rs.at = musicDropPrivate(s.Tracks), s.Rev, s.At
 			if s.Covers != nil {
 				rs.covers = s.Covers
+				for k, v := range rs.covers {
+					if privatePath(k) || privatePath(v) {
+						delete(rs.covers, k)
+					}
+				}
 			}
 			rs.reindex()
 			// Walked again at once all the same — the folder may have changed
@@ -832,6 +850,11 @@ func musicWalkDir(ctx context.Context, rs *musicRootState, prev func(string) *mu
 	if !fi.IsDir() {
 		return nil, nil, fs.ErrNotExist
 	}
+	// A shared folder that is, or has come to lead into, a Photos or Music
+	// library (private.go) is not walked, whenever it was chosen.
+	if privateIn(rs.conf.Path) {
+		return nil, nil, davFail("private")
+	}
 	root, err := os.OpenRoot(rs.conf.Path)
 	if err != nil {
 		return nil, nil, err
@@ -865,6 +888,10 @@ func musicWalkDir(ctx context.Context, rs *musicRootState, prev func(string) *mu
 			return nil
 		}
 		prog.at("")
+		// A link may lead into a library the walk passes by (private.go).
+		if d.Type()&fs.ModeSymlink != 0 && privateIn(filepath.Join(rs.conf.Path, filepath.FromSlash(p))) {
+			return nil
+		}
 		dir := path.Dir(p)
 		if rank := musicCoverRank(name); rank > 0 {
 			if rank > coverRank[dir] {
@@ -1228,6 +1255,12 @@ func (h *directHandler) musicFile(w http.ResponseWriter, r *http.Request) {
 	var src io.Reader
 	switch conf.Kind {
 	case "dir":
+		// A track found through a link: where the link leads now, which may
+		// be into a library (private.go).
+		if privateIn(filepath.Join(conf.Path, filepath.FromSlash(t.P))) {
+			h.refuse(w, http.StatusNotFound, "no-track")
+			return
+		}
 		root, err := os.OpenRoot(conf.Path)
 		if err != nil {
 			h.refuse(w, http.StatusServiceUnavailable, "unavailable")
@@ -1402,6 +1435,9 @@ func musicArtRaw(ctx context.Context, conf musicRootConf, dav *davRoot, t musicT
 		var m musicMeta
 		switch {
 		case root != nil:
+			if privateIn(filepath.Join(conf.Path, filepath.FromSlash(t.P))) {
+				return nil, ""
+			}
 			if f, err := root.Open(t.P); err == nil {
 				m = readMusicMeta(fileSource{f, t.S}, true)
 				f.Close()
@@ -1420,6 +1456,9 @@ func musicArtRaw(ctx context.Context, conf musicRootConf, dav *davRoot, t musicT
 	var b []byte
 	switch {
 	case root != nil:
+		if privateIn(filepath.Join(conf.Path, filepath.FromSlash(c))) {
+			return nil, ""
+		}
 		f, err := root.Open(c)
 		if err != nil {
 			return nil, ""
@@ -1803,6 +1842,10 @@ func runMusicCLI(args []string) int {
 		abs, err := filepath.Abs(p)
 		if err != nil {
 			warnf("%s: %v", p, err)
+			return false
+		}
+		if privateIn(abs) {
+			warnf("%s is a Photos or Music library, or inside one; the helper never opens those", abs)
 			return false
 		}
 		fi, err := os.Stat(abs)

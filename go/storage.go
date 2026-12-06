@@ -1,6 +1,6 @@
 package main
 
-// storage.go — the Storage Manager (index.html #panel-storage,
+// storage.go — the Storage Manager (the Manager's Storage side in index.html,
 // storage-app.js): what fills each volume of this machine, and what of it
 // can be cleared (the user, 2026-12-02: there is a task manager, so there
 // should be a storage manager too, and clearing needs the helper's part).
@@ -102,6 +102,7 @@ type stNode struct {
 	Dir      bool
 	Denied   bool
 	Guard    bool // not opened: the system would ask a person for permission
+	Private  bool // not opened: a Photos or Music library (private.go)
 	Thin     bool
 	Kids     []*stNode
 	RestN    int
@@ -200,6 +201,8 @@ type storageRow struct {
 	Denied bool   `json:"x,omitempty"`
 	// Guard: not opened, because the system would ask a person to allow it.
 	Guard bool `json:"g,omitempty"`
+	// Private: not opened, because it is a Photos or Music library.
+	Private bool `json:"pv,omitempty"`
 	// Open: it keeps a list of its own.
 	Open bool `json:"o,omitempty"`
 }
@@ -289,7 +292,11 @@ func storageRootArg(p string) (string, string) {
 	if p == "" || !filepath.IsAbs(p) || strings.ContainsRune(p, 0) || len(p) > 4096 {
 		return "", "bad-path"
 	}
-	return filepath.Clean(p), ""
+	p = filepath.Clean(p)
+	if privatePath(p) {
+		return "", "private"
+	}
+	return p, ""
 }
 
 func storageStart(raw string) (any, string) { return storageStartAs(raw, false) }
@@ -299,6 +306,10 @@ func storageStartAs(raw string, quiet bool) (any, string) {
 	root, code := storageRootArg(raw)
 	if code != "" {
 		return nil, code
+	}
+	// Nor one a link leads into (private.go).
+	if privateIn(root) {
+		return nil, "private"
 	}
 	fi, err := os.Stat(root)
 	if err != nil || !fi.IsDir() {
@@ -469,6 +480,12 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 		s.liveCats = s.cats
 		s.curMu.Unlock()
 	}
+	if depth > 0 && privateName(name) {
+		// A Photos or Music library (private.go): never opened, whatever
+		// the system would allow. What it holds goes uncounted.
+		n.Private = true
+		return n
+	}
 	if s.guard[path] {
 		// Opening it would have the system ask a person: it is left, and said.
 		n.Denied, n.Guard = true, true
@@ -528,7 +545,7 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 				if depth == 0 && named {
 					s.curMu.Lock()
 					if len(s.liveRows) < 4096 {
-						s.liveRows = append(s.liveRows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: true, Denied: k.Denied, Guard: k.Guard})
+						s.liveRows = append(s.liveRows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: true, Denied: k.Denied, Guard: k.Guard, Private: k.Private})
 					}
 					s.liveCats = s.cats
 					s.curMu.Unlock()
@@ -548,6 +565,11 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 				}
 				n.Kids = append(n.Kids, k)
 			} else {
+				// A file a library is kept in (iTunes'): not counted, not
+				// listed (private.go).
+				if privateName(en) {
+					continue
+				}
 				size := info.Size()
 				if ok {
 					size = blocks
@@ -710,7 +732,7 @@ func storageRead(rawRoot, rawIn string) (any, string) {
 	out.Size, out.Items, out.RestN, out.RestSize = n.Size, n.Items, n.RestN, n.RestSize
 	out.Rows = make([]storageRow, 0, len(n.Kids))
 	for _, k := range n.Kids {
-		out.Rows = append(out.Rows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: k.Dir, Denied: k.Denied, Guard: k.Guard, Open: k.Dir && !k.Thin && (len(k.Kids) > 0 || k.RestN > 0)})
+		out.Rows = append(out.Rows, storageRow{Name: k.Name, Size: k.Size, Items: k.Items, Mod: k.Mod, Dir: k.Dir, Denied: k.Denied, Guard: k.Guard, Private: k.Private, Open: k.Dir && !k.Thin && (len(k.Kids) > 0 || k.RestN > 0)})
 	}
 	if in == root {
 		out.Guarded = s.guarded
@@ -1166,7 +1188,7 @@ func storageEmptyIn(ctx context.Context, root *os.Root, real, sub string, fi os.
 				left++
 				continue
 			}
-			if err := root.RemoveAll(rel); err != nil {
+			if err := storageRemoveIn(root, rel); err != nil {
 				left++
 				if after, _ := storageDuIn(root, rel, dev, okDev); after < size {
 					freed += size - after
@@ -1183,6 +1205,47 @@ func storageEmptyIn(ctx context.Context, root *os.Root, real, sub string, fi os.
 		}
 	}
 }
+
+// storageRemoveIn removes rel, inside root, one entry at a time, never
+// following a link: a Photos or Music library met on the way (private.go) is
+// left where it is, with the folders that hold it, and said to be left —
+// checked as each entry is reached, not only before.
+func storageRemoveIn(root *os.Root, rel string) error {
+	if privateName(filepath.Base(rel)) {
+		return errStorageKept
+	}
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !fi.IsDir() {
+		return root.Remove(rel)
+	}
+	d, err := root.Open(rel)
+	if err != nil {
+		return err
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, e := range ents {
+		if err := storageRemoveIn(root, rel+"/"+e.Name()); err != nil && first == nil {
+			first = err
+		}
+	}
+	if first != nil {
+		return first
+	}
+	return root.Remove(rel)
+}
+
+var errStorageKept = errors.New("a Photos or Music library is left in place")
 
 func storageGlobHit(globs []string, name string) bool {
 	for _, g := range globs {
@@ -1222,10 +1285,18 @@ func storageGlobSize(dir string, globs []string) int64 {
 // storageDuIn: what rel, inside root, takes on the disk and would give back:
 // links are not followed, and a file with another name elsewhere gives
 // nothing back by losing this one. foreign: it holds a folder of another
-// filesystem.
+// filesystem, or a Photos or Music library, which is not gone into
+// (private.go) and so not removed either.
 func storageDuIn(root *os.Root, rel string, dev uint64, okDev bool) (n int64, foreign bool) {
 	_ = fs.WalkDir(root.FS(), rel, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return nil
+		}
+		if privateName(d.Name()) {
+			foreign = true
+			if d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		info, err := d.Info()
@@ -1458,7 +1529,7 @@ func storageSave(root string) {
 		storageScans.Unlock()
 		return
 	}
-	k := stKept{V: 1, Root: s.root, Dev: s.dev, Start: s.start, End: s.end, Bytes: s.bytes.Load(), Files: s.files.Load(), Denied: s.denied.Load(),
+	k := stKept{V: 2, Root: s.root, Dev: s.dev, Start: s.start, End: s.end, Bytes: s.bytes.Load(), Files: s.files.Load(), Denied: s.denied.Load(),
 		Tree: s.tree, Cats: s.cats, Top: s.top, Sizes: map[string]int64{}, Guarded: s.guarded, Total: s.total, Free: s.free}
 	for _, it := range s.items {
 		k.Sizes[it.ID] = it.Size
@@ -1514,7 +1585,7 @@ func storageKeptRead(file string) *stKept {
 		return nil
 	}
 	var k stKept
-	if gob.NewDecoder(io.LimitReader(f, storageKeptMax)).Decode(&k) != nil || k.V != 1 || k.Tree == nil {
+	if gob.NewDecoder(io.LimitReader(f, storageKeptMax)).Decode(&k) != nil || k.V != 2 || k.Tree == nil {
 		return nil
 	}
 	return &k

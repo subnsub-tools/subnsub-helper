@@ -157,6 +157,9 @@ func codexCandidates(root string) (out []candidate, partial bool) {
 			partial = true
 			return nil
 		}
+		if d.IsDir() && privateName(d.Name()) {
+			return fs.SkipDir // private.go
+		}
 		if d.IsDir() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}

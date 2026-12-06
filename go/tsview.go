@@ -61,6 +61,11 @@ const (
 	tsViewNameMax  = 63
 	tsViewTagMax   = 80
 	tsViewTagsMax  = 16
+	tsViewMaxUsers = 500
+	// Tailscale SSH rules kept; their devices count against tsViewMaxAddrs.
+	tsViewMaxSSHRules = 200
+	// The user names one Tailscale SSH rule may map.
+	tsViewMaxSSHUsers = 64
 )
 
 // tsViewBody is the tailnet frame's body.
@@ -82,6 +87,50 @@ type tsViewBody struct {
 	// do not open on this machine is not known to be shut.
 	Partial bool  `json:"partial,omitempty"`
 	At      int64 `json:"at"`
+	// Users: the accounts the devices belong to, by the name the admin
+	// console shows — never the login, which is an email address.
+	Users []tsViewUser `json:"users,omitempty"`
+	// SSH: who may log in to this machine over Tailscale SSH, for the
+	// dashboard's Security tab. Absent when tailscaled did not answer.
+	SSH *tsViewSSH `json:"ssh,omitempty"`
+}
+
+type tsViewUser struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// tsViewSSH is this machine's Tailscale SSH: whether its server is on, and
+// the policy the control plane sent it — every rule that lets someone log in
+// here.
+type tsViewSSH struct {
+	// ok: the rules below. denied: this helper may not read them (the same
+	// LocalAPI write access as the access rules). error: they could not be
+	// read.
+	State string `json:"state"`
+	// On: the server is on (tailscale set --ssh); off, the rules open
+	// nothing.
+	On    bool            `json:"on"`
+	Rules []tsViewSSHRule `json:"rules"`
+	// Cut: more devices were named than one frame holds.
+	Cut bool `json:"cut,omitempty"`
+}
+
+type tsViewSSHRule struct {
+	// Src: the devices it lets in, each by its IPv4 address; "*" for any.
+	Src []string `json:"src"`
+	// Users: pairs of the name asked for and the local user it logs in
+	// as. "*" is any name, "=" the same name, and "" refuses that name.
+	Users [][2]string `json:"users"`
+	// Act: accept (in at once), check (the person signs in to Tailscale
+	// again first), reject.
+	Act string `json:"act"`
+	// Fwd: what a session may forward: agent, local, remote.
+	Fwd []string `json:"fwd,omitempty"`
+	// Rec: sessions are recorded.
+	Rec bool `json:"rec,omitempty"`
+	// Exp: when the rule ends, Unix seconds; 0 when it does not.
+	Exp int64 `json:"exp,omitempty"`
 }
 
 type tsViewNode struct {
@@ -96,6 +145,10 @@ type tsViewNode struct {
 	// VM whose public address maps straight onto it. Empty when nothing says
 	// so, which is not the same as "it does not".
 	Pub string `json:"pub,omitempty"`
+	// UID: the account it belongs to (Users), a decimal number.
+	UID string `json:"uid,omitempty"`
+	// Exit: it offers itself as an exit node, and the tailnet lets it.
+	Exit bool `json:"exit,omitempty"`
 }
 
 type tsViewRule struct {
@@ -117,17 +170,25 @@ type tsLocalStatus struct {
 	Self           *tsLocalPeer
 	Peer           map[string]*tsLocalPeer
 	CurrentTailnet *struct{ MagicDNSSuffix string }
+	User           map[string]tsLocalUser
+}
+
+type tsLocalUser struct {
+	DisplayName string
+	LoginName   string
 }
 
 type tsLocalPeer struct {
-	ID           string
-	HostName     string
-	DNSName      string
-	OS           string
-	Tags         []string
-	TailscaleIPs []string
-	Online       bool
-	Addrs        []string
+	ID             string
+	HostName       string
+	DNSName        string
+	OS             string
+	Tags           []string
+	TailscaleIPs   []string
+	Online         bool
+	Addrs          []string
+	UserID         int64
+	ExitNodeOption bool
 }
 
 type tsLocalRule struct {
@@ -294,11 +355,25 @@ func tsViewRead(ctx context.Context) *tsViewBody {
 	if len(out.Peers) > tsViewMaxNodes {
 		out.Peers, out.Cut = out.Peers[:tsViewMaxNodes], true
 	}
+	out.Users = tsUsers(st.User)
+	all := make([]*tsLocalPeer, 0, len(st.Peer)+1)
+	all = append(all, st.Self)
+	for _, p := range st.Peer {
+		if p != nil {
+			all = append(all, p)
+		}
+	}
+	v6 := tsV6Map(all)
+	// The server's switch is a preference, which any local user may read;
+	// the policy is in the network map, behind the rules' write access.
+	ssh := &tsViewSSH{State: "error", Rules: []tsViewSSHRule{}, On: tsRunSSH(ctx)}
+	out.SSH = ssh
 
 	code, raw, err = tsLocal(ctx, http.MethodPost, "debug-packet-filter-rules")
 	switch {
 	case err == nil && code == http.StatusForbidden:
 		out.State = "denied"
+		ssh.State = "denied"
 		return out
 	case err != nil || code != http.StatusOK:
 		out.State = "error"
@@ -310,17 +385,195 @@ func tsViewRead(ctx context.Context) *tsViewBody {
 		return out
 	}
 	out.State = "ok"
-	all := make([]*tsLocalPeer, 0, len(st.Peer)+1)
-	all = append(all, st.Self)
-	for _, p := range st.Peer {
-		if p != nil {
-			all = append(all, p)
-		}
-	}
-	out.Rules, out.Partial = tsRules(rules, tsV6Map(all))
+	out.Rules, out.Partial = tsRules(rules, v6)
 	out.Cut = out.Cut || out.Partial
+	tsReadSSH(ctx, ssh, &st, all, v6)
 	tsFit(out)
 	return out
+}
+
+// tsUsers is the accounts by their shown names, in id order.
+func tsUsers(m map[string]tsLocalUser) []tsViewUser {
+	out := []tsViewUser{}
+	for id, u := range m {
+		if _, err := strconv.ParseInt(id, 10, 64); err != nil {
+			continue
+		}
+		name := tsClean(u.DisplayName, tsViewNameMax)
+		if name == "" {
+			// The part of the login before the @, not the address.
+			name = tsClean(strings.SplitN(u.LoginName, "@", 2)[0], tsViewNameMax)
+		}
+		out = append(out, tsViewUser{ID: id, Name: name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > tsViewMaxUsers {
+		out = out[:tsViewMaxUsers]
+	}
+	return out
+}
+
+// tsRunSSH says whether this machine's Tailscale SSH server is on.
+func tsRunSSH(ctx context.Context) bool {
+	code, raw, err := tsLocal(ctx, http.MethodGet, "prefs")
+	if err != nil || code != http.StatusOK {
+		return false
+	}
+	var p struct{ RunSSH bool }
+	return json.Unmarshal(raw, &p) == nil && p.RunSSH
+}
+
+// The part of the network map read here: this machine's SSH policy.
+type tsLocalNetmap struct {
+	SSHPolicy *struct {
+		Rules []*struct {
+			RuleExpires *time.Time
+			Principals  []*struct {
+				Node      string
+				NodeIP    string
+				UserLogin string
+				Any       bool
+			}
+			SSHUsers map[string]string
+			Action   *struct {
+				Accept                    bool
+				Reject                    bool
+				HoldAndDelegate           string
+				AllowAgentForwarding      bool
+				AllowLocalPortForwarding  bool
+				AllowRemotePortForwarding bool
+				Recorders                 []string
+			}
+		}
+	}
+}
+
+// tsReadSSH fills ssh with the policy from the network map: each rule's
+// devices by IPv4 address, whatever the policy named them by — a device's
+// IPv6 address, its stable id, or its owner's login, which goes no further
+// than this machine.
+func tsReadSSH(ctx context.Context, ssh *tsViewSSH, st *tsLocalStatus, all []*tsLocalPeer, v6 []tsV6) {
+	code, raw, err := tsLocal(ctx, http.MethodPost, "debug?action=current-netmap")
+	switch {
+	case err == nil && code == http.StatusForbidden:
+		ssh.State = "denied"
+		return
+	case err != nil || code != http.StatusOK:
+		return
+	}
+	var nm tsLocalNetmap
+	if json.Unmarshal(raw, &nm) != nil {
+		return
+	}
+	ssh.State = "ok"
+	if nm.SSHPolicy == nil {
+		return
+	}
+	byID := map[string]string{}
+	byUser := map[int64][]string{}
+	for _, p := range all {
+		if n, ok := tsNode(p); ok {
+			byID[p.ID] = n.IP
+			byUser[p.UserID] = append(byUser[p.UserID], n.IP)
+		}
+	}
+	login := map[string]int64{}
+	for id, u := range st.User {
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil && u.LoginName != "" {
+			login[u.LoginName] = n
+		}
+	}
+	now := time.Now()
+	total := 0
+	for _, r := range nm.SSHPolicy.Rules {
+		if r == nil || r.Action == nil || (r.RuleExpires != nil && !r.RuleExpires.After(now)) {
+			continue
+		}
+		var vr tsViewSSHRule
+		switch {
+		case r.Action.Reject:
+			vr.Act = "reject"
+		case r.Action.HoldAndDelegate != "":
+			vr.Act = "check"
+		case r.Action.Accept:
+			vr.Act = "accept"
+		default:
+			continue
+		}
+		seen := map[string]bool{}
+		add := func(ip string) {
+			if ip != "" && !seen[ip] {
+				seen[ip] = true
+				vr.Src = append(vr.Src, ip)
+			}
+		}
+		// A principal lets a device in when any of its fields matches it,
+		// the login as written (tailssh's principalMatchesTailscaleIdentity).
+		for _, p := range r.Principals {
+			if p == nil {
+				continue
+			}
+			if p.Any {
+				add("*")
+			}
+			if p.NodeIP != "" {
+				for _, v := range tsSpecs(p.NodeIP, v6) {
+					if !strings.ContainsAny(v, "/-*") {
+						add(v)
+					}
+				}
+			}
+			if p.Node != "" {
+				add(byID[p.Node])
+			}
+			if p.UserLogin != "" {
+				if uid, ok := login[p.UserLogin]; ok {
+					for _, ip := range byUser[uid] {
+						add(ip)
+					}
+				}
+			}
+		}
+		if len(vr.Src) == 0 {
+			continue
+		}
+		if total+len(vr.Src) > tsViewMaxAddrs || len(ssh.Rules) >= tsViewMaxSSHRules {
+			ssh.Cut = true
+			break
+		}
+		total += len(vr.Src)
+		names := make([]string, 0, len(r.SSHUsers))
+		for k := range r.SSHUsers {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		vr.Users = [][2]string{}
+		for _, k := range names {
+			if a, b := tsClean(k, 64), tsClean(r.SSHUsers[k], 64); a != "" {
+				vr.Users = append(vr.Users, [2]string{a, b})
+			}
+		}
+		// A rule is sent whole or not at all: a name left out would fall to
+		// "*" and could read the other way round.
+		if len(vr.Users) > tsViewMaxSSHUsers {
+			ssh.Cut = true
+			break
+		}
+		if r.Action.AllowAgentForwarding {
+			vr.Fwd = append(vr.Fwd, "agent")
+		}
+		if r.Action.AllowLocalPortForwarding {
+			vr.Fwd = append(vr.Fwd, "local")
+		}
+		if r.Action.AllowRemotePortForwarding {
+			vr.Fwd = append(vr.Fwd, "remote")
+		}
+		vr.Rec = len(r.Action.Recorders) > 0
+		if r.RuleExpires != nil {
+			vr.Exp = r.RuleExpires.Unix()
+		}
+		ssh.Rules = append(ssh.Rules, vr)
+	}
 }
 
 // tsNode is a device as the frame carries it; false when it has no IPv4
@@ -346,7 +599,10 @@ func tsNode(p *tsLocalPeer) (tsViewNode, bool) {
 	if name == "" {
 		name = ip
 	}
-	n := tsViewNode{ID: tsClean(p.ID, 64), Name: name, OS: tsClean(p.OS, 24), IP: ip, On: p.Online}
+	n := tsViewNode{ID: tsClean(p.ID, 64), Name: name, OS: tsClean(p.OS, 24), IP: ip, On: p.Online, Exit: p.ExitNodeOption}
+	if p.UserID != 0 {
+		n.UID = strconv.FormatInt(p.UserID, 10)
+	}
 	if n.ID == "" {
 		n.ID = ip
 	}
@@ -648,6 +904,8 @@ func tsFit(b *tsViewBody) {
 		}
 		b.Cut = true
 		switch {
+		case b.SSH != nil && len(b.SSH.Rules) > 1:
+			b.SSH.Rules, b.SSH.Cut = b.SSH.Rules[:len(b.SSH.Rules)/2], true
 		case len(b.Rules) > 1:
 			b.Rules, b.Partial = b.Rules[:len(b.Rules)/2], true
 		case len(b.Peers) > 1:

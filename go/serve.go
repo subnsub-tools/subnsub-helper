@@ -359,6 +359,10 @@ var (
 // serveStatInto fills what the page shows of a folder (or a file), from a
 // minute-old look while the folder itself has not changed.
 func serveStatInto(it *serveItem, until time.Time) {
+	// Nothing of a Photos or Music library is counted or looked at.
+	if privateIn(it.Dir) {
+		return
+	}
 	fi, err := os.Stat(it.Dir)
 	if err != nil {
 		it.Missing = true
@@ -414,9 +418,12 @@ func serveCount(dir string, s *serveItem, until time.Time) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != dir && (d.Name() == ".git" || d.Name() == "node_modules") {
+			if p != dir && (d.Name() == ".git" || d.Name() == "node_modules" || privateName(d.Name())) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if privateName(d.Name()) {
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -522,7 +529,7 @@ func serveInside(dir, ref string) string {
 		ref = ref[:i]
 	}
 	p := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(ref, "/")))
-	if !strings.HasPrefix(p, dir+string(filepath.Separator)) || !servePicExt.MatchString(p) {
+	if !strings.HasPrefix(p, dir+string(filepath.Separator)) || !servePicExt.MatchString(p) || privatePath(p[len(dir):]) {
 		return ""
 	}
 	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
@@ -1075,6 +1082,11 @@ func serveOwnSave() {
 
 // serveRunOn serves a folder on a listener, read through serveFS.
 func serveRunOn(dir string, ln net.Listener) (*serveRun, string) {
+	// Kept from before, or set outside the helper: a Photos or Music library
+	// is not served (private.go).
+	if privateIn(dir) {
+		return nil, "private"
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, musicFolderErr(dir, err)
@@ -1105,20 +1117,23 @@ func serveRunOn(dir string, ln net.Listener) (*serveRun, string) {
 }
 
 // serveFS is a served folder as its server reads it: through an os.Root, so
-// nothing outside it; nothing whose name starts with a dot; no link
-// followed, even to a file inside; only folders and plain files (a pipe's
+// nothing outside it; nothing whose name starts with a dot, and no Photos or
+// Music library (private.go); no link followed, even to a file inside; only folders and plain files (a pipe's
 // open would wait); a folder's list without what it would not serve.
 type serveFS struct{ root *os.Root }
 
 func (s serveFS) Open(name string) (fs.File, error) {
-	if !fs.ValidPath(name) {
+	// On Windows the root reads a backslash as a separator, which the
+	// checks below would not see.
+	if !fs.ValidPath(name) || (runtime.GOOS == "windows" && strings.ContainsAny(name, "\\:")) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
 	if name != "." {
 		parts := strings.Split(name, "/")
 		for i, part := range parts {
 			gone := &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
-			if strings.HasPrefix(part, ".") {
+			// Nor a Photos or Music library (private.go).
+			if strings.HasPrefix(part, ".") || privateName(part) {
 				return nil, gone
 			}
 			fi, err := s.root.Lstat(strings.Join(parts[:i+1], "/"))
@@ -1144,7 +1159,7 @@ func (f serveFile) ReadDir(n int) ([]fs.DirEntry, error) {
 		ents, err := f.File.ReadDir(n)
 		out := ents[:0]
 		for _, e := range ents {
-			if !strings.HasPrefix(e.Name(), ".") && (e.IsDir() || e.Type().IsRegular()) {
+			if !strings.HasPrefix(e.Name(), ".") && !privateName(e.Name()) && (e.IsDir() || e.Type().IsRegular()) {
 				out = append(out, e)
 			}
 		}
@@ -1180,6 +1195,13 @@ func serveStart(ctx context.Context) {
 	serveOwn.Lock()
 	for _, it := range doc.Items {
 		if it.Port < servePortMin || it.Port > 65535 || it.Dir == "" || !filepath.IsAbs(it.Dir) {
+			continue
+		}
+		// A Photos or Music library, kept from before or set outside the
+		// helper, is not served, nor looked into to find out (private.go).
+		if privateIn(it.Dir) {
+			warnf("serve: %s is not served on port %d: a Photos or Music library", it.Dir, it.Port)
+			serveOwn.items[it.Port] = it
 			continue
 		}
 		// Checked again as it is now: a folder that has become a link to

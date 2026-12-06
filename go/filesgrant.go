@@ -142,7 +142,7 @@ func grantSigningInput(c grantCert) []byte {
 // grantRootOK: an absolute path written as it cleans to, nothing that could
 // be read as two lines or as a different path.
 func grantRootOK(r string) bool {
-	p, code := musicPathArg(r)
+	p, code := musicPathSyntax(r)
 	return code == "" && p == r
 }
 
@@ -488,6 +488,11 @@ func revokeGrant(id, agent string, now time.Time) error {
 // grantInside is p with its links followed, when that lies in one of the
 // grant's roots (theirs followed too); "" and why when it does not.
 func grantInside(roots []string, p string) (string, string) {
+	// Before anything on the way is resolved: a link into a Photos or Music
+	// library is told by its name there, not by a look inside (private.go).
+	if privateIn(p) {
+		return "", "private"
+	}
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		switch {
@@ -497,6 +502,11 @@ func grantInside(roots []string, p string) (string, string) {
 			return "", "no-access"
 		}
 		return "", "unavailable"
+	}
+	// Where the links lead, by its names: a Photos or Music library is no
+	// grant's (private.go).
+	if privatePath(real) {
+		return "", "private"
 	}
 	for _, r := range roots {
 		rr, err := filepath.EvalSymlinks(r)
@@ -709,7 +719,7 @@ func (h *directHandler) grantDoor(w http.ResponseWriter, r *http.Request, k key.
 // grantOpen is a file under the grant's roots, opened for reading by its key
 // alone, as filesOpenFile opens one for a browser.
 func grantOpen(k key.NodePublic, g activeGrant, raw string) (filesOpenBody, string) {
-	p, code := musicPathArg(raw)
+	p, code := musicPathSyntax(raw)
 	if code != "" {
 		return filesOpenBody{}, code
 	}
@@ -750,7 +760,7 @@ func grantOpen(k key.NodePublic, g activeGrant, raw string) (filesOpenBody, stri
 // grantWalk is the tree under a folder inside the grant's roots, for a copy
 // of a folder, by the same token and pages as a browser's walk.
 func grantWalk(k key.NodePublic, g activeGrant, raw string) (map[string]any, string) {
-	p, code := musicPathArg(raw)
+	p, code := musicPathSyntax(raw)
 	if code != "" {
 		return nil, code
 	}

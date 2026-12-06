@@ -119,6 +119,11 @@ func filesNameArg(raw string) (string, string) {
 	if !filesNameOK(raw, runtime.GOOS) {
 		return "", "bad-name"
 	}
+	// Nothing is made, or written over, under a Photos or Music library's
+	// name (private.go).
+	if privateName(raw) {
+		return "", "private"
+	}
 	return raw, ""
 }
 

@@ -327,12 +327,32 @@ func musicLinksDepth(p string, named func(string) bool, depth int) bool {
 	return false
 }
 
-// musicPathArg is a folder named by a page: absolute, clean, valid text.
+// musicPathArg is a folder named by a page: absolute, clean, valid text, and
+// not a Photos or Music library, inside one, or a way into one through a link
+// (private.go). That last look reads the disk: before a bounded look
+// (musicWithin), musicPathSyntax is used and the look made inside it.
 func musicPathArg(raw string) (string, string) {
+	p, code := musicPathSyntax(raw)
+	if code != "" {
+		return "", code
+	}
+	if privateIn(p) {
+		return "", "private"
+	}
+	return p, ""
+}
+
+// musicPathSyntax: musicPathArg by the text alone — a library by its names,
+// no link followed, nothing looked at.
+func musicPathSyntax(raw string) (string, string) {
 	if len(raw) > 4096 || !utf8.ValidString(raw) || strings.ContainsAny(raw, "\x00\n\r") || !filepath.IsAbs(raw) {
 		return "", "bad-path"
 	}
-	return filepath.Clean(raw), ""
+	p := filepath.Clean(raw)
+	if privatePath(p) {
+		return "", "private"
+	}
+	return p, ""
 }
 
 // musicDirArg is a folder a page asks to share: one that is there, and not

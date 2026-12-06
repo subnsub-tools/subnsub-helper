@@ -87,6 +87,12 @@ const (
 	// this machine. Served on request over the direct roads only, never
 	// streamed and never sent to the relay.
 	TypeTailnet = "tailnet"
+	// TypeLogins is who logs in to the machine and how one could (logins.go):
+	// OpenSSH's listening and configuration, the keys it would take, and
+	// per source and hour the logins of the last day, OpenSSH's and Tailscale
+	// SSH's. Served on request over the direct roads only, never streamed
+	// and never sent to the relay.
+	TypeLogins = "logins"
 )
 
 // Limits are the byte ceilings per frame type, applied to the SERIALISED
@@ -106,6 +112,7 @@ var Limits = map[string]int{
 	// maxGetBody), envelope included.
 	TypeMusic:   960 << 10,
 	TypeTailnet: 960 << 10,
+	TypeLogins:  256 << 10,
 }
 
 // Capabilities a peer may announce or be granted. Each one is authorised on
@@ -179,6 +186,10 @@ const (
 	// network, devices and access rules (helper tsview.go), for the map of
 	// who reaches whom. Named to an allowlisted browser; read-only.
 	CapTailnetMap = "tailnet-map"
+	// CapLogins: the machine reports who logs in to it and how one could
+	// (helper logins.go), for the Security tab. Named to an allowlisted
+	// browser where the logs can be read; read-only.
+	CapLogins = "logins"
 	// CapServe: the Demos tab may read the web pages this machine serves on
 	// its tailnet (Tailscale's serve config), serve a folder of its own on a
 	// port there, and stop one (helper serve.go) — the console's grant, as
@@ -192,6 +203,10 @@ const (
 	// owner's other Macs through this helper (main package, put.go); the
 	// page asks put-key and sends the list of those Macs.
 	CapPut = "put"
+	// CapMesh: the owner's other computers may be given a port on this
+	// one's loopback, and streams carried onward, as the page's entries say
+	// (main package, mesh.go); the page asks mesh-key and sends each entry.
+	CapMesh = "mesh"
 	// CapPrimary: this machine coordinates the owner's helpers — it holds
 	// the primary signing key and signs the limited set of kinds members
 	// accept from it (main package, primary.go).

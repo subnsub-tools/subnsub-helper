@@ -263,6 +263,8 @@ func connect(base, token string) {
 	startCustom()
 	// put on this Mac and the owner's other Macs (put.go).
 	startPutSocket()
+	// And a command line here reaching the owner's other computers (mesh.go).
+	startMeshSocket()
 	startSpaces(base, tok)
 	startIPv4()
 	// And the reach record's probe (reach.go): idle until a push fails.

@@ -581,6 +581,9 @@ func sessCandidates(src sessSource, srcIdx int, deadline time.Time) (out []sessF
 			return nil
 		}
 		if d.IsDir() {
+			if privateName(d.Name()) {
+				return fs.SkipDir // private.go
+			}
 			return nil
 		}
 		// The relative path first, because that is what a matcher is given:

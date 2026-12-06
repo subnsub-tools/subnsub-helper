@@ -1110,7 +1110,7 @@ func (f *fetchRun) run(ctx context.Context) {
 func fatalFetch(code string) bool {
 	switch code {
 	case "not-allowed", "grant-gone", "wrong-machine", "changed", "unpinned", "console-off", "bad-path", "bad-name",
-		"missing", "no-access", "not-a-file", "not-a-folder", "no-space", "exists", "changed-since", "bad-args", "stopped":
+		"missing", "no-access", "private", "not-a-file", "not-a-folder", "no-space", "exists", "changed-since", "bad-args", "stopped":
 		return true
 	}
 	return false

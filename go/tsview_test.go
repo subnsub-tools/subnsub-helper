@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"subnsubmonitor/transport"
 
@@ -31,6 +32,11 @@ type tsFake struct {
 	ping     any
 	pingCode int
 	pingQ    []string
+	// Tailscale SSH (tsview.go): the prefs, the network map (nil: one with
+	// no SSH policy) or the status it refuses the map with.
+	prefs      any
+	netmap     any
+	netmapCode int
 }
 
 func (f *tsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +59,23 @@ func (f *tsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(f.rules)
+	case "/localapi/v0/prefs":
+		if f.prefs == nil {
+			json.NewEncoder(w).Encode(map[string]any{"RunSSH": false})
+			return
+		}
+		json.NewEncoder(w).Encode(f.prefs)
+	case "/localapi/v0/debug":
+		if r.Method != http.MethodPost || r.URL.Query().Get("action") != "current-netmap" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if f.netmapCode != 0 {
+			w.WriteHeader(f.netmapCode)
+			fmt.Fprint(w, `{"error":"debug access denied"}`)
+			return
+		}
+		json.NewEncoder(w).Encode(f.netmap)
 	case "/localapi/v0/ping":
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -213,9 +236,10 @@ func TestTailnetViewOK(t *testing.T) {
 	if strings.Join(src, " ") != "100.64.0.2 100.91.179.57" || len(r2.Dst) != 1 || r2.Dst[0] != (tsViewDst{IP: "100.91.179.57", F: 443, L: 443}) || fmt.Sprint(r2.Proto) != "[6]" {
 		t.Errorf("rule 2: %+v", r2)
 	}
-	// Asked once within the TTL.
+	// Asked once within the TTL: the status, the switch, the rules and the
+	// map.
 	tsGet(t, f.h, &f.peer)
-	if len(fake.asked) != 2 {
+	if len(fake.asked) != 4 {
 		t.Errorf("asked: %v", fake.asked)
 	}
 	// The hello names it.
@@ -258,6 +282,114 @@ func TestTailnetViewDenied(t *testing.T) {
 	rec, b := tsGet(t, f.h, &f.peer)
 	if rec.Code != 200 || b.State != "denied" || len(b.Peers) != 2 || b.Self == nil || len(b.Rules) != 0 || b.Rules == nil {
 		t.Fatalf("denied: %d %+v", rec.Code, b)
+	}
+	if b.SSH == nil || b.SSH.State != "denied" || b.SSH.Rules == nil || len(b.SSH.Rules) != 0 {
+		t.Fatalf("ssh: %+v", b.SSH)
+	}
+}
+
+// Who may log in over Tailscale SSH: each rule's devices by their IPv4
+// address, whatever the policy named them by; the accounts by their shown
+// names alone.
+func TestTailnetViewSSH(t *testing.T) {
+	f := newFilesFixture(t)
+	st := tsStatusDoc("Running")
+	st["User"] = map[string]any{
+		"11": map[string]any{"ID": 11, "LoginName": "Someone@example.com", "DisplayName": "Some One"},
+		"12": map[string]any{"ID": 12, "LoginName": "robot@github", "DisplayName": ""},
+	}
+	st["Self"].(map[string]any)["UserID"] = 11
+	peers := st["Peer"].(map[string]any)
+	peers["nodekey:aa"].(map[string]any)["UserID"] = 11
+	peers["nodekey:bb"].(map[string]any)["UserID"] = 12
+	peers["nodekey:bb"].(map[string]any)["ExitNodeOption"] = true
+	future := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	rule := func(p map[string]any, users map[string]any, act map[string]any) map[string]any {
+		return map[string]any{"principals": []any{p}, "sshUsers": users, "action": act}
+	}
+	r1 := rule(map[string]any{"nodeIP": "fd7a:115c:a1e0::77"}, map[string]any{"root": "root"},
+		map[string]any{"holdAndDelegate": "https://unused.example/check", "recorders": []string{"100.64.0.9:80"}})
+	r1["ruleExpires"] = future.Format(time.RFC3339)
+	gone := rule(map[string]any{"any": true}, map[string]any{"root": "root"}, map[string]any{"accept": true})
+	gone["ruleExpires"] = past
+	netmap := map[string]any{"SSHPolicy": map[string]any{"rules": []any{
+		rule(map[string]any{"any": true}, map[string]any{"*": "="}, map[string]any{"accept": true, "allowAgentForwarding": true}),
+		r1,
+		rule(map[string]any{"node": "nA"}, map[string]any{"git": "git"}, map[string]any{"reject": true}),
+		rule(map[string]any{"userLogin": "Someone@example.com"}, map[string]any{"ubuntu": "ubuntu"}, map[string]any{"accept": true, "allowLocalPortForwarding": true, "allowRemotePortForwarding": true}),
+		// A login is matched as written, as tailscaled matches it.
+		rule(map[string]any{"userLogin": "someone@EXAMPLE.com"}, map[string]any{"z": "z"}, map[string]any{"accept": true}),
+		// Each field a principal has lets a device in.
+		rule(map[string]any{"nodeIP": "100.64.0.2", "node": "nA"}, map[string]any{"deploy": "deploy"}, map[string]any{"accept": true}),
+		gone,
+		rule(map[string]any{"node": "nGONE"}, map[string]any{"x": "x"}, map[string]any{"accept": true}),
+		rule(map[string]any{"any": true}, map[string]any{"y": "y"}, map[string]any{"message": "no action"}),
+	}}}
+	fake := &tsFake{status: st, rules: tsRulesDoc(), prefs: map[string]any{"RunSSH": true}, netmap: netmap}
+	tsUse(t, fake)
+	rec, b := tsGet(t, f.h, &f.peer)
+	if rec.Code != 200 || b.State != "ok" || b.SSH == nil || b.SSH.State != "ok" || !b.SSH.On || b.SSH.Cut {
+		t.Fatalf("ssh: %d %+v", rec.Code, b.SSH)
+	}
+	var got []string
+	for _, r := range b.SSH.Rules {
+		got = append(got, fmt.Sprintf("%v %s %v %v %v %v", r.Src, r.Act, r.Users, r.Fwd, r.Rec, r.Exp))
+	}
+	want := []string{
+		"[*] accept [[* =]] [agent] false 0",
+		fmt.Sprintf("[100.64.0.2] check [[root root]] [] true %d", future.Unix()),
+		"[100.64.0.3] reject [[git git]] [] false 0",
+		"[100.91.179.57 100.64.0.2] accept [[ubuntu ubuntu]] [local remote] false 0",
+		"[100.64.0.2 100.64.0.3] accept [[deploy deploy]] [] false 0",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("rules:\n%s", strings.Join(got, "\n"))
+	}
+	if fmt.Sprint(b.Users) != "[{11 Some One} {12 robot}]" {
+		t.Errorf("users: %+v", b.Users)
+	}
+	if b.Self.UID != "11" || b.Peers[0].UID != "11" || b.Peers[1].UID != "12" || !b.Peers[1].Exit || b.Peers[0].Exit {
+		t.Errorf("nodes: %+v %+v", b.Self, b.Peers)
+	}
+	// No login leaves the machine.
+	if s := strings.ToLower(rec.Body.String()); strings.Contains(s, "example.com") || strings.Contains(s, "robot@") {
+		t.Errorf("a login in the frame: %s", rec.Body.String())
+	}
+}
+
+// A rule that maps more names than are sent is not sent without some of
+// them (a name left out would fall to "*"): the policy is said to be cut
+// before it.
+func TestTailnetViewSSHCut(t *testing.T) {
+	f := newFilesFixture(t)
+	users := map[string]any{}
+	for i := 0; i <= tsViewMaxSSHUsers; i++ {
+		users[fmt.Sprintf("u%03d", i)] = "="
+	}
+	netmap := map[string]any{"SSHPolicy": map[string]any{"rules": []any{
+		map[string]any{"principals": []any{map[string]any{"any": true}}, "sshUsers": map[string]any{"root": "root"}, "action": map[string]any{"reject": true}},
+		map[string]any{"principals": []any{map[string]any{"any": true}}, "sshUsers": users, "action": map[string]any{"accept": true}},
+	}}}
+	tsUse(t, &tsFake{status: tsStatusDoc("Running"), rules: tsRulesDoc(), prefs: map[string]any{"RunSSH": true}, netmap: netmap})
+	rec, b := tsGet(t, f.h, &f.peer)
+	if rec.Code != 200 || b.SSH == nil || !b.SSH.Cut || len(b.SSH.Rules) != 1 || b.SSH.Rules[0].Act != "reject" {
+		t.Fatalf("cut: %d %+v", rec.Code, b.SSH)
+	}
+}
+
+// The map is read with the rules' rights; refused, the policy is said to
+// be, and the server's switch is still read.
+func TestTailnetViewSSHDenied(t *testing.T) {
+	f := newFilesFixture(t)
+	tsUse(t, &tsFake{status: tsStatusDoc("Running"), rules: tsRulesDoc(), prefs: map[string]any{"RunSSH": true}, netmapCode: http.StatusForbidden})
+	rec, b := tsGet(t, f.h, &f.peer)
+	if rec.Code != 200 || b.State != "ok" || b.SSH == nil || b.SSH.State != "denied" || !b.SSH.On || b.SSH.Rules == nil || len(b.SSH.Rules) != 0 {
+		t.Fatalf("ssh: %d %+v", rec.Code, b.SSH)
+	}
+	tsUse(t, &tsFake{status: tsStatusDoc("Running"), rules: tsRulesDoc(), netmapCode: http.StatusInternalServerError})
+	if _, b = tsGet(t, f.h, &f.peer); b.SSH == nil || b.SSH.State != "error" || b.SSH.On {
+		t.Fatalf("ssh error: %+v", b.SSH)
 	}
 }
 
@@ -326,9 +458,13 @@ func TestTailnetViewFits(t *testing.T) {
 		}
 		rules = append(rules, map[string]any{"SrcIPs": src, "DstPorts": []map[string]any{{"IP": "100.91.179.57", "Ports": map[string]any{"First": i % 65535, "Last": i % 65535}}}})
 	}
-	tsUse(t, &tsFake{status: st, rules: rules})
+	var ssh []any
+	for i := 0; i < 300; i++ {
+		ssh = append(ssh, map[string]any{"principals": []any{map[string]any{"any": true}}, "sshUsers": map[string]any{fmt.Sprintf("user-%d", i): "="}, "action": map[string]any{"accept": true}})
+	}
+	tsUse(t, &tsFake{status: st, rules: rules, netmap: map[string]any{"SSHPolicy": map[string]any{"rules": ssh}}})
 	rec, b := tsGet(t, f.h, &f.peer)
-	if rec.Code != 200 || !b.Cut || !b.Partial || b.State != "ok" || len(b.Rules) == 0 || len(b.Peers) == 0 {
+	if rec.Code != 200 || !b.Cut || !b.Partial || b.State != "ok" || len(b.Rules) == 0 || len(b.Peers) == 0 || b.SSH == nil || !b.SSH.Cut || len(b.SSH.Rules) == 0 {
 		t.Fatalf("fit: %d cut=%v partial=%v rules=%d peers=%d", rec.Code, b.Cut, b.Partial, len(b.Rules), len(b.Peers))
 	}
 	if rec.Body.Len() > transport.Limits[transport.TypeTailnet] {
