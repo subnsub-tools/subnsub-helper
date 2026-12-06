@@ -3,9 +3,20 @@ package main
 import (
 	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+// privateTestAbs is a slash path made absolute on this system: Windows takes
+// one only with a drive.
+func privateTestAbs(p string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(p)
+	}
+	return p
+}
 
 func TestPrivateNames(t *testing.T) {
 	for p, want := range map[string]bool{
@@ -81,7 +92,7 @@ func TestPrivateNotServed(t *testing.T) {
 
 // The names alone refuse, with nothing looked at.
 func TestPrivateRefusedByName(t *testing.T) {
-	for _, p := range []string{"/nowhere/Photos Library.photoslibrary", "/nowhere/Photos Library.photoslibrary/x"} {
+	for _, p := range []string{privateTestAbs("/nowhere/Photos Library.photoslibrary"), privateTestAbs("/nowhere/Photos Library.photoslibrary/x")} {
 		if _, code := musicPathSyntax(p); code != "private" {
 			t.Fatalf("%s: %q", p, code)
 		}
@@ -89,7 +100,7 @@ func TestPrivateRefusedByName(t *testing.T) {
 			t.Fatalf("%s: %q", p, code)
 		}
 	}
-	if _, code := musicPathSyntax("/nowhere/Pictures"); code != "" {
+	if _, code := musicPathSyntax(privateTestAbs("/nowhere/Pictures")); code != "" {
 		t.Fatal(code)
 	}
 	for _, n := range []string{"iTunes Library.itl", "Photos Library.photoslibrary", "Photo Booth Library"} {
@@ -106,7 +117,7 @@ func TestPrivateRefusedByName(t *testing.T) {
 	if _, err := cleanDavURL("https://nas.example/music/"); err != nil {
 		t.Fatal(err)
 	}
-	if _, code := storageRootArg("/Volumes/x/Old.aplibrary"); code != "private" {
+	if _, code := storageRootArg(privateTestAbs("/Volumes/x/Old.aplibrary")); code != "private" {
 		t.Fatal(code)
 	}
 	if !fatalFetch("private") {

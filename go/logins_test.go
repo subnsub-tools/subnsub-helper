@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -102,7 +103,8 @@ func TestSSHDConfig(t *testing.T) {
 	if v := sshdLoad(filepath.Join(dir, "missing")).view(nil); v.State != "ok" || !v.Pw {
 		t.Errorf("binary only: %+v", v)
 	}
-	if os.Geteuid() != 0 {
+	// Windows has no file mode that takes reading away.
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" {
 		// A file it includes that it may not read (as cloud images keep
 		// theirs): what holds is not known.
 		inc := filepath.Join(dir, "sshd_config.d", "50-cloud-init.conf")
@@ -176,7 +178,7 @@ func TestLoginsKeysRead(t *testing.T) {
 	if k := got[1]; k.User != "other" || k.State != "none" || k.N != 0 {
 		t.Errorf("other: %+v", k)
 	}
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" {
 		locked := t.TempDir()
 		loginsWrite(t, filepath.Join(locked, ".ssh", "authorized_keys"), "ssh-ed25519 AAAA a\n")
 		os.Chmod(filepath.Join(locked, ".ssh"), 0)
