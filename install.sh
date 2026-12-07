@@ -134,6 +134,13 @@ PUBKEY="${MON_PUBKEY:-}"
 # key, with its owner present; the relay and the account's server hold nothing
 # that signs. See go/passkey.go.
 PASSKEYS="${MON_PASSKEY:-}"
+# A joining key, if the line carries one: 32 random bytes in base64url, made
+# by the signed-in device that issued this line and good for one computer.
+# That device signed a voucher for the key these bytes give; the helper signs
+# this computer's own key with them once and deletes them, and that is what
+# puts this computer in your network with nobody opening a page. The relay
+# and the account's server never see these bytes. See go/machine.go.
+JOIN="${MON_JOIN:-}"
 BASE="${MON_BASE:-https://tools.subnsub.com/monitor}"   # where the binaries live
 # GitHub first: the public repository's release of this very version, whose
 # files anybody can check against the source. BASE above when GitHub cannot
@@ -426,6 +433,9 @@ uninstall_one() {
           "$HOME/.config/$NAME/mesh-peers" "$HOME/.config/$NAME/mesh-peers.new" \
           "$HOME/.config/$NAME/mesh-seed" "$HOME/.config/$NAME/mesh-seed.new" \
           "$HOME/.config/$NAME/mesh-carry" "$HOME/.config/$NAME/mesh.sock" \
+          "$HOME/.config/$NAME/mesh-net" "$HOME/.config/$NAME/mesh-net.new" \
+          "$HOME/.config/$NAME/net-join" "$HOME/.config/$NAME/net-join.new" \
+          "$HOME/.config/$NAME/join-seed" "$HOME/.config/$NAME/join-seed.new" \
           "$HOME/.config/$NAME/pty-keep"
     # The terminal sessions' sockets. Each holder looks for its own every few
     # seconds and, finding it gone, hangs up on its shell and exits — on every
@@ -853,6 +863,14 @@ if [ -n "$PUBKEY" ]; then
     *[!A-Za-z0-9+/]*) die "MON_PUBKEY is not a 32-byte Ed25519 key in base64" ;;
   esac
   [ "${#PUBKEY}" -eq 44 ] || die "MON_PUBKEY is not a 32-byte Ed25519 key in base64"
+fi
+
+# The joining key's shape: it is written into a file the helper reads.
+if [ -n "$JOIN" ]; then
+  case "$JOIN" in
+    *[!A-Za-z0-9_-]*) die "MON_JOIN has characters outside base64url" ;;
+  esac
+  [ "${#JOIN}" -eq 43 ] || die "MON_JOIN is not 32 bytes in base64url"
 fi
 
 # The passkeys' shape, for the same reason: each is written into a file as a
@@ -1285,6 +1303,14 @@ if [ -n "$PASSKEYS" ]; then
     esac
   done
   chmod 0600 "$conf/trusted-passkeys"
+fi
+
+# ------------------------------------------------------------- joining key
+# For the helper alone, which deletes it once it has signed with it. Written
+# through a temporary name so that the helper never reads half of it.
+if [ -n "$JOIN" ]; then
+  ( umask 077; printf '%s\n' "$JOIN" > "$conf/join-seed.new" ) && mv -f "$conf/join-seed.new" "$conf/join-seed"
+  chmod 0600 "$conf/join-seed"
 fi
 
 # --------------------------------------------------------- direct mode files

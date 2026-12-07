@@ -778,6 +778,7 @@ func consoleAsk(client *http.Client, pollURL, id, token string) (consolePoll, er
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "subnsub-helper")
+	relaySign(req, id, nil)
 	resp, err := client.Do(req)
 	if err != nil {
 		return out, err
@@ -856,6 +857,7 @@ func consoleReport(client *http.Client, resultURL, id string, tok *tokenBox, r c
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+tok.get())
 	req.Header.Set("User-Agent", "subnsub-helper")
+	relaySign(req, id, body)
 	resp, err := client.Do(req)
 	if err != nil {
 		warnf("console: could not report the result of a command that ran")

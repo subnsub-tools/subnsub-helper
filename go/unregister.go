@@ -48,6 +48,9 @@ func unregisterMachine(relay string, client *http.Client) error {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "subnsub-helper")
+	// Under this computer's key where it has one: the relay takes a computer
+	// that is in the owner's network out on its own word alone.
+	relaySignHeld(req, id, body)
 	if client == nil {
 		client = &http.Client{
 			Timeout:   unregisterTimeout,

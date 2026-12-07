@@ -132,6 +132,8 @@ type meshPeersAnswer struct {
 	Carry   bool      `json:"carry"`
 	Tunnel  bool      `json:"tunnel"`
 	Version string    `json:"version"`
+	// The owner's signed network as held here (net.go).
+	Net netView `json:"net"`
 }
 
 // meshLocalView is what this machine holds, as its own command line may see
@@ -141,6 +143,7 @@ func meshLocalView() meshPeersAnswer {
 		OK: true, Self: meshWho{Agent: agentID(), Name: agentLabel()}, Peers: []meshWho{},
 		On: meshOn(), Serving: meshServing(), Carry: meshCarrying(),
 		Tunnel: directAddress() != "", Version: helperVersion,
+		Net: netViewNow(),
 	}
 	live := meshLive()
 	for _, p := range meshPeers() {
@@ -496,6 +499,16 @@ func runPeersCLI(args []string) int {
 	default:
 		fmt.Printf("ports here, for the computers below: %s (given while the console is on)\n", onOff(view.Serving))
 		fmt.Printf("carrying for other computers: %s ('subnsub-helper carry on' or 'off')\n", onOff(view.Carry))
+	}
+	if view.On && view.Net.Print != "" {
+		switch {
+		case view.Net.Rev == 0:
+			fmt.Printf("this machine's key: %s\n", view.Net.Print)
+		case view.Net.Member:
+			fmt.Printf("this machine's key: %s, in your network (rules as of change %d)\n", view.Net.Print, view.Net.Rev)
+		default:
+			fmt.Printf("this machine's key: %s, not in your network yet (rules as of change %d); approve it in the Dashboard\n", view.Net.Print, view.Net.Rev)
+		}
 	}
 	if len(view.Peers) == 0 {
 		fmt.Println("no other computer is named here yet; the Monitor page says which computers reach which")

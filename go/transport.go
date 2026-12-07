@@ -241,6 +241,10 @@ func connect(base, token string) {
 	// checks its own switch on every pass and does nothing at all while that
 	// switch is off, which is every install until an operator says otherwise.
 	go syncLoop(base, tok)
+	// And the owner's network (net.go): which of the owner's computers this
+	// one may reach and answer, fetched here and judged by signatures. Idle
+	// on a machine with no key pinned, and where MON_MESH is off.
+	go netLoop(base, tok)
 	// And the update timer, which does nothing at all until an operator has
 	// turned on both remote updates and autoupdate at the machine
 	// (update.go), and re-reads both switches on every pass.
@@ -324,6 +328,9 @@ func connect(base, token string) {
 		// relay's request logs and every proxy in between.
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("User-Agent", "subnsub-helper")
+		// And this computer's own signature (machine.go): the token is the
+		// account's, the same on each of its computers.
+		relaySign(req, agentID(), body)
 
 		wait := every
 		// A wait the relay dictated (Retry-After) counts from the response,
@@ -332,6 +339,9 @@ func connect(base, token string) {
 		// would land the retry inside the same floor.
 		fixedWait := false
 		resp, err := client.Do(req)
+		if err == nil {
+			noteRelayDate(resp.Header)
+		}
 		switch {
 		case err != nil:
 			fails++
@@ -389,7 +399,10 @@ func connect(base, token string) {
 			// plan. The body says so in words; a bounded slice of it goes to
 			// the log, because "push rejected: 409" alone sends somebody
 			// reading it to the token first.
-			if code == 409 {
+			// 423 is the relay holding this machine id for another key (the
+			// owner's network, machine.go): again not the token, and again
+			// said in words.
+			if code == 409 || code == http.StatusLocked {
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 				resp.Body.Close()
 				warnf("push rejected: %d (%s)", code, strings.Map(printableASCII, strings.TrimSpace(string(b))))

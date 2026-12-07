@@ -101,6 +101,13 @@ type pushHint struct {
 	// somebody opened here running for a week — never open one, never read
 	// one, never past the ceiling its opener signed.
 	PtyKeep *float64 `json:"pty_keep"`
+	// The number the relay's copy of the owner's network stands at (net.go).
+	// A number this machine does not hold makes it ask; what it then takes
+	// stands on signatures, so the most a relay buys with this is a request.
+	Net *float64 `json:"net"`
+	// The relay's clock, in seconds: a signature carries a time, and this is
+	// how a machine whose clock is off still signs one the relay takes.
+	Now *float64 `json:"now"`
 }
 
 // Where the push loop files what the relay said and the console loop asks.
@@ -157,6 +164,12 @@ func (b *hintBox) absorb(raw []byte) {
 	}
 	if parsed && h.Update != nil && *h.Update {
 		nudgeUpdate()
+	}
+	if parsed && h.Now != nil && *h.Now > 0 && *h.Now < 1e12 {
+		noteRelayNow(int64(*h.Now))
+	}
+	if parsed && h.Net != nil && *h.Net >= 0 && *h.Net < 1e15 {
+		netHint(int64(*h.Net))
 	}
 	if b == nil {
 		return

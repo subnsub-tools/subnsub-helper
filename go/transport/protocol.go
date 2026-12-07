@@ -207,6 +207,10 @@ const (
 	// one's loopback, and streams carried onward, as the page's entries say
 	// (main package, mesh.go); the page asks mesh-key and sends each entry.
 	CapMesh = "mesh"
+	// CapNet: this helper keeps the owner's network for itself, from the
+	// documents the owner's devices signed (main package, net.go); a page
+	// sends it no entries.
+	CapNet = "net"
 	// CapPrimary: this machine coordinates the owner's helpers — it holds
 	// the primary signing key and signs the limited set of kinds members
 	// accept from it (main package, primary.go).

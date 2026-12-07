@@ -47,6 +47,7 @@ type meshFixture struct {
 func meshReset() {
 	meshState.Lock()
 	meshState.loaded, meshState.peers = false, nil
+	meshState.net, meshState.netOn = nil, false
 	meshState.Unlock()
 	meshSeedState.Lock()
 	meshSeedState.seed = nil

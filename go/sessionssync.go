@@ -802,6 +802,7 @@ func syncPost(client *http.Client, base, token string, body []byte) syncVerdict 
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "subnsub-helper")
+	relaySign(req, agentID(), body)
 	resp, err := client.Do(req)
 	if err != nil {
 		return syncRetry

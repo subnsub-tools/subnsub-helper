@@ -106,15 +106,33 @@ type meshPeer struct {
 	node key.NodePublic
 	id   ed25519.PublicKey
 	by   ed25519.PublicKey
+	// net: worked out here from the owner's signed network (net.go), not sent
+	// by a page. By is then the device key that signed the policy.
+	net bool
 }
 
-// live: the key that signed the entry is still pinned here.
-func (p meshPeer) live() bool { return trustsKey(p.by) }
+// live: the key the entry stands on still speaks for the owner here: pinned,
+// for an entry a page sent; for one out of the signed network, the policy's
+// signer as net.go judges it.
+func (p meshPeer) live() bool {
+	if p.net {
+		return netLive()
+	}
+	return trustsKey(p.by)
+}
 
 // meshLive is live for a whole list: the pinned keys read once.
 func meshLive() func(meshPeer) bool {
 	t := loadTrust()
+	var net *bool
 	return func(p meshPeer) bool {
+		if p.net {
+			if net == nil {
+				v := netLive()
+				net = &v
+			}
+			return *net
+		}
 		if !t.sealed || len(p.by) == 0 {
 			return false
 		}
@@ -134,6 +152,10 @@ var meshState struct {
 	sync.Mutex
 	loaded bool
 	peers  []meshPeer
+	// While this computer holds a policy of the owner's network (netOn), net
+	// is the list and peers, what pages sent before, counts for nothing.
+	net   []meshPeer
+	netOn bool
 }
 
 func meshPath(name string) string {
@@ -152,7 +174,14 @@ func meshOff() bool {
 
 // meshOn: this machine takes part at all — a key is pinned, so there is
 // somebody whose entries count.
-func meshOn() bool { return meshSupported && !meshOff() && loadTrust().sealed }
+func meshOn() bool {
+	if !meshSupported || meshOff() {
+		return false
+	}
+	// A key pinned here, as ever; or the owner's signed network held under
+	// a passkey pinned here, which needs no browser's key (net.go).
+	return loadTrust().sealed || (meshNetHeld() && netRooted())
+}
 
 // meshServing: a peer may be given a port here.
 func meshServing() bool { return meshOn() && consoleEnabled() }
@@ -329,7 +358,65 @@ func meshPeers() []meshPeer {
 	meshState.Lock()
 	defer meshState.Unlock()
 	meshLoadLocked()
+	if meshState.netOn {
+		return append([]meshPeer(nil), meshState.net...)
+	}
 	return append([]meshPeer(nil), meshState.peers...)
+}
+
+// meshDropPageList forgets the entries pages sent, in memory and on disk.
+func meshDropPageList() {
+	meshState.Lock()
+	defer meshState.Unlock()
+	meshLoadLocked()
+	if len(meshState.peers) == 0 {
+		return
+	}
+	meshState.peers = nil
+	if err := meshSaveLocked(); err != nil {
+		warnf("mesh: could not clear the list the Monitor page sent: %v", err)
+	}
+}
+
+// meshNetHeld: this computer's entries come from the owner's signed network,
+// and a page's mesh-peer is not taken.
+func meshNetHeld() bool {
+	meshState.Lock()
+	defer meshState.Unlock()
+	return meshState.netOn
+}
+
+// meshSetNet puts the entries net.go worked out in force (on), or goes back
+// to what pages sent (off: no policy is held). A stream ends where what it
+// stood on is gone or changed, as when a page changed an entry.
+func meshSetNet(list []meshPeer, on bool) {
+	meshState.Lock()
+	meshLoadLocked()
+	old := meshState.peers
+	if meshState.netOn {
+		old = meshState.net
+	}
+	meshState.net, meshState.netOn = list, on
+	now := meshState.peers
+	if on {
+		now = list
+	}
+	old, now = append([]meshPeer(nil), old...), append([]meshPeer(nil), now...)
+	meshState.Unlock()
+	for _, o := range old {
+		i := slices.IndexFunc(now, func(n meshPeer) bool { return n.Agent == o.Agent })
+		if i < 0 || now[i].net != o.net || meshGrounds(now[i]) != meshGrounds(o) {
+			meshCut(o.Agent)
+		}
+	}
+	for _, n := range now {
+		if n.node.IsZero() {
+			continue
+		}
+		if !slices.ContainsFunc(old, func(o meshPeer) bool { return o.node == n.node }) {
+			admitNow(n.node)
+		}
+	}
 }
 
 // activeMeshNodes are the keys the tunnel admits for the mesh (direct.go
@@ -476,6 +563,19 @@ func meshIdentity() (ed25519.PrivateKey, error) {
 
 // ── the page's three commands ────────────────────────────────────────────
 
+// meshPageGate is the gate of the commands that change the list: a machine
+// holding the owner's signed network takes its entries from there alone.
+func meshPageGate(res *consoleResult) bool {
+	if !meshCommandGate(res) {
+		return false
+	}
+	if meshNetHeld() {
+		res.Error = "net-held"
+		return false
+	}
+	return true
+}
+
 func meshCommandGate(res *consoleResult) bool {
 	if !meshSupported || meshOff() {
 		res.Error = "unsupported"
@@ -535,6 +635,9 @@ func runMeshKey(c consoleCmd) consoleResult {
 		// Whether a port would be given here now, and whether this machine
 		// carries for others: the page shows a rule that a switch holds back.
 		"serving": meshServing(), "carry": meshCarrying(),
+		// The owner's signed network as held here (net.go): the number of the
+		// policy in force, 0 for none, and whether it counts this computer in.
+		"net": netViewNow(),
 	})
 	res.Code, res.Out = 0, string(b)
 	return res
@@ -556,7 +659,7 @@ type meshPeerArgs struct {
 // whose keys, address or services changed (meshGrounds).
 func runMeshPeer(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Target: c.Target, Code: -1}
-	if !meshCommandGate(&res) {
+	if !meshPageGate(&res) {
 		return res
 	}
 	agent := strings.TrimSpace(c.Target)
@@ -643,7 +746,7 @@ func runMeshPeer(c consoleCmd) consoleResult {
 // any rule.
 func runMeshPeers(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
-	if !meshCommandGate(&res) {
+	if !meshPageGate(&res) {
 		return res
 	}
 	var keep []string
@@ -691,7 +794,7 @@ func runMeshPeers(c consoleCmd) consoleResult {
 // dormant as it was. Answers the entry's digest, "" where there is none.
 func runMeshNarrow(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Target: c.Target, Code: -1}
-	if !meshCommandGate(&res) {
+	if !meshPageGate(&res) {
 		return res
 	}
 	agent := strings.TrimSpace(c.Target)
