@@ -4,9 +4,10 @@ package main
 
 // The process side of the helper's own SSH (mesh_ssh.go) on Windows.
 //
-// A session is cmd.exe, as the page's console is (console_windows.go) and as
-// OpenSSH for Windows gives by default: a shell is cmd.exe, a command is
-// cmd.exe /d /s /c "LINE". Asked for a terminal, the session gets a pseudo
+// A command is cmd.exe /d /s /c "LINE", as the page's console's is
+// (console_windows.go) and as OpenSSH for Windows gives by default. A shell
+// is cmd.exe without a terminal and PowerShell on one, as the page's
+// terminal is (pty_windows.go). Asked for a terminal, the session gets a pseudo
 // console (Windows 10 1809 and later; where there is none the request for a
 // terminal is refused and the client goes on without one); otherwise three
 // pipes.
@@ -103,9 +104,12 @@ func (se *sshSession) start(kind int, command string, done chan<- uint32) error 
 	}
 	shell := winShell()
 	if se.wantTTY && kind != sshSftp {
-		line := `"` + shell + `"`
+		// A shell on a terminal is the one the page's terminal gives
+		// (PowerShell, pty_windows.go); a command is cmd.exe's, as without
+		// a terminal.
+		line := winTermShell()
 		if kind == sshExec {
-			line += ` /d /s /c "` + command + `"`
+			line = `"` + shell + `" /d /s /c "` + command + `"`
 		}
 		return se.startCon(line, done)
 	}

@@ -38,9 +38,9 @@ A switch given as off (-Console:$false, -RemoteUpdate:$false,
 -AutoUpdate:$false) turns it off on a machine where an earlier install turned
 it on; a switch not given leaves it as it was.
 
-What Windows does not have: the Terminal tab and Manager.
-The helper network does, and its SSH: a rule on the Dashboard that lets one of
-your computers use SSH here signs it in as this user, in cmd.exe.
+The helper network's SSH: a rule on the Dashboard that lets one of your
+computers use SSH here signs it in as this user, in PowerShell (a command
+given with the connection runs in cmd.exe).
 
 Source: https://github.com/subnsub-tools/subnsub-helper (Apache-2.0)
 

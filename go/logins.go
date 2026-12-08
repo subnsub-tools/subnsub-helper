@@ -184,6 +184,9 @@ var (
 	loginsListen   = loginsListenOS
 	loginsReadLogs = loginsReadLogsOS
 	loginsWhose    = loginsKeyUsersNow
+	// Keys kept where no pattern of the configuration's main part names
+	// (Windows: the administrators' one file).
+	loginsKeysMore = loginsKeysMoreOS
 	// A request waits this long for a read under way before it is answered
 	// with what there is.
 	loginsWait = 8 * time.Second
@@ -250,7 +253,12 @@ func loginsRead(ctx context.Context, now time.Time) *loginsBody {
 		listen = loginsListen(conf.allPorts())
 	}
 	b.SSHD = conf.view(listen)
-	b.Keys = loginsKeysRead(conf.keyFiles(), loginsWhose())
+	if runtime.GOOS == "windows" {
+		// OpenSSH for Windows has no keyboard-interactive way in, and
+		// PermitRootLogin is about an account Windows does not have.
+		b.SSHD.Kbd, b.SSHD.Root = false, ""
+	}
+	b.Keys = append(loginsKeysRead(conf.keyFiles(), loginsWhose()), loginsKeysMore()...)
 	lg := loginsReadLogs(ctx, since, now)
 	if lg.from.After(since) {
 		b.From = lg.from.Unix()

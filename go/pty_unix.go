@@ -23,6 +23,9 @@ import (
 
 const ptySupported = true
 
+// ptyTTY is the helper's end of a session's terminal.
+type ptyTTY = *os.File
+
 // ptyShell is the user's own shell where that can be learned — the account
 // database, then the environment — and otherwise the console's (a fixed
 // list, never PATH). A service manager hands a daemon no $SHELL, so the

@@ -1,8 +1,8 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package main
 
-// No Storage Manager here yet: Windows is not read.
+// No Storage Manager here.
 
 import "os"
 

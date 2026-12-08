@@ -775,6 +775,21 @@ func stExact(home string) map[string]uint8 {
 		"/Library/Developer": stDev,
 		"/home":              stOther, "/Users": stOther, "/root": stOther, "/mnt": stOther, "/media": stOther, "/srv": stOther, "/data": stOther, "/Volumes": stOther, "/tmp": stOther, "/var/tmp": stOther, "/private/tmp": stOther,
 	}
+	if runtime.GOOS == "windows" {
+		// Where Windows and what is installed are, on the system's drive.
+		sys := os.Getenv("SystemRoot")
+		if drive := filepath.VolumeName(sys); drive != "" {
+			m[filepath.Clean(sys)] = stSys
+			for p, c := range map[string]uint8{"ProgramData": stSys, "Recovery": stSys, "Program Files": stApps, "Program Files (x86)": stApps, "Users": stOther} {
+				m[filepath.Join(drive+`\`, p)] = c
+			}
+		}
+		if home != "" {
+			m[filepath.Join(home, "AppData", "Local", "Temp")] = stCache
+			m[filepath.Join(home, "AppData", "Local", "Docker")] = stCtr
+			m[filepath.Join(home, "AppData", "Local", "Programs")] = stApps
+		}
+	}
 	if home != "" {
 		m[home] = stOther
 		m[filepath.Join(home, "Library/Developer")] = stDev
@@ -866,7 +881,14 @@ func storageItems(home string) []storageItem {
 	}
 	if home != "" {
 		h := func(p string) string { return filepath.Join(home, p) }
-		if runtime.GOOS == "darwin" {
+		if runtime.GOOS == "windows" {
+			// Where each tool keeps its cache on Windows. The Recycle Bin and
+			// the temporary folder are not offered here yet.
+			add("pip", "pip cache purge", false, h("AppData/Local/pip/Cache"))
+			add("go-build", "go clean -cache", false, h("AppData/Local/go-build"))
+			add("yarn", "yarn cache clean", false, h("AppData/Local/Yarn/Cache"))
+			add("npm", "npm cache clean --force", false, h("AppData/Local/npm-cache/_cacache"))
+		} else if runtime.GOOS == "darwin" {
 			add("trash", "rm -rf ~/.Trash/*", false, h(".Trash"))
 			add("pip", "pip cache purge", false, h("Library/Caches/pip"))
 			add("go-build", "go clean -cache", false, h("Library/Caches/go-build"))
@@ -882,7 +904,9 @@ func storageItems(home string) []storageItem {
 			add("yarn", "yarn cache clean", false, h(".cache/yarn"))
 			add("thumbnails", "rm -rf ~/.cache/thumbnails/*", false, h(".cache/thumbnails"))
 		}
-		add("npm", "npm cache clean --force", false, h(".npm/_cacache"))
+		if runtime.GOOS != "windows" {
+			add("npm", "npm cache clean --force", false, h(".npm/_cacache"))
+		}
 	}
 	if runtime.GOOS == "linux" {
 		add("apt", "sudo apt-get clean", true, "/var/cache/apt/archives")
@@ -1332,8 +1356,16 @@ func storageHasMount(mounts []string, p string) bool {
 	return false
 }
 
+// storageUnder: p is root or inside it. A root that ends with the separator
+// already (/, or a drive's C:\) is not given a second one.
 func storageUnder(root, p string) bool {
-	return root == "/" || p == root || strings.HasPrefix(p, root+string(filepath.Separator))
+	if p == root {
+		return true
+	}
+	if !strings.HasSuffix(root, string(filepath.Separator)) {
+		root += string(filepath.Separator)
+	}
+	return strings.HasPrefix(p, root)
 }
 
 // storageDockerHere: Docker keeps its data on what is walked from root.

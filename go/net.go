@@ -1349,6 +1349,11 @@ var netState struct {
 	// a computer it counts in): not offered again before this, or before
 	// the relay's number moves.
 	cardHold time.Time
+	// The number of the documents the entries in force were worked out
+	// from (the loop's own refresh), and how many rounds that took a
+	// page's word have ended (netCatchUp waits for the next).
+	applied int64
+	nudged  uint64
 }
 
 // netHintSeq is the number the relay last said its documents stand at, -1
@@ -1696,6 +1701,77 @@ func netSync(client *http.Client, base, token string, full bool) error {
 // response says the relay's documents moved, when this computer's own card
 // changed, and every ten minutes whatever happens. A join the relay or this
 // machine does not take yet rides those requests; it is no reason for one.
+// How long a page that has just saved the network is kept waiting for this
+// computer to have fetched it, before it is told how things stand. Its
+// command holds the gate every command goes through meanwhile (cmdGate), so
+// it is short: a fetch is a request and an answer.
+const netCatchWait = 2 * time.Second
+
+// A page's word that the relay's documents moved (netCatchUp): its number,
+// -1 for none. Apart from what a push response said (netHintSeq), which it
+// must not replace: a page's number that the relay does not agree with is
+// used for one request and gone, where a hint stands until the next push.
+var netNudge atomic.Int64
+
+// netLoopOn: the loop below is running, so somebody takes a nudge.
+var netLoopOn atomic.Bool
+
+func init() { netNudge.Store(-1) }
+
+// netCatchUp is for the page that says the relay's documents are at seq
+// (mesh-key's target, "net:<seq>"): this computer asks the relay now rather
+// than at its next push, and the page's answer waits a moment for that. The
+// number selects when this computer asks, as a push response's does, and
+// what it then takes stands on signatures. Fetching and putting in force
+// stay the loop's alone; this waits for a round of it that began after the
+// word was left, so that the answer is not one from before.
+func netCatchUp(target string) {
+	text, ok := strings.CutPrefix(target, "net:")
+	if !ok || !netLoopOn.Load() || meshOff() || !netRooted() {
+		return
+	}
+	seq, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || seq < 0 || seq >= 1e15 {
+		return
+	}
+	netState.Lock()
+	in, was := netState.applied == seq && netState.held.Seq == seq, netState.nudged
+	netState.Unlock()
+	if in {
+		return
+	}
+	netNudge.Store(seq)
+	select {
+	case netWake <- struct{}{}:
+	default:
+	}
+	for end := time.Now().Add(netCatchWait); time.Now().Before(end); {
+		time.Sleep(25 * time.Millisecond)
+		netState.Lock()
+		done := netState.nudged != was
+		netState.Unlock()
+		if done {
+			return
+		}
+	}
+}
+
+// netNudged: a round that took a page's word is over, and what it found is
+// in force. Waiters are let go.
+func netNudged() {
+	netState.Lock()
+	netState.nudged++
+	netState.Unlock()
+}
+
+// netNap waits out a tick, or less where the loop is woken.
+func netNap() {
+	select {
+	case <-netWake:
+	case <-time.After(netTick):
+	}
+}
+
 func netLoop(base string, tok *tokenBox) {
 	if !meshSupported {
 		return
@@ -1709,15 +1785,25 @@ func netLoop(base string, tok *tokenBox) {
 		},
 	}
 	fails := 0
+	netLoopOn.Store(true)
 	for {
 		if meshOff() || !netRooted() {
 			// Nobody whose documents would count, or the switch is off:
-			// nothing is asked, and nothing held is in force (meshOn).
-			time.Sleep(netTick)
+			// nothing is asked, and nothing held is in force (meshOn). A
+			// passkey pinned meanwhile is found when a page's word wakes
+			// this, not a minute on.
+			if netNudge.Swap(-1) >= 0 {
+				netNudged()
+			}
+			netNap()
 			continue
 		}
+		// A page's word, taken before anything is read: a round that began
+		// before it was left does not answer it.
+		nudge := netNudge.Swap(-1)
 		_, cardNew := netOwnCard(netRefresh())
 		netState.Lock()
+		netState.applied = netState.held.Seq
 		seq, synced, absent := netState.held.Seq, netState.synced, netState.absent
 		if time.Now().Before(netState.cardHold) {
 			cardNew = false
@@ -1725,7 +1811,7 @@ func netLoop(base string, tok *tokenBox) {
 		netState.Unlock()
 		hint := netHintSeq.Load()
 		full := synced.IsZero() || time.Since(synced) >= netSafetyWait
-		due := full || cardNew || (hint >= 0 && hint != seq)
+		due := full || cardNew || (hint >= 0 && hint != seq) || (nudge >= 0 && nudge != seq)
 		if !absent.IsZero() && time.Since(absent) < netAbsentWait {
 			due = false
 		}
@@ -1744,11 +1830,13 @@ func netLoop(base string, tok *tokenBox) {
 				// between find due.
 				netState.absent = time.Now().Add(-netAbsentWait + time.Duration(min(fails, 10))*netTick)
 			}
+			// What was taken is in force by now (netSync's last step).
+			netState.applied = netState.held.Seq
 			netState.Unlock()
 		}
-		select {
-		case <-netWake:
-		case <-time.After(netTick):
+		if nudge >= 0 {
+			netNudged()
 		}
+		netNap()
 	}
 }

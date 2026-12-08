@@ -27,8 +27,10 @@ func netReset() {
 	netState.Lock()
 	netState.loaded, netState.held, netState.world = false, netHeld{}, netWorld{}
 	netState.synced, netState.absent, netState.told = time.Time{}, time.Time{}, false
+	netState.applied, netState.nudged = 0, 0
 	netState.Unlock()
 	netHintSeq.Store(-1)
+	netNudge.Store(-1)
 	relayClock.Store(0)
 	meshState.Lock()
 	meshState.net, meshState.netOn = nil, false
@@ -652,6 +654,72 @@ func TestNetHintWakesOnlyOnAChange(t *testing.T) {
 	absorbHint(h, io.NopCloser(strings.NewReader(`{"ok":true,"net":13,"now":`+strconv.FormatInt(time.Now().Unix()+3600, 10)+"}")))
 	if netHintSeq.Load() != 13 || relayClock.Load() < 3500 {
 		t.Fatalf("hint %d, clock %d", netHintSeq.Load(), relayClock.Load())
+	}
+}
+
+// A page that has just saved the network names the relay's number: left for
+// the loop as its own word, apart from the push's hint, and the page's
+// answer waits for the round that takes it. Anything else in a command's
+// target, a number already in force, or no loop to take it, waits for
+// nothing.
+func TestNetCatchUpLeavesTheLoopAWord(t *testing.T) {
+	newMeshFixture(t)
+	netReset()
+	t.Cleanup(netReset)
+	pk := newP256Passkey(t, elliptic.P256())
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	for len(netWake) > 0 {
+		<-netWake
+	}
+	quick := func(what, target string) {
+		t.Helper()
+		at := time.Now()
+		netCatchUp(target)
+		if len(netWake) != 0 || netNudge.Load() != -1 || time.Since(at) > time.Second {
+			t.Fatalf("%s: woke %d, word %d, after %v", what, len(netWake), netNudge.Load(), time.Since(at))
+		}
+	}
+	quick("no loop", "net:9")
+	netLoopOn.Store(true)
+	t.Cleanup(func() { netLoopOn.Store(false) })
+	for _, bad := range []string{"", "net:", "net:-4", "net:x", "seq:9", "net:99999999999999999"} {
+		quick(bad, bad)
+	}
+	netState.Lock()
+	netState.held.Seq, netState.applied = 7, 7
+	netState.Unlock()
+	quick("in force", "net:7")
+	// Held and not yet in force is not an answer; a new number neither.
+	netState.Lock()
+	netState.applied = 6
+	netState.Unlock()
+	for _, target := range []string{"net:7", "net:9"} {
+		took := make(chan int64, 1)
+		go func() {
+			<-netWake
+			took <- netNudge.Swap(-1)
+			netNudged()
+		}()
+		at := time.Now()
+		netCatchUp(target)
+		if d := time.Since(at); d > time.Second {
+			t.Fatalf("%s: waited %v for a round that ended at once", target, d)
+		}
+		if got := <-took; "net:"+strconv.FormatInt(got, 10) != target {
+			t.Fatalf("%s: the loop was left %d", target, got)
+		}
+	}
+	// The push's hint is its own: a page's number does not stand in it.
+	if netHintSeq.Load() != -1 {
+		t.Fatalf("hint %d", netHintSeq.Load())
+	}
+	// Nobody takes it: the page is answered all the same.
+	at := time.Now()
+	netCatchUp("net:11")
+	if d := time.Since(at); d < netCatchWait || d > netCatchWait+2*time.Second {
+		t.Fatalf("waited %v", d)
 	}
 }
 

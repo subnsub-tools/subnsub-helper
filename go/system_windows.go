@@ -10,6 +10,8 @@ package main
 // and never from the directory the program was started in — so loading them by
 // bare name is not the DLL-planting hazard the same line would be for an
 // ordinary library. That property is the reason this file uses no other DLL.
+// (system_windows_more.go reads what these two cannot give, through
+// golang.org/x/sys/windows, which loads from System32 alone.)
 //
 // EVERY CALL BELOW IS SPELLED OUT AT ITS OWN SITE, and the repetition is the
 // point rather than an oversight.
@@ -115,18 +117,12 @@ func systemSnapshot() System {
 	s.miss(mLoad)
 	// Nor a page-file figure worth the name — see the note at the top.
 	s.miss(mSwap)
-	// Interface counters (GetIfTable2) and the process count (an EnumProcesses
-	// walk) both live behind APIs this file has stayed out of; named, not faked.
-	s.miss(mNetwork)
-	s.miss(mProcs)
-	// Disk throughput needs a performance counter or an IOCTL per volume, both
-	// of them behind DLLs this file deliberately does not load (see the header
-	// on why it uses kernel32 and ntdll and nothing else). The non-root volumes
-	// are absent for a smaller reason: enumerating them is GetLogicalDriveStrings
-	// plus a GetDiskFreeSpaceEx each, which is reachable — but this platform has
-	// no published build to ship it in (2026-08-01), so it stays unwritten
-	// rather than untested.
-	s.miss(mDiskIO)
+	// The interfaces' counters, the process count, the disks' throughput and
+	// the other volumes: system_windows_more.go.
+	winNet(&s)
+	winProcs(&s)
+	winDiskIO(&s)
+	winMounts(&s)
 
 	s.OK = s.CPUPercent != nil || s.MemUsedPercent != nil ||
 		s.UptimeSec != nil || s.DiskUsedPercent != nil

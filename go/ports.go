@@ -394,7 +394,9 @@ func portsEnd(pid int, start string, force bool) (any, string) {
 		return nil, "bad-args"
 	}
 	sig := "term"
-	if force {
+	// Windows has no way to ask: a program is ended at once there, asked
+	// with force or without (ports_windows.go), and the answer says so.
+	if force || runtime.GOOS == "windows" {
 		sig = "kill"
 	}
 	gone := map[string]any{"gone": true, "sig": sig}

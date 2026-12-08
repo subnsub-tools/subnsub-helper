@@ -24,9 +24,12 @@ package main
 // cap is there for the pathological case rather than the ordinary one.
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 )
 
 const (
@@ -42,11 +45,21 @@ const (
 // Task Scheduler os.Stderr is a handle that fails on write — which would mean
 // the console's audit line reached NOTHING because the useless stream was tried
 // first. This writes the file first and treats both as best effort.
-type teeWriter struct{ file, term io.Writer }
+//
+// The file's lines begin with the time, in UTC: the journal and launchd put
+// one on every line they keep, and a record of what was done to a machine
+// that does not say when is half a record.
+type teeWriter struct {
+	file, term io.Writer
+	mu         *sync.Mutex
+	mid        *bool // the file's last write ended inside a line
+}
 
 func (t teeWriter) Write(p []byte) (int, error) {
-	if t.file != nil {
-		t.file.Write(p)
+	if t.file != nil && len(p) > 0 {
+		t.mu.Lock()
+		t.file.Write(stampLines(p, time.Now().UTC(), t.mid))
+		t.mu.Unlock()
 	}
 	if t.term != nil {
 		t.term.Write(p)
@@ -80,5 +93,28 @@ func init() {
 	if err != nil {
 		return
 	}
-	stderr = teeWriter{file: f, term: os.Stderr}
+	stderr = teeWriter{file: f, term: os.Stderr, mu: new(sync.Mutex), mid: new(bool)}
+}
+
+// stampLines puts the time before each line that begins in p. mid says
+// whether the write before this one ended inside a line, and is left saying
+// so for the next.
+func stampLines(p []byte, at time.Time, mid *bool) []byte {
+	stamp := at.Format("2006-01-02T15:04:05Z ")
+	out := make([]byte, 0, len(p)+len(stamp))
+	for len(p) > 0 {
+		if !*mid {
+			out = append(out, stamp...)
+		}
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			out = append(out, p...)
+			*mid = true
+			break
+		}
+		out = append(out, p[:i+1]...)
+		p = p[i+1:]
+		*mid = false
+	}
+	return out
 }

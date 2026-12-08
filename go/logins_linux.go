@@ -193,3 +193,7 @@ func journalFirst(ctx context.Context, args ...string) (string, bool) {
 	cmd.Wait()
 	return line, ok
 }
+
+// loginsKeysMoreOS: keys kept somewhere no pattern of the configuration's
+// main part names. None here.
+func loginsKeysMoreOS() []loginsKeys { return nil }

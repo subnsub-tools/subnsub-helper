@@ -62,3 +62,7 @@ func loginsReadLogsOS(ctx context.Context, since, now time.Time) loginsLogs {
 func loginsOpen(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
+
+// loginsKeysMoreOS: keys kept somewhere no pattern of the configuration's
+// main part names. None here.
+func loginsKeysMoreOS() []loginsKeys { return nil }

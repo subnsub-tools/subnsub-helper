@@ -18,6 +18,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -416,6 +418,16 @@ func TestTailnetPtyRoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := ts.handler.Load().ptys
+	{
+		// A socket's path is bounded, and a test's home can be a long one.
+		dir, err := os.MkdirTemp("", "pty")
+		if err != nil {
+			t.Fatal(err)
+		}
+		was := hub.dir
+		hub.dir = dir
+		t.Cleanup(func() { hub.dir = was; os.RemoveAll(dir) })
+	}
 	tok, _, why := hub.open(nk, nil, "80x24")
 	if why != "" {
 		t.Fatalf("no terminal: %s", why)
@@ -458,12 +470,19 @@ func TestTailnetPtyRoad(t *testing.T) {
 	}()
 	// What is typed goes a piece at a time, as a page sends it: each piece a
 	// request whose body ends, and the session stays.
-	for _, piece := range []string{"echo $((6", "*7))tn", "-ok\n"} {
+	// PowerShell works the same sum out, and takes Enter as a terminal
+	// sends it.
+	pieces := []string{"echo $((6", "*7))tn", "-ok\n"}
+	if runtime.GOOS == "windows" {
+		// Quoted, or PowerShell prints the number and the word on two lines.
+		pieces = []string{"echo \"$((6", "*7))tn", "-ok\"\r"}
+	}
+	for _, piece := range pieces {
 		if inner, b := c.call("POST", "/v1/pty/in?s="+tok, []byte(piece)); inner != 204 {
 			t.Fatalf("typing %q: %d %s", piece, inner, b)
 		}
 	}
-	got, deadline := "", time.After(10*time.Second)
+	got, deadline := "", time.After(30*time.Second)
 	for !strings.Contains(got, "42tn-ok") {
 		select {
 		case s := <-seen:

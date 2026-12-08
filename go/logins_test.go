@@ -22,14 +22,14 @@ import (
 // loginsUse points the readers at fakes and clears the cache.
 func loginsUse(t *testing.T, conf string, listen []string, read func(context.Context, time.Time, time.Time) loginsLogs, whose []loginsKeyUser) {
 	t.Helper()
-	path, l, r, w, bins, wait := sshdConfigPath, loginsListen, loginsReadLogs, loginsWhose, sshdBinaries, loginsWait
+	path, l, r, w, bins, wait, more := sshdConfigPath, loginsListen, loginsReadLogs, loginsWhose, sshdBinaries, loginsWait, loginsKeysMore
 	clear := func() {
 		loginsCache.Lock()
 		loginsCache.body = nil
 		loginsCache.Unlock()
 	}
 	t.Cleanup(func() {
-		sshdConfigPath, loginsListen, loginsReadLogs, loginsWhose, sshdBinaries, loginsWait = path, l, r, w, bins, wait
+		sshdConfigPath, loginsListen, loginsReadLogs, loginsWhose, sshdBinaries, loginsWait, loginsKeysMore = path, l, r, w, bins, wait, more
 		clear()
 	})
 	clear()
@@ -38,6 +38,7 @@ func loginsUse(t *testing.T, conf string, listen []string, read func(context.Con
 	loginsListen = func([]int) []string { return listen }
 	loginsReadLogs = read
 	loginsWhose = func() []loginsKeyUser { return whose }
+	loginsKeysMore = func() []loginsKeys { return nil }
 }
 
 func loginsWrite(t *testing.T, p, s string) {
@@ -457,7 +458,12 @@ func TestLoginsView(t *testing.T) {
 		}
 	}, []loginsKeyUser{{"me", home, "1000"}})
 	rec, b := loginsGet(t, f.h, &f.peer)
-	if rec.Code != 200 || b.V != 1 || b.Busy || b.SSHD.State != "ok" || b.SSHD.Root != "yes" || b.SSHD.Pw || !b.SSHD.Key || len(b.SSHD.Listen) != 2 {
+	// Windows has no root to let in, so the frame there says nothing of it.
+	root := "yes"
+	if runtime.GOOS == "windows" {
+		root = ""
+	}
+	if rec.Code != 200 || b.V != 1 || b.Busy || b.SSHD.State != "ok" || b.SSHD.Root != root || b.SSHD.Pw || !b.SSHD.Key || len(b.SSHD.Listen) != 2 {
 		t.Fatalf("view: %d %+v", rec.Code, b)
 	}
 	if len(b.Keys) != 1 || b.Keys[0].N != 2 || b.Open.Fail != 1 || b.TS.Ok != 1 || b.From != b.At-22*3600 {

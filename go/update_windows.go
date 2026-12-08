@@ -31,7 +31,27 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 )
+
+// sweepHeldPrev removes the earlier helpers that were moved aside while a
+// terminal's holder was running them (installOver), those nothing runs any
+// more: a file still running refuses, and stays for the next time.
+func sweepHeldPrev(prev string) {
+	ents, err := os.ReadDir(filepath.Dir(prev))
+	if err != nil {
+		return
+	}
+	pre := filepath.Base(prev) + "."
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), pre) && !e.IsDir() {
+			os.Remove(filepath.Join(filepath.Dir(prev), e.Name()))
+		}
+	}
+}
 
 func installOver(staged, self, prev string) error {
 	// A stale .prev from an earlier update still holds the name we are about to
@@ -39,8 +59,17 @@ func installOver(staged, self, prev string) error {
 	// Unix — something still has it open — and that has to stop the update
 	// rather than be swallowed, because the rename below would fail anyway and
 	// it would fail AFTER the running binary had been moved.
+	//
+	// One thing does hold it open as a matter of course: a terminal's holder
+	// (ptyhold.go), which is the helper that was running when its session
+	// was opened and lives for as long as the session. A file that is running
+	// cannot be removed and can be renamed, so such a .prev is moved to a name
+	// of its own, and removed by a later update once nothing runs it.
+	sweepHeldPrev(prev)
 	if err := os.Remove(prev); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("could not clear %s: %w — nothing was replaced", prev, err)
+		if os.Rename(prev, prev+"."+strconv.FormatInt(time.Now().UnixNano(), 36)) != nil {
+			return fmt.Errorf("could not clear %s: %w — nothing was replaced", prev, err)
+		}
 	}
 	if err := os.Rename(self, prev); err != nil {
 		return fmt.Errorf("could not move the running binary aside: %w — nothing was replaced", err)

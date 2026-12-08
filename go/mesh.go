@@ -626,6 +626,9 @@ func runMeshKey(c consoleCmd) consoleResult {
 		text, _ := priv.Public().MarshalText()
 		keys[d] = string(text)
 	}
+	// A page that has just saved the network: fetched now, so that the
+	// answer below is how this computer stands under it (net.go).
+	netCatchUp(c.Target)
 	held := map[string]string{}
 	live := meshLive()
 	for _, p := range meshPeers() {
