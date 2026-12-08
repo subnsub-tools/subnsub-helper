@@ -15,6 +15,8 @@ import (
 // is not gone into, a folder inside is read by its path, and the volumes
 // name the system's drive.
 func TestWindowsStorageScan(t *testing.T) {
+	// What a scan keeps goes to a home of the test's own, not the account's.
+	setHome(t, t.TempDir())
 	vols := storageVolumes()
 	if len(vols) == 0 || vols[0].Path != winSystemRoot() || vols[0].Total == 0 || vols[0].Free > vols[0].Total {
 		t.Fatalf("volumes: %+v", vols)

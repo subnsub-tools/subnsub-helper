@@ -31,10 +31,10 @@ $bindir = Join-Path ([IO.Path]::GetTempPath()) ('helper-bin-' + [IO.Path]::GetRa
 $bin = Join-Path $bindir 'subnsub-helper.exe'
 # What is there already is somebody's helper, and is left alone -- except on
 # a GitHub runner, a machine made for this run, where the steps before this
-# one ran the helper and left its log and its clock behind.
+# one ran the helper and left its log, its clock and what it scanned behind.
 if (Test-Path -LiteralPath $conf) {
     $there = @(Get-ChildItem -LiteralPath $conf -Force | ForEach-Object { $_.Name })
-    $spare = @($there | Where-Object { $_ -notin @('log', 'log.1', 'last-tick') })
+    $spare = @($there | Where-Object { $_ -notin @('log', 'log.1', 'last-tick', 'storage') })
     if ($env:GITHUB_ACTIONS -eq 'true' -and $spare.Count -eq 0) {
         Remove-Item -LiteralPath $conf -Recurse -Force
     } else {
