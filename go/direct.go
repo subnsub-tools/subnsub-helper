@@ -831,6 +831,9 @@ func directCaps() []string {
 	// take an entry away; what a switch here holds back, mesh-key says.
 	if meshSupported && !meshOff() {
 		caps = append(caps, transport.CapMesh, transport.CapNet)
+		if meshSSHHere {
+			caps = append(caps, transport.CapMeshSSH)
+		}
 	}
 	if updateAllowed() {
 		caps = append(caps, transport.CapUpdate)

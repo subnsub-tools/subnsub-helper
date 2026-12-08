@@ -960,11 +960,10 @@ A helper installed under Termux earlier is removed with: sh install.sh --uninsta
   FreeBSD) goos=freebsd ;;
   # Somebody running this inside Git Bash, MSYS2, Cygwin or the like. Named
   # separately from the catch-all below so the answer can be the true one:
-  # Windows is not a platform this is published for, rather than one nobody
-  # thought about. The port exists and is not being offered.
+  # Windows has an installer of its own, which registers a scheduled task;
+  # this one would register nothing that survives a reboot there.
   MINGW*|MSYS*|CYGWIN*|Windows_NT)
-    die "Windows is not supported. No binary is published for it, and this
-installer would not register anything that survives a reboot there." ;;
+    die "this is the installer for Linux, macOS and FreeBSD. On Windows, run the PowerShell line the Dashboard shows for Windows (it fetches install.ps1)." ;;
   *) die "unsupported OS: $os (Linux, macOS and FreeBSD)" ;;
 esac
 case "$arch" in

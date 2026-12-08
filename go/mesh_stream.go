@@ -378,8 +378,7 @@ func meshAnswer(c net.Conn, door meshPeer) {
 	// One answer for a caller no entry names, a service its entry does not
 	// name and a service that is not a port: none of them learns which.
 	origin, known := meshPeerByID(meshIdentityOf(tc.ConnectionState()))
-	port, isPort := meshSvcPort(ask.Svc)
-	if !known || !isPort || !origin.may(ask.Svc) {
+	if !known || !meshSvcOpens(ask.Svc) || !origin.may(ask.Svc) {
 		fail("not-allowed")
 		return
 	}
@@ -402,6 +401,27 @@ func meshAnswer(c net.Conn, door meshPeer) {
 		fail("not-allowed")
 		return
 	}
+	if ask.Svc == meshSvcSSH {
+		// Answered here, not by the machine's sshd: the rule that let the
+		// caller ask is its login (mesh_ssh_unix.go).
+		if !meshSSHHere {
+			fail("refused")
+			return
+		}
+		untrack := meshTrack(ok, []string{origin.Agent, door.Agent}, tc)
+		defer untrack()
+		if !ok() {
+			fail("not-allowed")
+			return
+		}
+		if meshWriteLine(tc, meshSvcAnswer{OK: true}) != nil {
+			return
+		}
+		c.SetDeadline(time.Time{})
+		meshSSHServe(tc)
+		return
+	}
+	port, _ := meshTCPPort(ask.Svc)
 	local, err := meshDialLocal(port)
 	if err != nil {
 		fail("refused")
@@ -838,7 +858,7 @@ func meshOpen(dst string, via []string, svc string) (*meshOpened, string) {
 	if !meshOn() {
 		return nil, "mesh-off"
 	}
-	if _, isPort := meshSvcPort(svc); !isPort {
+	if !meshSvcOpens(svc) {
 		return nil, "bad-service"
 	}
 	d, ok := meshPeerByAgent(dst)

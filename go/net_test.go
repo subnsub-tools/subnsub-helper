@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -514,10 +516,15 @@ func TestNetSyncPutsTheRulesInForce(t *testing.T) {
 	self := agentID()
 	peer := newNetBox("box-peer")
 	relay := &fakeNetRelay{cards: map[string]netSigned{}}
+	// The first policy a machine takes from the relay is in force as far as
+	// the passkey's approval lets it be.
+	okay := netApprove(t, pk, netOkSet{N: 1, Members: map[string]string{self: machinePublic(), peer.agent: b64(peer.pub)},
+		Rules: []netRule{{From: peer.agent, To: self, Svc: []string{"ssh"}}}}, goodAssertion())
 	relay.bundle = netBundle{Seq: 40, Policy: dev.policy(netPolicy{
 		Rev:     1,
 		Members: map[string]string{self: machinePublic(), peer.agent: b64(peer.pub)},
 		Rules:   []netRule{{From: peer.agent, To: self, Svc: []string{"ssh"}}},
+		Ok:      okay,
 	}), Cards: []netSigned{peer.card(time.Now().Unix(), false, self)}}
 	srv := httptest.NewServer(relay)
 	defer srv.Close()
@@ -587,6 +594,7 @@ func TestNetSyncPutsTheRulesInForce(t *testing.T) {
 		Rev:     2,
 		Members: map[string]string{self: b64(other.pub), peer.agent: b64(peer.pub)},
 		Rules:   []netRule{{From: peer.agent, To: self, Svc: []string{"ssh"}}},
+		Ok:      okay,
 	})
 	relay.mu.Unlock()
 	if err := netSync(srv.Client(), srv.URL, "token", true); err != nil {
@@ -601,6 +609,7 @@ func TestNetSyncPutsTheRulesInForce(t *testing.T) {
 		Rev:     3,
 		Members: map[string]string{self: machinePublic(), peer.agent: b64(peer.pub)},
 		Rules:   []netRule{{From: peer.agent, To: self, Svc: []string{"ssh"}}},
+		Ok:      okay,
 	})
 	relay.mu.Unlock()
 	if err := netSync(srv.Client(), srv.URL, "token", true); err != nil {
@@ -664,5 +673,421 @@ func TestNetPolicyAsThePageWritesIt(t *testing.T) {
 	}
 	if via := p.Roads["macAlpha01>vmBeta0001"]; len(via) != 1 || via[0] != "vmCarry001" {
 		t.Fatalf("roads read as %+v", p.Roads)
+	}
+}
+
+// An approval's list as a page writes it (monitor.js netOkPlan;
+// infra/net-page-unit.mjs pins the same text with the keys and the number
+// taken out), and the bytes the approving page has the passkey sign for a
+// list (infra/approve-host-unit.mjs pins the same hash).
+func TestNetOkAsThePageWritesIt(t *testing.T) {
+	k := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
+	text := `{"n":1765000000000,"members":{"macAlpha01":"` + k(1) + `","vmBeta0001":"` + k(2) + `","vmCarry001":"` + k(3) +
+		`"},"tags":{"macAlpha01":["lab","mac"]},"rules":[{"from":"macAlpha01","to":"vmBeta0001","svc":["ssh"]}],"vouch":{"` + k(4) + `":["lab"]},"exp":{"` + k(4) + `":1765086400}}`
+	s, ok := netParseOkSet(text)
+	if !ok {
+		t.Fatal("the page's list is not read")
+	}
+	if s.N != 1765000000000 || len(s.Members) != 3 || s.Members["vmCarry001"] != k(3) || len(s.Tags["macAlpha01"]) != 2 {
+		t.Fatalf("read as %+v", s)
+	}
+	if len(s.Rules) != 1 || s.Rules[0].From != "macAlpha01" || len(s.Rules[0].Svc) != 1 || len(s.Vouch[k(4)]) != 1 || s.Exp[k(4)] != 1765086400 {
+		t.Fatalf("rules and vouchers read as %+v %+v %+v", s.Rules, s.Vouch, s.Exp)
+	}
+	// One text, one list: nothing a page would read another way is read
+	// here at all (netOkStrict), and a voucher has its day or is not one.
+	for what, bad := range map[string]string{
+		"a name twice":              strings.Replace(text, `"n":1765000000000,`, `"n":1765000000000,"n":1765000000001,`, 1),
+		"a name in another case":    strings.Replace(text, `"members":`, `"Members":`, 1),
+		"the members twice":         strings.Replace(text, `"tags":`, `"members":{},"tags":`, 1),
+		"a name nobody knows":       strings.Replace(text, `"tags":`, `"more":1,"tags":`, 1),
+		"a rule's name in capitals": strings.Replace(text, `"svc":`, `"Svc":`, 1),
+		"a rule with more to it":    strings.Replace(text, `"svc":`, `"x":1,"svc":`, 1),
+		"a voucher with no day":     strings.Replace(text, `,"exp":{"`+k(4)+`":1765086400}`, ``, 1),
+		"a day with no voucher":     strings.Replace(text, `"vouch":{"`+k(4)+`":["lab"]}`, `"vouch":{}`, 1),
+		"text after the list":       text + `{}`,
+	} {
+		if bad == text {
+			t.Fatalf("%s: the test changed nothing", what)
+		}
+		if _, ok := netParseOkSet(bad); ok {
+			t.Errorf("%s: read as a list", what)
+		}
+	}
+	if got := hex.EncodeToString(netOkChallenge(`{"n":1,"members":{}}`)); got != "d3b66508a43e586d4b80bad6ce867decb4db4e53c42ceee39b9bc01fc5a59333" {
+		t.Fatalf("the challenge is %s", got)
+	}
+}
+
+// netApprove is the owner's passkey approving a list, as the approving page
+// has it signed: an assertion over netOkChallenge of the list's text.
+func netApprove(t *testing.T, p testPasskey, set netOkSet, a assertion) *netOk {
+	t.Helper()
+	text, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := a.challenge
+	if ch == nil {
+		ch = netOkChallenge(string(text))
+	}
+	fields := map[string]any{
+		"type": a.typ, "challenge": base64.RawURLEncoding.EncodeToString(ch),
+		"origin": a.origin, "crossOrigin": a.crossOrigin,
+	}
+	if a.topOrigin != "" {
+		fields["topOrigin"] = a.topOrigin
+	}
+	cd, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp := sha256.Sum256([]byte(a.rp))
+	ad := append(append([]byte{}, rp[:]...), a.flags, 0, 0, 0, 7)
+	cdh := sha256.Sum256(cd)
+	digest := sha256.Sum256(append(append([]byte{}, ad...), cdh[:]...))
+	return &netOk{Set: string(text), AD: base64.StdEncoding.EncodeToString(ad), CD: base64.StdEncoding.EncodeToString(cd),
+		Sig: base64.StdEncoding.EncodeToString(p.sign(digest[:]))}
+}
+
+func netMembersOf(boxes ...netBox) map[string]string {
+	out := map[string]string{}
+	for _, m := range boxes {
+		out[m.agent] = b64(m.pub)
+	}
+	return out
+}
+
+func TestNetTheApprovalBoundsThePolicy(t *testing.T) {
+	passkeyHome(t)
+	pk := newP256Passkey(t, elliptic.P256())
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	dev := newNetDev()
+	a, b, c := newNetBox("box-a"), newNetBox("box-b"), newNetBox("box-c")
+	ssh := []netRule{{From: "box-a", To: "box-b", Svc: []string{"ssh"}}}
+	web := []netRule{{From: "box-a", To: "box-b", Svc: []string{"ssh", "tcp:8080"}}}
+	h := &netHeld{}
+	var seq int64
+	take := func(p netPolicy) {
+		t.Helper()
+		seq++
+		netMerge(h, netBundle{Seq: seq, Policy: dev.policy(p)}, dev.judge())
+		if h.Rev != p.Rev {
+			t.Fatalf("policy %d was not taken (held %d)", p.Rev, h.Rev)
+		}
+	}
+	// What is in force: the services box-a has of box-b, and whether box-c is in.
+	now := func() (string, bool) {
+		w := netRead(h, dev.judge())
+		svc := ""
+		for _, p := range netPairs(w) {
+			if p.from == "box-a" && p.to == "box-b" {
+				svc = strings.Join(p.svc, ",")
+			}
+		}
+		_, in := w.members["box-c"]
+		return svc, in
+	}
+	want := func(what, svc string, in bool) {
+		t.Helper()
+		if s, c := now(); s != svc || c != in {
+			t.Fatalf("%s: in force %q, box-c in %v; want %q, %v", what, s, c, svc, in)
+		}
+	}
+
+	// A machine that held a policy before it met any approval: as before.
+	take(netPolicy{Rev: 1, Members: netMembersOf(a, b, c), Rules: web})
+	if h.Allow != nil {
+		t.Fatal("a machine holds an approval nobody gave")
+	}
+	want("before any approval", "ssh,tcp:8080", true)
+
+	// The first approval lists two computers and ssh. The policy says more;
+	// no more is in force, with the approval riding or without.
+	ok1 := netApprove(t, pk, netOkSet{N: 10, Members: netMembersOf(a, b), Rules: ssh}, goodAssertion())
+	take(netPolicy{Rev: 2, Members: netMembersOf(a, b, c), Rules: web, Ok: ok1})
+	if h.Allow == nil || h.Allow.N != 10 {
+		t.Fatalf("the approval was not taken: %+v", h.Allow)
+	}
+	want("under the first approval", "ssh", false)
+	take(netPolicy{Rev: 3, Members: netMembersOf(a, b, c), Rules: web})
+	want("a policy without the approval", "ssh", false)
+
+	// A wider list nobody of the owner's approved: under a passkey not
+	// pinned here, on another page, or with an enrolment's signature.
+	wide := netOkSet{N: 11, Members: netMembersOf(a, b, c), Rules: web}
+	take(netPolicy{Rev: 4, Members: netMembersOf(a, b, c), Rules: web, Ok: netApprove(t, newP256Passkey(t, elliptic.P256()), wide, goodAssertion())})
+	elsewhere := goodAssertion()
+	elsewhere.origin = "https://dashboard.subnsub.com"
+	take(netPolicy{Rev: 5, Members: netMembersOf(a, b, c), Rules: web, Ok: netApprove(t, pk, wide, elsewhere)})
+	enrol := goodAssertion()
+	enrol.challenge = enrollChallenge(enrollCert{V: 1, SK: b64(dev.pub), IAT: time.Now().Unix()})
+	take(netPolicy{Rev: 6, Members: netMembersOf(a, b, c), Rules: web, Ok: netApprove(t, pk, wide, enrol)})
+	if h.Allow.N != 10 {
+		t.Fatalf("an approval that is not the owner's was taken: %+v", h.Allow)
+	}
+	want("after approvals that are not the owner's", "ssh", false)
+
+	// The owner's own, newer: it is in force.
+	ok2 := netApprove(t, pk, wide, goodAssertion())
+	take(netPolicy{Rev: 7, Members: netMembersOf(a, b, c), Rules: web, Ok: ok2})
+	want("under the wider approval", "ssh,tcp:8080", true)
+
+	// Taken away with no passkey: a computer put out, a service cut. A
+	// device's key cannot put either back under the same approval.
+	take(netPolicy{Rev: 8, Members: netMembersOf(a, b), Out: []string{"box-c"}, Rules: web,
+		Cut: []string{netCutRule("box-a", "box-b", "tcp:8080"), "box-z>box-y ssh"}, Ok: ok2})
+	want("after the owner took two things away", "ssh", false)
+	if len(h.Allow.Cut) != 1 || len(h.Allow.Out) != 1 {
+		t.Fatalf("remembered as taken away: %+v", h.Allow)
+	}
+	take(netPolicy{Rev: 9, Members: netMembersOf(a, b, c), Rules: web, Ok: ok2})
+	want("a policy that says them again", "ssh", false)
+	// Nor does an older approval shown again, which gives nothing of its own either.
+	take(netPolicy{Rev: 10, Members: netMembersOf(a, b, c), Rules: web, Ok: ok1})
+	if h.Allow.N != 11 {
+		t.Fatalf("an older approval replaced a newer one: %+v", h.Allow)
+	}
+	want("an older approval shown again", "ssh", false)
+
+	// A newer approval gives them back.
+	wide.N = 12
+	take(netPolicy{Rev: 11, Members: netMembersOf(a, b, c), Rules: web, Ok: netApprove(t, pk, wide, goodAssertion())})
+	want("under a third approval", "ssh,tcp:8080", true)
+
+	// The passkey taken off this machine: what it approved is not in force.
+	if _, err := unpinPasskey(keyFingerprintOfLine(t, pk.line)); err != nil {
+		t.Fatal(err)
+	}
+	if w := netRead(h, dev.judge()); len(w.members) != 0 || len(netPairs(w)) != 0 {
+		t.Fatalf("in force under a passkey that was removed: %d members", len(w.members))
+	}
+}
+
+func TestNetAVoucherNeedsTheApproval(t *testing.T) {
+	passkeyHome(t)
+	pk := newP256Passkey(t, elliptic.P256())
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	dev := newNetDev()
+	old, fresh, thief := newNetBox("box-old"), newNetBox("box-new"), newNetBox("box-bad")
+	_, seedA, _ := ed25519.GenerateKey(nil)
+	_, seedB, _ := ed25519.GenerateKey(nil)
+	vkA, vkB := b64(seedA.Public().(ed25519.PublicKey)), b64(seedB.Public().(ed25519.PublicKey))
+	good := time.Now().Unix() + 3600
+	vA := dev.env(voucherSigVersion, netVoucher{V: 1, K: vkA, Name: "Lab box", Tags: []string{"admin", "lab"}, Exp: good})
+	vB := dev.env(voucherSigVersion, netVoucher{V: 1, K: vkB, Tags: []string{"lab"}, Exp: good})
+	ok := netApprove(t, pk, netOkSet{N: 5, Members: netMembersOf(old), Vouch: map[string][]string{vkA: {"lab"}}, Exp: map[string]int64{vkA: good}}, goodAssertion())
+	in := func(h *netHeld, agent string) (netMember, bool) {
+		m, in := netRead(h, dev.judge()).members[agent]
+		return m, in
+	}
+
+	// The first policy this machine takes: the voucher the approval lists
+	// lets its computer in, with the tags the approval gives it and no more;
+	// a voucher a device signed and the passkey did not list lets nobody in.
+	h := &netHeld{}
+	b := netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(old), Ok: ok}),
+		Vouchers: []netEnvelope{vA, vB}, Joins: []netJoin{netJoinFor(seedA, fresh), netJoinFor(seedB, thief)}}
+	netTake(h, b, dev.judge(), netGuardOn)
+	if m, ok := in(h, "box-new"); !ok || strings.Join(m.Tags, ",") != "lab" || m.Name != "Lab box" {
+		t.Fatalf("the computer under the approved voucher: %+v (in %v)", m, ok)
+	}
+	if _, ok := in(h, "box-bad"); ok {
+		t.Fatal("a voucher the passkey did not list let a computer in")
+	}
+
+	// Named by the policy afterwards, its voucher voided and gone from the
+	// relay: it stays, by the join this machine saw, with the same tags.
+	b = netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 2, Members: netMembersOf(old, fresh, thief), Void: []string{vkA},
+		Tags: map[string][]string{"box-new": {"admin", "lab"}}, Ok: ok})}
+	netTake(h, b, dev.judge(), netGuardOn)
+	if m, ok := in(h, "box-new"); !ok || strings.Join(m.Tags, ",") != "lab" {
+		t.Fatalf("the joined computer once the policy names it: %+v (in %v)", m, ok)
+	}
+	if _, ok := in(h, "box-bad"); ok {
+		t.Fatal("a computer the policy names and no approval lists is in")
+	}
+
+	// Put out, and named again by a device: out.
+	netTake(h, netBundle{Seq: 3, Policy: dev.policy(netPolicy{Rev: 3, Members: netMembersOf(old), Out: []string{"box-new"}, Ok: ok})}, dev.judge(), netGuardOn)
+	netTake(h, netBundle{Seq: 4, Policy: dev.policy(netPolicy{Rev: 4, Members: netMembersOf(old, fresh), Ok: ok})}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-new"); ok {
+		t.Fatal("a computer the owner put out came back with no approval")
+	}
+
+	// A voucher voided before anybody joined under it stays void here,
+	// whatever a later policy leaves out.
+	h = &netHeld{}
+	netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(old), Ok: ok}), Vouchers: []netEnvelope{vA}}, dev.judge(), netGuardOn)
+	netTake(h, netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 2, Members: netMembersOf(old), Void: []string{vkA}, Ok: ok}), Vouchers: []netEnvelope{vA}}, dev.judge(), netGuardOn)
+	netTake(h, netBundle{Seq: 3, Policy: dev.policy(netPolicy{Rev: 3, Members: netMembersOf(old), Ok: ok}),
+		Vouchers: []netEnvelope{vA}, Joins: []netJoin{netJoinFor(seedA, thief)}}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-bad"); ok {
+		t.Fatal("a computer joined under a voucher the owner had voided")
+	}
+
+	// A machine that was off while the computer joined and the voucher ran
+	// out: the join is taken where the passkey's list names that very
+	// computer, and not on a policy's word for it.
+	late := dev.env(voucherSigVersion, netVoucher{V: 1, K: vkA, Tags: []string{"lab"}, Exp: time.Now().Unix() - 3600})
+	h = &netHeld{}
+	netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(old), Ok: ok}),
+		Vouchers: []netEnvelope{late}, Joins: []netJoin{netJoinFor(seedA, fresh)}}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-new"); ok {
+		t.Fatal("a join first seen after its voucher ran out was taken with no policy naming it")
+	}
+	netTake(h, netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 2, Members: netMembersOf(old, fresh), Ok: ok}),
+		Vouchers: []netEnvelope{late}, Joins: []netJoin{netJoinFor(seedA, fresh)}}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-new"); ok {
+		t.Fatal("a join first seen after its voucher ran out was taken on a device's word that it was in time")
+	}
+	named := netApprove(t, pk, netOkSet{N: 6, Members: netMembersOf(old, fresh), Vouch: map[string][]string{vkA: {"lab"}}, Exp: map[string]int64{vkA: good}}, goodAssertion())
+	netTake(h, netBundle{Seq: 3, Policy: dev.policy(netPolicy{Rev: 3, Members: netMembersOf(old, fresh), Ok: named}),
+		Vouchers: []netEnvelope{late}, Joins: []netJoin{netJoinFor(seedA, fresh)}}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-new"); !ok {
+		t.Fatal("a computer the passkey's list names, joined under an approved voucher, is not in on a machine that was off")
+	}
+
+	// The day a voucher runs out is the passkey's: a device's key signing
+	// the voucher for longer lets nobody in past it.
+	short := netApprove(t, pk, netOkSet{N: 5, Members: netMembersOf(old), Vouch: map[string][]string{vkA: {"lab"}}, Exp: map[string]int64{vkA: time.Now().Unix() - 3600}}, goodAssertion())
+	h = &netHeld{}
+	netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(old), Ok: short}),
+		Vouchers: []netEnvelope{vA}, Joins: []netJoin{netJoinFor(seedA, fresh)}}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-new"); ok {
+		t.Fatal("a voucher let a computer in past the day the passkey gave it")
+	}
+
+	// An id the list gives to one key is that key's: a voucher on the same
+	// list does not put another computer in its place, named by a policy
+	// or not.
+	twin := newNetBox("box-new")
+	kept := netApprove(t, pk, netOkSet{N: 5, Members: netMembersOf(old, twin), Vouch: map[string][]string{vkA: {"lab"}}, Exp: map[string]int64{vkA: good}}, goodAssertion())
+	for _, members := range []map[string]string{netMembersOf(old), netMembersOf(old, fresh)} {
+		h = &netHeld{}
+		netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: members, Ok: kept}),
+			Vouchers: []netEnvelope{vA}, Joins: []netJoin{netJoinFor(seedA, fresh)}}, dev.judge(), netGuardOn)
+		if m, ok := in(h, "box-new"); ok && m.Key != b64(twin.pub) {
+			t.Fatal("a voucher put a computer in the place of one the passkey listed by name")
+		}
+	}
+
+	// A voucher voided here, and then a policy that names a computer which
+	// joins under it: voided is voided, by either way in.
+	h = &netHeld{}
+	netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(old), Ok: ok}), Vouchers: []netEnvelope{vA}}, dev.judge(), netGuardOn)
+	netTake(h, netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 2, Members: netMembersOf(old), Void: []string{vkA}, Ok: ok}), Vouchers: []netEnvelope{vA}}, dev.judge(), netGuardOn)
+	netTake(h, netBundle{Seq: 3, Policy: dev.policy(netPolicy{Rev: 3, Members: netMembersOf(old, thief), Ok: ok}),
+		Vouchers: []netEnvelope{vA}, Joins: []netJoin{netJoinFor(seedA, thief)}}, dev.judge(), netGuardOn)
+	if _, ok := in(h, "box-bad"); ok {
+		t.Fatal("a computer a policy names came in under a voucher the owner had voided")
+	}
+
+	// A machine's first policy with no approval in it: nothing is in force.
+	// One that held a policy before goes on as it did (netMerge).
+	h = &netHeld{}
+	plain := netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(old, fresh)})}
+	netTake(h, plain, dev.judge(), netGuardOn)
+	if w := netRead(h, dev.judge()); h.Allow == nil || len(w.members) != 0 {
+		t.Fatalf("a first policy with no approval: %d members", len(w.members))
+	}
+	h = &netHeld{}
+	netMerge(h, plain, dev.judge())
+	if w := netRead(h, dev.judge()); h.Allow != nil || len(w.members) != 2 {
+		t.Fatalf("a machine from before approvals: %d members", len(w.members))
+	}
+}
+
+// A machine that held a policy before this release is held to what that
+// policy gave from its first sync on; one that had only a page's entries, to
+// the first policy it takes. Wider needs the passkey either way.
+func TestNetAMachineFromBeforeApprovalsIsHeldToWhatItHad(t *testing.T) {
+	passkeyHome(t)
+	pk := newP256Passkey(t, elliptic.P256())
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	dev := newNetDev()
+	a, b, c := newNetBox("box-a"), newNetBox("box-b"), newNetBox("box-c")
+	ssh := []netRule{{From: "box-a", To: "box-b", Svc: []string{"ssh"}}}
+	web := []netRule{{From: "box-a", To: "box-b", Svc: []string{"ssh", "tcp:8080"}}}
+	now := func(h *netHeld) (string, bool) {
+		w := netRead(h, dev.judge())
+		svc := ""
+		for _, p := range netPairs(w) {
+			if p.from == "box-a" && p.to == "box-b" {
+				svc = strings.Join(p.svc, ",")
+			}
+		}
+		_, in := w.members["box-c"]
+		return svc, in
+	}
+	for what, guard := range map[string]netGuard{"held a policy": netGuardOn, "had a page's entries": netGuardCarry} {
+		h := &netHeld{}
+		first := netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(a, b), Rules: ssh})}
+		if guard == netGuardOn {
+			netMerge(h, first, dev.judge()) // as the release before took it
+		} else {
+			netTake(h, first, dev.judge(), guard)
+		}
+		netTake(h, netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 2, Members: netMembersOf(a, b, c), Rules: web})}, dev.judge(), guard)
+		if h.Rev != 2 || h.Allow == nil || h.Allow.N != 0 {
+			t.Fatalf("%s: rev %d, allow %+v", what, h.Rev, h.Allow)
+		}
+		if svc, in := now(h); svc != "ssh" || in {
+			t.Fatalf("%s: a device's key widened it to %q, box-c in %v", what, svc, in)
+		}
+		ok := netApprove(t, pk, netOkSet{N: 1, Members: netMembersOf(a, b, c), Rules: web}, goodAssertion())
+		netTake(h, netBundle{Seq: 3, Policy: dev.policy(netPolicy{Rev: 3, Members: netMembersOf(a, b, c), Rules: web, Ok: ok})}, dev.judge(), guard)
+		if svc, in := now(h); svc != "ssh,tcp:8080" || !in {
+			t.Fatalf("%s: the passkey's list gives %q, box-c in %v", what, svc, in)
+		}
+	}
+	// With neither, nothing without the passkey's list, however it is asked.
+	h := &netHeld{}
+	netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(a, b), Rules: ssh})}, dev.judge(), netGuardOn)
+	if svc, _ := now(h); svc != "" {
+		t.Fatalf("a machine new to the network took %q on a device's word", svc)
+	}
+}
+
+// A passkey a browser's key added from afar vouches for browsers, and says
+// nothing of how wide the network may be until it is added at the machine.
+func TestNetAPasskeyAddedFromAfarApprovesNothing(t *testing.T) {
+	passkeyHome(t)
+	pk := newP256Passkey(t, elliptic.P256())
+	p, ok := parsePasskey(pk.line)
+	if !ok {
+		t.Fatal("the test's passkey is not read")
+	}
+	p.byKey = true
+	if err := appendPasskey(p); err != nil {
+		t.Fatal(err)
+	}
+	if ps := loadPasskeys(); len(ps) != 1 || !ps[0].byKey || ps[0].fp != p.fp || netOwned() {
+		t.Fatalf("pinned as %+v", ps)
+	}
+	dev := newNetDev()
+	a, b := newNetBox("box-a"), newNetBox("box-b")
+	okay := netApprove(t, pk, netOkSet{N: 1, Members: netMembersOf(a, b)}, goodAssertion())
+	h := &netHeld{}
+	netTake(h, netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(a, b), Ok: okay})}, dev.judge(), netGuardOn)
+	if w := netRead(h, dev.judge()); len(w.members) != 0 {
+		t.Fatalf("a passkey a browser's key added approved %d members", len(w.members))
+	}
+	// Added at the machine: the same line, the mark gone, and its word counts.
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	if ps := loadPasskeys(); len(ps) != 1 || ps[0].byKey || !netOwned() {
+		t.Fatalf("after 'passkey add' here: %+v", ps)
+	}
+	netTake(h, netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(a, b), Ok: okay})}, dev.judge(), netGuardOn)
+	if w := netRead(h, dev.judge()); len(w.members) != 2 {
+		t.Fatalf("the owner's passkey approved %d members", len(w.members))
 	}
 }

@@ -637,6 +637,11 @@ func main() {
 	case "nc":
 		os.Exit(runNcCLI(args[1:]))
 
+	case sshSftpArg:
+		// Not a command a person types: the sftp subsystem of this helper's
+		// own SSH (sshfs.go).
+		os.Exit(runSftpServerCLI())
+
 	case "carry":
 		os.Exit(runCarryCLI(args[1:]))
 

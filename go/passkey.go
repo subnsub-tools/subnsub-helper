@@ -87,6 +87,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +144,16 @@ type passkey struct {
 	text string // the line's first field, as written
 	fp   string // 16 hex characters of SHA-256 over the SPKI
 	pub  crypto.PublicKey
+	// byKey: a browser's key added it from afar (runPasskey), nobody at
+	// this machine. It vouches for browsers as the others do, and has no
+	// say in how wide the helper network may be (net.go netOkBy) until
+	// 'passkey add' is run here for it.
+	byKey bool
 }
+
+// passkeyByKeyMark is the second field of the line of a passkey a browser's
+// key added.
+const passkeyByKeyMark = "via=key"
 
 func keyFingerprint(raw []byte) string {
 	sum := sha256.Sum256(raw)
@@ -156,7 +166,9 @@ func parsePasskey(line string) (passkey, bool) {
 	if line == "" || strings.HasPrefix(line, "#") {
 		return p, false
 	}
+	byKey := false
 	if i := strings.IndexAny(line, " \t"); i > 0 {
+		byKey = slices.Contains(strings.Fields(line[i:]), passkeyByKeyMark)
 		line = line[:i]
 	}
 	alg, b64, ok := strings.Cut(line, ":")
@@ -183,7 +195,7 @@ func parsePasskey(line string) (passkey, bool) {
 	default:
 		return p, false
 	}
-	return passkey{alg: alg, text: line, fp: keyFingerprint(der), pub: pub}, true
+	return passkey{alg: alg, text: line, fp: keyFingerprint(der), pub: pub, byKey: byKey}, true
 }
 
 func passkeysPath() string {
@@ -264,7 +276,38 @@ func pinPasskey(line string) error {
 			return err
 		}
 	}
+	// One a browser's key added earlier is this machine's own from now on.
+	if err := passkeyOwn(p.fp); err != nil {
+		return err
+	}
+	p.byKey = false
 	return appendPasskey(p)
+}
+
+// passkeyOwn takes the mark off a passkey's line: somebody at this machine
+// has said it is the owner's.
+func passkeyOwn(fp string) error {
+	path := passkeysPath()
+	if path == "" {
+		return nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	lines, found := strings.Split(string(body), "\n"), false
+	for i, l := range lines {
+		if q, ok := parsePasskey(l); ok && q.fp == fp && q.byKey {
+			lines[i], found = q.text, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")))
 }
 
 // appendPasskey writes one passkey's line, once.
@@ -290,7 +333,11 @@ func appendPasskey(p passkey) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.WriteString(p.text + "\n")
+	line := p.text
+	if p.byKey {
+		line += " " + passkeyByKeyMark
+	}
+	_, err = f.WriteString(line + "\n")
 	return err
 }
 
@@ -732,6 +779,20 @@ func checkEnroll(c enrollCert, passkeys []passkey, now time.Time) (ed25519.Publi
 	if authData == nil || clientData == nil || sig == nil || sk == nil {
 		return nil, none, "bad-enroll"
 	}
+	p, why := assertedBy(authData, clientData, sig, enrollChallenge(c), passkeys)
+	if why != "" {
+		return nil, none, why
+	}
+	return sk, p, ""
+}
+
+// assertedBy is the verdict on one assertion: which of passkeys signed it,
+// and "" where one did, over exactly challenge, on the approving page. What
+// the challenge stands for is the caller's: an enrolment (checkEnroll), or
+// how wide the owner's network may be (net.go, netOkBy). The two are hashed
+// under different version lines, so neither can be shown as the other.
+func assertedBy(authData, clientData, sig, challenge []byte, passkeys []passkey) (passkey, string) {
+	var none passkey
 	// The client data is the browser's own account of what it was asked: an
 	// assertion (not a registration), for these exact bytes, on this page,
 	// and, where it names the page on top of a frame, under the Dashboard.
@@ -742,37 +803,37 @@ func checkEnroll(c enrollCert, passkeys []passkey, now time.Time) (ed25519.Publi
 		TopOrigin *string `json:"topOrigin"`
 	}
 	if json.Unmarshal(clientData, &cd) != nil || cd.Type != "webauthn.get" {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
 	if cd.TopOrigin != nil && !originIn(passkeyTopOrigins, *cd.TopOrigin) {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
-	want := base64.RawURLEncoding.EncodeToString(enrollChallenge(c))
+	want := base64.RawURLEncoding.EncodeToString(challenge)
 	if subtle.ConstantTimeCompare([]byte(cd.Challenge), []byte(want)) != 1 {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
 	if !originIn(passkeyOrigins, cd.Origin) {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
 	// The authenticator data: 32 bytes naming the relying party, one of
 	// flags, four of a counter this does not use.
 	if len(authData) < 37 {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
 	rp := sha256.Sum256([]byte(passkeyRPID))
 	if !bytes.Equal(authData[:32], rp[:]) {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
 	const flagPresent, flagVerified = 0x01, 0x04
 	if authData[32]&flagPresent == 0 || authData[32]&flagVerified == 0 {
-		return nil, none, "bad-enroll"
+		return none, "bad-enroll"
 	}
 	for _, p := range passkeys {
 		if verifyAssertion(p, authData, clientData, sig) {
-			return sk, p, ""
+			return p, ""
 		}
 	}
-	return nil, none, "enroll-untrusted"
+	return none, "enroll-untrusted"
 }
 
 // verifyEnrollCommand judges an `enroll` command: the enrolment in its
@@ -1075,11 +1136,13 @@ func runPasskey(c consoleCmd) consoleResult {
 		if passkeyRevoked(p.fp) {
 			return fail("passkey-revoked")
 		}
+		// Marked as added from afar: it does not approve the helper network.
+		p.byKey = true
 		if err := appendPasskey(p); err != nil {
 			warnf("passkey: could not pin one: %v", err)
 			return fail("passkey-failed")
 		}
-		warnf("passkey: a vouched key added the passkey %s; it may now vouch for browsers", p.fp)
+		warnf("passkey: a vouched key added the passkey %s; it may now vouch for browsers, and approves the helper network once 'passkey add' is run here for it", p.fp)
 		r.Out = p.fp
 	case "drop":
 		fp, ok := passkeyName(c.Cmd)
@@ -1115,7 +1178,11 @@ func runPasskeyCLI(args []string) int {
 		fmt.Printf("%d passkey(s) may vouch for a browser's key:\n", len(ps))
 		for _, p := range ps {
 			keys, _ := keysVouchedBy(p.fp)
-			fmt.Printf("  %s  %s (%d key(s) vouched for)\n", p.fp, p.alg, len(keys))
+			note := ""
+			if p.byKey {
+				note = "; added from the Dashboard: 'passkey add' here lets it approve the helper network"
+			}
+			fmt.Printf("  %s  %s (%d key(s) vouched for%s)\n", p.fp, p.alg, len(keys), note)
 		}
 		return 0
 	}

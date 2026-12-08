@@ -1,5 +1,6 @@
 #!/bin/sh
-# Cross-compile subnsub-helper for every target install.sh knows how to fetch.
+# Cross-compile subnsub-helper for every target install.sh and install.ps1
+# know how to fetch.
 #
 #   sh go/build.sh [OUTDIR]     (default: go/dist)
 #
@@ -35,7 +36,7 @@ for cand in "${GO:-}" "$HOME/.local/go/bin/go" go; do
 done
 [ -n "$go" ] || { echo "no go toolchain >= 1.21 found (1.27 is fetched automatically from it)" >&2; exit 1; }
 
-# Every target install.sh knows how to fetch.
+# Every target the installers know how to fetch.
 #
 # The NAMES matter as much as the list: a helper asked to update itself builds
 # the asset name from its own runtime.GOOS and runtime.GOARCH, so
@@ -48,8 +49,10 @@ done
 # instructions every later board has. Naming the version is also the only way to
 # be sure two people building this source get the same bytes.
 #
-# Windows source files remain behind `//go:build windows` tags (`GOOS=windows
-# go vet ./...`), though prebuilt Windows binaries are not currently published.
+# windows/amd64 and windows/arm64 are built again since 2026-12-08 (withdrawn
+# from 2026-08-01 until then); their names end in .exe, which is what a
+# helper on Windows asks for when it updates itself and what install.ps1
+# fetches.
 #
 # android/arm64 was built here until 2026-12-05, when Android support was
 # withdrawn. The Android source (android_linux.go and what it reaches) is still
@@ -57,7 +60,8 @@ done
 # but no Android binary is published.
 for target in linux/amd64 linux/arm64 linux/arm \
               darwin/amd64 darwin/arm64 \
-              freebsd/amd64 freebsd/arm64; do
+              freebsd/amd64 freebsd/arm64 \
+              windows/amd64 windows/arm64; do
     os=${target%/*}
     arch=${target#*/}
     ext=""

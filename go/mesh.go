@@ -57,7 +57,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -75,8 +74,6 @@ const (
 	meshSeedFile  = "mesh-seed"
 	meshCarryFile = "mesh-carry"
 	meshEnvVar    = "MON_MESH"
-	// Where "ssh" goes when sshd listens somewhere else.
-	meshSSHPortEnvVar = "MON_SSH_PORT"
 	// The owner's computers; more than this is not one person's.
 	meshMaxPeers = 64
 	// Services one entry may name.
@@ -88,8 +85,10 @@ const (
 	meshSvcCarry = "carry"
 )
 
-// Where the unix socket and the stream code run. A test may not change it.
-var meshSupported = runtime.GOOS != "windows"
+// Where the unix socket and the stream code run: everywhere this helper is
+// built, Windows too since 2026-12-08 (Windows 10 1803 and later have unix
+// sockets). Kept as the one place to say otherwise. A test may not change it.
+var meshSupported = true
 
 // meshPeer is one of the owner's other computers as a page described it.
 type meshPeer struct {
@@ -237,18 +236,15 @@ func meshTCPPort(s string) (int, bool) {
 	return n, true
 }
 
-// meshSvcPort is the loopback port a service is, or false for one that is
-// not a port here (carry, or nothing this helper knows).
-func meshSvcPort(svc string) (int, bool) {
+// meshSvcOpens: a service a stream may be asked for: "ssh", which the
+// helper at the other end answers itself (mesh_ssh_unix.go), or a port of
+// its loopback. Not carry, and nothing this helper does not know.
+func meshSvcOpens(svc string) bool {
 	if svc == meshSvcSSH {
-		if v := strings.TrimSpace(os.Getenv(meshSSHPortEnvVar)); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
-				return n, true
-			}
-		}
-		return 22, true
+		return true
 	}
-	return meshTCPPort(svc)
+	_, ok := meshTCPPort(svc)
+	return ok
 }
 
 func meshParsePeer(p meshPeer) (meshPeer, bool) {
@@ -362,6 +358,14 @@ func meshPeers() []meshPeer {
 		return append([]meshPeer(nil), meshState.net...)
 	}
 	return append([]meshPeer(nil), meshState.peers...)
+}
+
+// meshPageEntries: how many entries pages have sent here.
+func meshPageEntries() int {
+	meshState.Lock()
+	defer meshState.Unlock()
+	meshLoadLocked()
+	return len(meshState.peers)
 }
 
 // meshDropPageList forgets the entries pages sent, in memory and on disk.
@@ -701,6 +705,22 @@ func runMeshPeer(c consoleCmd) consoleResult {
 		list = append(list, p)
 	}
 	if next != nil {
+		// With the owner's passkey pinned, how wide the network is is the
+		// passkey's to say, and that word comes in the signed policy
+		// (net.go). Over the tunnel a browser's key keeps an entry or takes
+		// from it: no new computer, no other key, no service the entry did
+		// not hold. A relay that withholds the policy gains nothing by it.
+		if netOwned() {
+			wider := was == nil || was.Key != next.Key || was.ID != next.ID
+			for _, s := range next.In {
+				wider = wider || was == nil || !slices.Contains(was.In, s)
+			}
+			if wider {
+				meshState.Unlock()
+				res.Error = "needs-passkey"
+				return res
+			}
+		}
 		if len(list) >= meshMaxPeers {
 			meshState.Unlock()
 			res.Error = "too-many"

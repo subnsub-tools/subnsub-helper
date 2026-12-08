@@ -37,6 +37,33 @@ func OwnerOnly(path string, _ os.FileInfo) bool {
 	if err != nil || sd == nil {
 		return false
 	}
+	return ownerOnly(sd)
+}
+
+// OwnerOnlyEntry is OwnerOnly for an entry that is opened as what it is and
+// not as what it stands for: a Unix socket's name, which Windows keeps as a
+// reparse point and will not open any other way.
+func OwnerOnlyEntry(path string) bool {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		return false
+	}
+	return ownerOnly(sd)
+}
+
+func ownerOnly(sd *windows.SECURITY_DESCRIPTOR) bool {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil || user.User.Sid == nil {
 		return false

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -285,15 +286,13 @@ func TestMeshServiceNames(t *testing.T) {
 			t.Errorf("%q taken", s)
 		}
 	}
-	if p, ok := meshSvcPort("ssh"); !ok || p != 22 {
-		t.Fatalf("ssh is %d %v", p, ok)
+	for _, s := range []string{"ssh", "tcp:22"} {
+		if !meshSvcOpens(s) {
+			t.Fatalf("a stream may not be asked for %q", s)
+		}
 	}
-	t.Setenv(meshSSHPortEnvVar, "2222")
-	if p, ok := meshSvcPort("ssh"); !ok || p != 2222 {
-		t.Fatalf("ssh with the port named is %d %v", p, ok)
-	}
-	if _, ok := meshSvcPort("carry"); ok {
-		t.Fatal("carry is not a port")
+	if meshSvcOpens("carry") || meshSvcOpens("") {
+		t.Fatal("carry is not something a stream opens")
 	}
 	if s, ok := meshSvcArg("3000"); !ok || s != "tcp:3000" {
 		t.Fatalf("a port number: %q %v", s, ok)
@@ -1153,4 +1152,44 @@ func TestE2EMeshOverTailcat(t *testing.T) {
 	t.Logf("carried: open took %s", time.Since(t0))
 	echoes(t, c, "carried there")
 	done()
+}
+
+// With the owner's passkey pinned, a browser's key keeps an entry or takes
+// from it over the tunnel, and widens nothing: that comes in the policy,
+// under the passkey's list (net.go).
+func TestMeshPeerWidensNothingWithAPasskeyPinned(t *testing.T) {
+	f := newMeshFixture(t)
+	node, other := key.NewNode().Public(), key.NewNode().Public()
+	addr := testPutAddr(t)
+	entry := func(k key.NodePublic, in ...string) meshPeerArgs {
+		return meshPeerArgs{Name: "Study", Addr: addr, Key: nodeText(k), In: in}
+	}
+	if r := f.peer(t, "macStudy01", entry(node, "ssh", "tcp:3000")); r.Code != 0 {
+		t.Fatal(r)
+	}
+	pk := newP256Passkey(t, elliptic.P256())
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.peer(t, "macStudy01", entry(node, "ssh", "tcp:3000")); r.Code != 0 {
+		t.Fatalf("the entry as it stands: %+v", r)
+	}
+	if r := f.peer(t, "macStudy01", entry(node, "ssh")); r.Code != 0 {
+		t.Fatalf("a service taken off: %+v", r)
+	}
+	for what, r := range map[string]consoleResult{
+		"a service put back": f.peer(t, "macStudy01", entry(node, "ssh", "tcp:3000")),
+		"another key":        f.peer(t, "macStudy01", entry(other, "ssh")),
+		"a new computer":     f.peer(t, "macOther01", entry(other, "ssh")),
+	} {
+		if r.Code == 0 || r.Error != "needs-passkey" {
+			t.Errorf("%s: %+v", what, r)
+		}
+	}
+	if p, ok := meshPeerByAgent("macStudy01"); !ok || strings.Join(p.In, ",") != "ssh" || len(meshPeers()) != 1 {
+		t.Fatalf("held afterwards: %+v", meshPeers())
+	}
+	if r := f.command(t, "mesh-peer", "macStudy01", ""); r.Code != 0 || len(meshPeers()) != 0 {
+		t.Fatalf("the entry removed: %+v", r)
+	}
 }

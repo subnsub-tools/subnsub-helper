@@ -25,11 +25,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"subnsubmonitor/transport"
 )
 
 const meshSockName = "mesh.sock"
@@ -68,12 +71,20 @@ func startMeshSocket() {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+	// Whose it is: the mode's bits, and on Windows, where a mode says
+	// nothing, the owner and the access list (transport.OwnerOnly).
+	closed := func() bool {
+		fi, err := os.Stat(dir)
+		return err == nil && transport.OwnerOnly(dir, fi)
+	}
+	if !closed() {
+		err := os.Chmod(dir, 0o700)
+		if !closed() {
 			warnf("mesh: %s is open to other users and could not be closed: %v; no socket for nc", dir, err)
 			return
 		}
 	}
+	// What an earlier helper left under the name: nobody answered there.
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
 		os.Remove(path)
 	}
@@ -82,7 +93,17 @@ func startMeshSocket() {
 		warnf("mesh: no socket at %s: %v", path, err)
 		return
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	// On Windows who may connect is the socket's own access list, which it
+	// took from the folder's: looked at too, since what a folder hands down
+	// to new files is not in what was checked above.
+	if runtime.GOOS == "windows" {
+		if !transport.OwnerOnlyEntry(path) {
+			ln.Close()
+			os.Remove(path)
+			warnf("mesh: %s is open to other users; no socket for nc", path)
+			return
+		}
+	} else if err := os.Chmod(path, 0o600); err != nil {
 		ln.Close()
 		os.Remove(path)
 		warnf("mesh: could not make %s owner-only: %v; no socket for nc", path, err)

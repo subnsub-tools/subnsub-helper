@@ -59,7 +59,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
 
 ## Installation
 
-**Supported platforms:** `linux/amd64`, `linux/arm64`, `linux/arm` (ARMv7), `darwin/amd64`, `darwin/arm64`, `freebsd/amd64`, and `freebsd/arm64`.
+**Supported platforms:** `linux/amd64`, `linux/arm64`, `linux/arm` (ARMv7), `darwin/amd64`, `darwin/arm64`, `freebsd/amd64`, `freebsd/arm64`, `windows/amd64`, and `windows/arm64` (Windows 10 1809 or later).
 
 ```sh
 curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- <TOKEN>
@@ -72,13 +72,29 @@ curl -fsSL https://tools.subnsub.com/monitor/install.sh -o install.sh
 less install.sh && sh install.sh <TOKEN>
 ```
 
-The installer places a single static binary in `~/.local/bin/subnsub-helper` and registers it to start at login — a systemd **user** unit on Linux (or a `crontab @reboot` keep-alive loop where user systemd is unavailable), and a LaunchAgent on macOS. It requires no `sudo` and writes nothing outside your home directory.
+On Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://tools.subnsub.com/monitor/install.ps1))) -Token <TOKEN>
+```
+
+To inspect that script first:
+
+```powershell
+irm https://tools.subnsub.com/monitor/install.ps1 -OutFile install.ps1
+notepad install.ps1
+.\install.ps1 -Token <TOKEN>
+```
+
+The installer places a single static binary in `~/.local/bin/subnsub-helper` and registers it to start at login — a systemd **user** unit on Linux (or a `crontab @reboot` keep-alive loop where user systemd is unavailable), and a LaunchAgent on macOS. It requires no `sudo` and writes nothing outside your home directory. On Windows, `install.ps1` places `subnsub-helper.exe` in `%USERPROFILE%\.local\bin` and registers a scheduled task, `subnsub-helper`, that starts it at logon and starts it again within a minute if it has stopped. It requires no administrator rights, installs no service and writes nothing outside your profile.
 
 To uninstall:
 
 ```sh
 sh install.sh --uninstall
 ```
+
+On Windows: `.\install.ps1 -Uninstall`.
 
 Uninstalling stops the service, notifies the relay that the machine has been removed, and deletes the binary and credentials while preserving local configuration you may want to keep (`trusted-keys`, `econ-key`, `history.jsonl`, and `metrics.d/`). Remove `~/.config/subnsub-helper` manually for a complete wipe.
 
@@ -97,11 +113,13 @@ The `<TOKEN>` comes from your signed-in Monitor dashboard. You can use the same 
 | `--music` | With `--direct`, switch music on for the browsers on the direct allowlist; no folder is shared until one is named with `--music-dir` or `music add`, or chosen on the page where the console is on. On a machine that already runs the helper, the same line switches it on there (`--music=off` stops sharing; see [Music](#music)) |
 | `--music-dir PATH` | Share this folder (repeatable; implies `--music`) |
 
+`install.ps1` takes the same choices as parameters: `-Name`, `-Console`, `-RemoteUpdate`, `-AutoUpdate` and `-Direct`, and `-PubKey`, `-Passkey` and `-Join` for the keys a dashboard's line carries. A switch written `-Console:$false` turns it off on a machine where an earlier install turned it on. It has no parameters for `--allow`, `--pair`, `--derpmap`, `--sessions-sync` or music.
+
 When copied from a signed-in dashboard, the install command also sets `MON_PUBKEY=…` to pin your dashboard's Ed25519 public key in `~/.config/subnsub-helper/trusted-keys` (see [Command signing (`trust`)](#command-signing-trust)).
 
-**Inline checksum verification:** `install.sh` embeds the expected SHA-256 checksums for every published binary directly in the script (`SUM_*`). It downloads the binary from this repository's release of its version first, and from `tools.subnsub.com` only when GitHub cannot be reached; the embedded checksum decides either way, and the site serves the same files as the release.
+**Inline checksum verification:** `install.sh` embeds the expected SHA-256 checksums for every published binary directly in the script (`SUM_*`), and `install.ps1` those of the two Windows binaries (`$SUM_windows_*`). Each downloads the binary from this repository's release of its version first, and from `tools.subnsub.com` only when GitHub cannot be reached; the embedded checksum decides either way, and the site serves the same files as the release.
 
-**Where the binaries come from:** every release is built by this repository's [release workflow](.github/workflows/release.yml) on GitHub's runners, from the tagged source: it runs the tests, builds the binaries with `go/build.sh`, stamps `install.sh` with their checksums (`go/stamp-install.sh`) and attaches a signed build provenance attestation to each binary. To check that a binary was built there, from that tag:
+**Where the binaries come from:** every release is built by this repository's [release workflow](.github/workflows/release.yml) on GitHub's runners, from the tagged source: it runs the tests, builds the binaries with `go/build.sh`, stamps `install.sh` and `install.ps1` with their checksums (`go/stamp-install.sh`) and attaches a signed build provenance attestation to each binary. To check that a binary was built there, from that tag:
 
 ```sh
 gh attestation verify subnsub-helper-linux-amd64 --repo subnsub-tools/subnsub-helper
@@ -112,7 +130,7 @@ gh attestation verify subnsub-helper-linux-amd64 --repo subnsub-tools/subnsub-he
 **Platform notes:**
 - **FreeBSD:** Because FreeBSD has no default per-user service manager, `install.sh` installs the binary and token without modifying system files, then prints a ready-to-use `daemon(8)` command and an `/etc/rc.d` script you can install if desired.
 - **OpenWrt:** When run as `root`, the helper registers `/etc/init.d/subnsub-helper` (`procd`) via `subnsub-helper autostart` so it survives router reboots.
-- **Windows:** Windows support is maintained in the Go source tree behind `//go:build windows` tags, but prebuilt Windows binaries are not currently published (`install.ps1` declines with placeholder checksums).
+- **Windows:** From helper 2026.12.08.1, Windows binaries are published again (they were withdrawn on 2026-08-01). A helper on Windows reports to Monitor, serves [Files](#files) and takes part in the [helper network](#helper-network), including its SSH. It has no terminal, no process or storage readings and no [Logins](#logins): the hello does not report those capabilities there. It runs as a scheduled task of the signed-in user, not as a service, and keeps its state in `%USERPROFILE%\.config\subnsub-helper`.
 - **Android:** Android support was withdrawn on 2026-12-05. No Android binary is published, the Monitor page no longer installs a phone over USB, and `install.sh` stops on Android and says so; the Android source is still in the Go tree. A helper installed earlier keeps reporting while it runs (one started over USB stops when the phone restarts or USB debugging is switched off) and finds no newer build to update to. To take one installed over USB off a phone, from a computer with `adb`: `adb shell 'pkill -f "/data/local/tmp/subnsub-monitor-home/[s]ubnsub-helper"; rm -rf /data/local/tmp/subnsub-monitor-home /data/local/tmp/subnsub-monitor /data/local/tmp/subnsub-setup.sh'`. Installed with root (Magisk), the same as root for `/data/adb/subnsub-monitor` and `/data/adb/service.d/subnsub-helper.sh`. Installed under Termux before 2026-10-02: `sh install.sh --uninstall`.
 
 ## Direct mode
@@ -233,18 +251,28 @@ From helper 2026.12.06.1, a machine reports who can log in to it and who did, fo
 
 ### Helper network
 
-From helper 2026.12.06.1, one of the owner's computers can connect to a TCP port on another through their helpers, directly or carried by up to three others (`mesh.go`, `mesh_stream.go`, `mesh_local.go`, `mesh_links.go`). The port is one on the other machine's loopback address (sshd, a development server), and the program that listens there authenticates the caller as it always does. The tunnel carries the connection, and no Tailscale is needed. Windows is not supported. The hello reports `mesh` where a key is pinned.
+From helper 2026.12.06.1, one of the owner's computers can connect to a TCP port on another through their helpers, directly or carried by up to three others (`mesh.go`, `mesh_stream.go`, `mesh_local.go`, `mesh_links.go`). The port is one on the other machine's loopback address (a development server, a database), and the program that listens there authenticates the caller as it always does. From helper 2026.12.08.1, `ssh` is the exception: the helper answers it itself (see below). The tunnel carries the connection, and no Tailscale is needed. Windows takes part from helper 2026.12.08.1. The hello reports `mesh` where a key is pinned.
 
-- **At the machine:** `subnsub-helper nc MACHINE SERVICE [--via MACHINE,… | --direct]` joins standard input and output to the port; `SERVICE` is `ssh` or a port number. Without `--via` or `--direct` it takes the route kept in the entry. For ssh: `ssh -o ProxyCommand='subnsub-helper nc %h ssh' user@MACHINE`, and scp, rsync and editors that work over ssh follow. A machine is named by its agent id, by its name (case, spaces and hyphens ignored) or by a unique prefix; an ambiguous name is refused. `subnsub-helper peers` lists the entries this machine holds. `subnsub-helper carry [on|off]` shows or sets whether this machine carries connections between the owner's other computers; it is off by default.
+- **At the machine:** `subnsub-helper nc MACHINE SERVICE [--via MACHINE,… | --direct]` joins standard input and output to the port; `SERVICE` is `ssh` or a port number. Without `--via` or `--direct` it takes the route kept in the entry. For ssh: `ssh -o ProxyCommand='subnsub-helper nc %h ssh' MACHINE`, and scp, rsync and editors that work over ssh follow. A machine is named by its agent id, by its name (case, spaces and hyphens ignored) or by a unique prefix; an ambiguous name is refused. `subnsub-helper peers` lists the entries this machine holds. `subnsub-helper carry [on|off]` shows or sets whether this machine carries connections between the owner's other computers; it is off by default.
 - **Who may reach what:** only signed commands from a dashboard decide: `mesh-key`, `mesh-peer`, `mesh-peers` and `mesh-narrow`. They travel the tunnel alone (`tunnel-only` on the relay road), need a pinned key, and are refused from a portable copy and from a primary helper's delegated key. Each machine holds only its own entries, in `mesh-peers` (mode `0600`), and enforces them itself. An entry names one other machine: its tunnel address (this machine may dial it), the tunnel key it dials this machine from, its identity (Ed25519), what it may ask for here (`in`: `ssh`, `tcp:<port>`, `carry`), and the route this machine takes to it (`v`: up to three agent ids in order; empty is direct). `mesh-peers` keeps the listed entries and removes every other. `mesh-narrow` only reduces an entry: `in` becomes what the old list and the given one share, the route is replaced, and the address and keys stay; it makes no entry. An entry counts only while the key that signed it is in `trusted-keys`. No two entries may share a dial key or an identity.
 - **Two keys:** this machine dials each peer from a key of its own, derived from `mesh-seed` and that peer's agent id (two clients sharing one key would push each other off the DERP relay). That key says only who is at the door. Who is asking is proven inside the stream: each stream is a TLS 1.3 session between its two ends, with self-signed certificates checked against the identity in the entry. The far end finds the caller's entry by that identity and checks `in`; the caller accepts only the machine it asked for. A machine that carries a stream sees ciphertext, and cannot pose as either end.
 - **The door and carrying:** there is one path on the tunnel, `/v1/mesh/stream` (`Upgrade: mesh`), and a peer's key opens that path and nothing else. Without `X-Mesh-Route` the stream is for this machine. With it (the agent ids still to go, the destination last), this machine passes the stream to the first of them, if the entry of the machine at the door names `carry`, `carry on` is set here, and this machine holds the next machine's address. Each hop judges only the hop before it. A route may not name a machine twice, or the machine itself.
 - **Latency of each hop:** `mesh-links` (also `tunnel-only`) takes a list of agent ids. For those this machine holds entries for, it pings each a few times with the tunnel's own ping, keeps the best, and answers `{links: {agent: {ms, road, at, err?}}, pending: […]}`; `road` says whether the path is direct or through DERP. A figure taken within the last minute is given as it is, and the machines still being measured are listed in `pending`. Nothing is measured until a page asks.
-- **The switches here win:** a port is given only while the console is on (a port on the loopback address is no more than what one shell line reaches). Carrying needs `carry on`, set at this machine. `MON_MESH=off` turns all of it off. `MON_SSH_PORT` names sshd's port where it is not 22. The destination is always a port on this machine's loopback address, never another address on its network.
+- **The switches here win:** a port is given only while the console is on (a port on the loopback address is no more than what one shell line reaches). Carrying needs `carry on`, set at this machine. `MON_MESH=off` turns all of it off. The destination is always a port on this machine's loopback address, never another address on its network.
 - **When a stream ends:** when either end closes it; at once when the peer's entry is changed or removed; within seconds when the console is turned off, `carry off` is set, or the key that signed the entry is removed. At most 64 streams run at a time (in, out and carried together). After one end has finished writing, a stream with no bytes the other way for two minutes ends.
-- **`mesh.sock`** (mode `0600`, in a `0700` directory) is how `nc` reaches the running helper, which holds the one tunnel client for each peer. `{"op":"peers"}` gives no addresses and no keys.
+- **`mesh.sock`** (mode `0600`, in a `0700` directory) is how `nc` reaches the running helper, which holds the one tunnel client for each peer. `{"op":"peers"}` gives no addresses and no keys. On Windows it is a Unix-domain socket too, and the access control lists of its folder and of the socket itself stand in for the modes: each must let in only this user, SYSTEM and the administrators (`transport/owner_windows.go`).
 
-From helper 2026.12.07.1, a machine with a pinned passkey keeps the owner's network for itself (`net.go`, `machine.go`): it fetches signed documents from the relay, checks them, and works out its own entries, so a change of rules arrives with no dashboard page open. The hello reports `net`. Windows has no helper network, but signs its requests to the relay as the others do.
+From helper 2026.12.08.1, the helper answers the `ssh` service itself (`mesh_ssh.go`, `mesh_ssh_unix.go`, `mesh_ssh_windows.go`, `sshfs.go`), and nothing is passed to the machine's SSH server. A stream that asks for `ssh` speaks the SSH protocol on the stream. No port is opened for it, and it makes no difference whether the machine runs an SSH server. To reach the machine's own sshd, give `tcp:22`, which is a port like any other. `MON_SSH_PORT` is gone. The hello reports `mesh-ssh`.
+
+- **Who gets in:** that is settled before the first SSH byte. The stream's TLS session has proved which machine is calling, and its entry here names `ssh`. No key or password is asked for, and the user name the client sends is not read. The caller is signed in as the user the helper runs as, in that user's shell (`cmd.exe` on Windows). The console switch decides here as it does for ports.
+- **Sessions:** a shell, a command (the user's shell with `-c`; `cmd /d /s /c` on Windows) and `sftp`. A terminal is given when the client asks for one, with its size, `TERM`, window changes and the terminal modes the client sends (a pseudoconsole on Windows). Without one the session has three pipes, and the end of input is passed on, which scp, rsync and git rely on. The environment is the helper's own with what a login adds; the client may set only `LANG`, `LC_*` and `COLORTERM`. `SSH_CLIENT` and `SSH_CONNECTION` name the loopback address, because a stream has no caller address to give. The exit status is carried back; a process ended by a signal reports 128 plus the signal's number.
+- **Ports:** `direct-tcpip` (`ssh -L`, `-D`, an editor's remote mode) reaches ports on this machine's loopback address only. Nothing listens for the caller (`-R`), and no agent or X11 is forwarded.
+- **sftp:** the helper starts another process of itself for each sftp session and serves the protocol on its standard input and output. The files are those the helper's user can reach, with the one refusal the rest of the helper keeps: a Photos or Music library is not opened, read, changed or listed, and a link that leads into one is not followed. A new file is made `0600` and a new folder `0700` unless the request gives a mode. The protocol's own rename does not replace an existing name; the POSIX rename extension does. A session holds at most 256 open files and folders. On Windows a path is written `/C:/Users/me`, only drive letters are reached (no `\\server\share`, no device paths), and `/` itself cannot be listed.
+- **When it ends:** with the stream (see "When a stream ends" above). On Linux, macOS and FreeBSD the session's processes are hung up and, two seconds later, killed; a session that ends by itself leaves alone what it put in the background. On Windows the session's processes run in a job object that ends with the session. Before the helper replaces itself in an update, it ends every SSH session. A connection carries at most 64 channels.
+- **Host key:** the machine's helper network identity, the key the stream's TLS session has already proved. A client that reached this machine's sshd through `nc` before holds sshd's key in `known_hosts`; `ssh-keygen -R MACHINE` removes it.
+- **Not in Logins:** these sessions are not counted in [Logins](#logins), which reads the SSH server's and Tailscale SSH's logs.
+
+From helper 2026.12.07.1, a machine with a pinned passkey keeps the owner's network for itself (`net.go`, `machine.go`): it fetches signed documents from the relay, checks them, and works out its own entries, so a change of rules arrives with no dashboard page open. The hello reports `net`.
 
 - **This machine's key:** the identity derived from `mesh-seed` (Ed25519). Every request to the relay carries its signature in `X-Mon-Agent`, `X-Mon-Key`, `X-Mon-At`, `X-Mon-Nonce` and `X-Mon-Sig`, over `subnsub-machine-v1`, the request's kind (`push`, `commands`, `result`, `sync`, `uninstall`, `net`), the agent id, the time in seconds, the nonce and the SHA-256 of the body. Where this machine's clock is more than 90 seconds from the relay's, the time is the relay's. `subnsub-helper peers` prints the key's fingerprint and whether this machine is in the network.
 - **The documents:** each travels as `{doc, by, sig, cert?}`: the JSON text that was signed, the device key that signed it, the signature, and that device's enrollment by a passkey. A policy (`subnsub-net-v1`) holds `rev`, `members` (agent id to machine key), `tags`, `out` (machines removed), `void` (vouchers withdrawn), `rules` (`from` and `to` are an agent id, `tag:<name>` or `*`; `svc` lists `ssh` or `tcp:<port>`) and `roads` (`"<from>><to>"` to the machines that carry). A voucher (`subnsub-voucher-v1`) names a joining key `k`, a name and tags where given, and `exp`, seven days away at most. A join is a machine's key signed by a voucher's key (`subnsub-join-v1`). A card (`subnsub-card-v1`) is signed by a machine's own key: its tunnel address, the key it dials each other machine from, whether it carries and whether it gives ports.
@@ -254,6 +282,15 @@ From helper 2026.12.07.1, a machine with a pinned passkey keeps the owner's netw
 - **Fetching:** the relay's answer to a push carries `net`, the number its copy stands at. When this machine holds another number, it asks with `POST /net`; it also asks at start, when its own card changes, and every ten minutes. What it holds is in `mesh-net` (mode `0600`). A policy is taken only when its `rev` is higher than the one held, and it stays when the relay no longer has it. Vouchers, joins and cards follow the relay's current list.
 - **Taking effect:** the entries worked out from the rules replace the list the dashboard sent; dialing, answering and carrying are as above. A machine that holds a policy refuses `mesh-peer`, `mesh-peers` and `mesh-narrow` with `net-held`. Once the device key that signed the policy no longer counts on this machine, no entry does.
 - **What the relay can do:** withhold documents, so the machines go on with the rules they hold and a removal arrives late; or leave a machine off its list, so the others cannot reach it. It cannot add a machine or a rule.
+
+From helper 2026.12.08.1, signed rules give no more than what the owner's passkey approved (`net.go`: `netRatchet`, `netRead`, `netTake`, `netGuard`). A device key signs the policy, and anything that runs in the browser can use that key; the passkey's signature is asked for on a page of its own.
+
+- **The approval:** a policy may carry `ok = {set, ad, cd, sig}`. `set` is the JSON text of a list `{n, members, tags, rules, vouch, exp}`: the machines the network may hold, their tags, the services of each rule, the vouchers not yet used and when each expires. `n` only rises. The rest is a passkey assertion whose challenge is `SHA-256("subnsub-net-ok-v1\n" + len(d) + ":" + d + "\n")`, where `d` is the base64 SHA-256 of `set`. The text has one reading (`netOkStrict`): known lowercase names only, none of them twice, nothing after the text, and `vouch` and `exp` pair one to one.
+- **What it bounds:** the machine keeps the approval with the highest `n` it has seen (`allow` in `mesh-net`) and takes from a policy only what that approval also lists. What a policy has taken away since stays away until a newer approval: a machine in `out`, an unused voucher in `void`, and the rule services and tags in `cut` under the same `n`. Taking away needs no approval. Routes (`roads`) are not in the list.
+- **Vouchers:** a voucher's key must be in `vouch`. A voided voucher admits no new machine. A voucher expires at the earlier of its own `exp` and the list's. A join first seen after that counts only where the list names that machine with that key, and an agent id the list names belongs to the key it names.
+- **Whose approval counts:** a passkey pinned at the machine, by the install line's `MON_PASSKEY` or by `subnsub-helper passkey add`. One added from a dashboard with a browser's key is marked `via=key` in `trusted-passkeys`: it vouches for browsers as before, and approves nothing for the network until `passkey add` is run for it on the machine. Passkeys added that way before this version carry no mark and count. Once the passkey that signed an approval is removed, the approval no longer counts.
+- **Without an approval:** a machine that held a policy before is held to what that policy gave, from its first fetch on this version (`netFrozen`). A machine that held only entries sent over the tunnel is held to the first policy it fetches. A newly installed machine takes nothing.
+- **Over the tunnel:** on a machine with such a passkey pinned, `mesh-peer` may keep or narrow an entry. A new machine, a changed key or an added service is refused with `needs-passkey`.
 
 ### Pairing
 
@@ -316,7 +353,7 @@ Run `subnsub-helper` with no arguments to inspect the exact JSON snapshot produc
 
 ## System metrics
 
-| Metric | Linux | macOS | FreeBSD | Windows (source only) |
+| Metric | Linux | macOS | FreeBSD | Windows |
 |---|---|---|---|---|
 | CPU usage & split | user / system / **iowait** / **steal** | user / sys | — | user / system |
 | Memory (total / available / cached) | Yes | Yes | — | Yes |
@@ -696,7 +733,7 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 | `MON_AGENT_ID` | Pin a specific `agent_id` instead of `~/.config/subnsub-helper/agent-id` |
 | `MON_CONSOLE` | `1` or `0`: override the `console` switch for this run |
 | `MON_UPDATE`, `MON_AUTOUPDATE` | `1` or `0`: override the `update` and `autoupdate` switches |
-| `MON_UPDATE_BASE` | Override the HTTPS release bucket URL used by self-update |
+| `MON_UPDATE_BASE` | Override the HTTPS release base URL used by self-update |
 | `MON_ADAPTERS` | Set `off` to disable signed `adapters.json` hot-updates |
 | `MON_SYNC` | `1` or `0`: override the `sessions-sync` switch |
 | `MON_DIRECT` | `1` or `0`: override the `direct` tunnel switch |
@@ -707,7 +744,6 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 | `MON_MUSIC` | Set `off` to share no music for this run, whatever `music.json` says |
 | `MON_WEBDAV_PASSWORD` | The password `music add-webdav` stores for the folder (asked for when unset) |
 | `MON_MESH` | Set `off` to close the helper network on this machine: no entries count, no port is given and nothing is carried |
-| `MON_SSH_PORT` | The local sshd's port, on the loopback address, for the helper network's `ssh` service (default `22`) |
 | `MON_BEACON` | Set `off` to keep sending full snapshots to the relay while a direct tunnel is active |
 | `MON_IPV4` | `off`, or a custom `cdn-cgi/trace`-compatible HTTPS URL for public IPv4 lookup |
 | `MON_MYIP` | `off`, or a custom HTTPS origin for on-demand exit IP checks |
@@ -724,7 +760,7 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 
 ## Configuration & state files
 
-All state lives in `~/.config/subnsub-helper/` (mode `0700`):
+All state lives in `~/.config/subnsub-helper/` (mode `0700`; `%USERPROFILE%\.config\subnsub-helper` on Windows):
 
 | File | Purpose |
 |---|---|
@@ -757,13 +793,13 @@ cd go && sh build.sh          # builds dist/subnsub-helper-<goos>-<goarch>, SHA2
 go test ./...
 ```
 
-Builds are reproducible (`CGO_ENABLED=0 -trimpath -buildvcs=false`). Compiling the same release commit produces byte-for-byte identical binaries matching `SHA256SUMS` and the `SUM_*` constants in [`install.sh`](install.sh) — except the two macOS binaries, which a release signs after building them (see above) and which therefore match the "as built, before signing" checksums in that release's notes instead:
+Builds are reproducible (`CGO_ENABLED=0 -trimpath -buildvcs=false`). Compiling the same release commit produces byte-for-byte identical binaries matching `SHA256SUMS` and the `SUM_*` constants in [`install.sh`](install.sh) and [`install.ps1`](install.ps1) — except the two macOS binaries, which a release signs after building them (see above) and which therefore match the "as built, before signing" checksums in that release's notes instead:
 
 ```sh
 cd go && sh build.sh && sha256sum dist/*
 ```
 
-> **Note:** Building requires Go 1.21 or newer on `PATH`; `build.sh` automatically fetches the pinned Go 1.27 toolchain via `GOTOOLCHAIN=auto`. Cross-repo lockstep tests (`coverage_test.go`, `clis_test.go`, `detail_test.go`) automatically skip when run outside the monorepo.
+> **Note:** Building requires Go 1.21 or newer on `PATH`; `build.sh` automatically fetches the pinned Go 1.27 toolchain via `GOTOOLCHAIN=auto`. Cross-repo lockstep tests (`coverage_test.go`, `clis_test.go`, `detail_test.go`) automatically skip when run outside the monorepo. A push that changes `go/` or `install.ps1` runs [the Windows workflow](.github/workflows/windows.yml) on x64 and ARM64: `go vet`, the tests, a smoke run of the binary, three helpers reached with the system's `ssh.exe` and `scp.exe`, and the installer.
 
 ## Reference implementation
 

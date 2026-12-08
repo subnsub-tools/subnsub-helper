@@ -211,6 +211,11 @@ const (
 	// documents the owner's devices signed (main package, net.go); a page
 	// sends it no entries.
 	CapNet = "net"
+	// CapMeshSSH: "ssh" asked of this computer is answered by this helper
+	// itself, the rule being the login (main package, mesh_ssh_unix.go), and
+	// not passed to the machine's sshd as before 2026-12-08. The page says
+	// which of the two a computer does by it.
+	CapMeshSSH = "mesh-ssh"
 	// CapPrimary: this machine coordinates the owner's helpers — it holds
 	// the primary signing key and signs the limited set of kinds members
 	// accept from it (main package, primary.go).

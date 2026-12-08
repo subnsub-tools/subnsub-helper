@@ -1,41 +1,50 @@
 <#
 subnsub-helper installer for Windows.
 
-⚠ WINDOWS BINARIES ARE NOT CURRENTLY PUBLISHED, AND THIS SCRIPT WILL NOT INSTALL ANYTHING.
-
-Windows support is present in the Go source tree (`go/`, behind `//go:build windows`),
-but prebuilt Windows binaries are not currently published:
-
-  - no Windows binary is served from the release bucket;
-  - the checksums below are placeholders so this script declines cleanly rather
-    than accepting an unverifiable binary.
-
-Everything past this notice describes how the Scheduled Task installer works
-when Windows binaries are enabled.
+Windows 10 (1809) or later, x64 or ARM64. Run it in PowerShell:
 
   & ([scriptblock]::Create((irm https://tools.subnsub.com/monitor/install.ps1))) -Token <TOKEN>
 
-Paste the same token on every machine you want to watch — each one gets its own
+Paste the same token on every machine you want to watch -- each one gets its own
 dashboard, told apart by a random id it creates on first run. To name one, add
 -Name:
 
-  … -Token <TOKEN> -Name "tokyo build box"
+  ... -Token <TOKEN> -Name "tokyo build box"
 
 The dashboard can also run commands on a machine, and that is OFF unless you ask
-for it right here — add -Console, or turn it on later with
+for it right here -- add -Console, or turn it on later with
 `subnsub-helper console on`. With it on, this machine runs what you type on the
 dashboard, as this user, and writes every command to its own log first.
 
+Those commands never pass through the relay: they come only through the
+end-to-end encrypted tunnel, and only from a browser whose key this machine has
+pinned -- the line copied from your account's Dashboard carries one (-PubKey),
+your account's passkeys (-Passkey), which let a browser this machine has never
+seen be let in when a passkey signs for it, and a joining key (-Join), which
+puts this computer in your network. All three are public keys or one-time
+values; see install.sh, which takes the same three as MON_PUBKEY, MON_PASSKEY
+and MON_JOIN.
+
 And it can update the helper for you, so a new release does not mean logging
 into every box. Also off by default: add -RemoteUpdate, or turn it on later with
-`subnsub-helper update on`. -Console implies it — a console can already run this
-installer. Nothing is downloaded until you press the button: there is no timer,
-and what gets installed comes from the release bucket and is checked against its
-published checksum, so the dashboard chooses only WHEN.
+`subnsub-helper update on`. -Console implies it -- a console can already run this
+installer. Nothing is downloaded until you press the button, and what gets
+installed is checked against its published checksum, so the dashboard chooses
+only WHEN. Or let the helper press it: add -AutoUpdate (or
+`subnsub-helper autoupdate on` later) and it looks once an hour and installs a
+newer release by itself. That switch counts only with remote updates on.
+
+A switch given as off (-Console:$false, -RemoteUpdate:$false,
+-AutoUpdate:$false) turns it off on a machine where an earlier install turned
+it on; a switch not given leaves it as it was.
+
+What Windows does not have: the Terminal tab and Manager.
+The helper network does, and its SSH: a rule on the Dashboard that lets one of
+your computers use SSH here signs it in as this user, in cmd.exe.
 
 Source: https://github.com/subnsub-tools/subnsub-helper (Apache-2.0)
 
-…and if you would rather look first, which is the reasonable instinct for
+...and if you would rather look first, which is the reasonable instinct for
 anything that installs a background process:
 
   irm https://tools.subnsub.com/monitor/install.ps1 -OutFile install.ps1
@@ -50,7 +59,7 @@ Uninstall:  .\install.ps1 -Uninstall
 
 WHY A SCHEDULED TASK AND NOT A SERVICE. A Windows service has to answer the
 service control manager, which means either a second executable or a Go
-dependency this project does not carry — and registering one needs
+dependency this project does not carry -- and registering one needs
 administrator rights that nothing else about this install needs. A task runs as
 you, is visible in a tool everybody already has, and is removed by deleting it.
 The cost is that it starts at logon rather than at boot; -RemoteUpdate and
@@ -63,8 +72,21 @@ param(
     [string]$Name = $env:MON_NAME,
     [string]$CpaUrl = $env:MON_CPA_URL,
     [string]$CpaKey = $env:MON_CPA_KEY,
+    # As the line copied from the Dashboard carries them: the dashboard key
+    # allowed to command this machine, the account's passkeys (one or more of
+    # es256:<base64> or rs256:<base64>, commas between), and a joining key.
+    [string]$PubKey = $env:MON_PUBKEY,
+    [string]$Passkey = $env:MON_PASSKEY,
+    [string]$Join = $env:MON_JOIN,
     [switch]$Console,
     [switch]$RemoteUpdate,
+    [switch]$AutoUpdate,
+    # The end-to-end tunnel the Dashboard's Files, Speed and the helper network
+    # travel over (install.sh's --direct), and the token of the computer that
+    # coordinates the others (its --primary). The Dashboard's line carries
+    # both where they are needed.
+    [switch]$Direct,
+    [string]$Primary = $env:MON_PRIMARY,
     [switch]$Uninstall,
     # Install from a binary you already have, for testing a build before it is
     # published. The checksum step is skipped: you supplied the file, so there
@@ -79,12 +101,17 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Relay    = if ($env:MON_RELAY) { $env:MON_RELAY } else { 'https://monitor.subnsub.com' }
 $Base     = if ($env:MON_BASE)  { $env:MON_BASE }  else { 'https://tools.subnsub.com/monitor' }
+# GitHub first: the public repository's release of this very version, whose
+# files anybody can check against the source. $Base when GitHub cannot be
+# reached; the checksums below decide either way.
+$GitHubReleases = 'https://github.com/subnsub-tools/subnsub-helper/releases'
+$Release = 'PLACEHOLDER_release'   # stamped by the release
 $AppName  = 'subnsub-helper'
 $TaskName = 'subnsub-helper'
 $BinDir   = if ($env:MON_BINDIR) { $env:MON_BINDIR } else { Join-Path $HOME '.local\bin' }
 # The same directory the helper itself reads, and the same one the Unix
 # installer writes: ~/.config/subnsub-helper. Not %APPDATA%, which is where a
-# Windows program would ordinarily put this — one path for all platforms is what
+# Windows program would ordinarily put this -- one path for all platforms is what
 # lets a single -Uninstall, and a single reader in the helper, be correct
 # everywhere. The helper looks here and nowhere else.
 $ConfDir  = Join-Path $HOME '.config\subnsub-helper'
@@ -92,7 +119,7 @@ $ConfDir  = Join-Path $HOME '.config\subnsub-helper'
 # Expected SHA-256 of each published binary, baked in.
 #
 # This is the whole point of the script being readable before you run it. A
-# checksum fetched from the same host the binary came from proves nothing —
+# checksum fetched from the same host the binary came from proves nothing --
 # whoever can swap one can swap both. These live here, in the file you were
 # invited to read, and are regenerated alongside each upload by the release
 # script that publishes the binaries. A binary that does not match is not
@@ -103,12 +130,19 @@ $SUM_windows_amd64 = 'PLACEHOLDER_windows_amd64'
 $SUM_windows_arm64 = 'PLACEHOLDER_windows_arm64'
 
 function Say([string]$m) { Write-Host $m }
-function Die([string]$m) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
+# Run as the Dashboard's line runs it -- fetched and run in the PowerShell
+# window somebody has open -- this is not a file, and "exit" would close that
+# window with the reason still unread. There it stops with an error instead.
+$script:AsFile = [bool]$PSCommandPath
+function Die([string]$m) {
+    if ($script:AsFile) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
+    throw "error: $m"
+}
 
 # UTF-8 with NO byte-order mark, and this is not a preference.
 #
 # Set-Content -Encoding UTF8 writes a BOM on Windows PowerShell. The token file
-# is read by the helper as KEY=VALUE lines, and a BOM prefixes the first KEY —
+# is read by the helper as KEY=VALUE lines, and a BOM prefixes the first KEY --
 # so the name stops matching, the token is not found, and the machine installs
 # perfectly and never appears on the dashboard. The helper strips one defensively
 # now; this side still writes none.
@@ -120,7 +154,7 @@ function Write-TextFile([string]$Path, [string]$Text) {
 # The Windows equivalent of chmod 0600 on a file holding a bearer secret.
 #
 # A profile directory is already out of reach of other standard users, so this
-# is the second lock rather than the first — but the first one is a default, and
+# is the second lock rather than the first -- but the first one is a default, and
 # defaults are what an inherited ACL from a redirected or shared profile
 # directory quietly changes. Inheritance is switched OFF and the list rebuilt
 # from nothing: this user, and the administrators who could read it anyway.
@@ -161,7 +195,7 @@ function Read-Manifest {
 #
 # Windows will not let a running image be overwritten, which the Unix installer
 # never has to think about. Both the task and any copy someone started by hand
-# have to go, and then the file has to actually become free — Stop-Process
+# have to go, and then the file has to actually become free -- Stop-Process
 # returns before the process is gone.
 function Stop-Helper([string]$BinPath) {
     try {
@@ -172,7 +206,7 @@ function Stop-Helper([string]$BinPath) {
     Get-Process -Name $AppName -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path -eq $BinPath } |
         ForEach-Object {
-            try { $_.Kill(); $_.WaitForExit(5000) } catch {}
+            try { $_.Kill(); [void]$_.WaitForExit(5000) } catch {}
         }
 }
 
@@ -204,12 +238,12 @@ if ($Uninstall) {
     #
     # token.current is the renewed token the helper writes for itself; it is a
     # bearer secret like the installed one and has to go with it. token.current.new
-    # too — it is the write-then-rename staging name, and a crash between the two
+    # too -- it is the write-then-rename staging name, and a crash between the two
     # steps leaves a readable bearer secret under it that nothing else would ever
     # clean up.
     #
     # The .prev binary is what the last self-update moved aside, and the log is
-    # this machine's own record — the one thing here that is not a secret, and
+    # this machine's own record -- the one thing here that is not a secret, and
     # still not something to leave behind after an uninstall.
     foreach ($f in @($bin, "$bin.prev",
                      (Join-Path $ConfDir 'token'), (Join-Path $ConfDir 'token.current'),
@@ -220,26 +254,74 @@ if ($Uninstall) {
                      (Join-Path $ConfDir 'log.1'), (Join-Path $ConfDir 'manifest'))) {
         Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item -LiteralPath $ConfDir -Force -ErrorAction SilentlyContinue
+    # And what the helper keeps for the tunnel and the helper network: the
+    # keys it pinned, its own, and what your other computers were told of it.
+    # Named one by one, as in install.sh: a file this script does not know is
+    # not this script's to delete.
+    foreach ($n in @('autoupdate', 'trusted-keys', 'trusted-passkeys', 'join-seed', 'join-seed.new',
+                     'direct', 'allowed-clients', 'allowed-clients.new', 'derpmap',
+                     'tailcat.key', 'tailcat.region', 'tailcat.region.new', 'tailcat.psk', 'tailcat.psk.new',
+                     'address', 'address.new', 'probes-state.json', 'probes-state.json.new',
+                     'probes.key', 'probes.key.new', 'update-github-down', 'access-asked',
+                     'mesh-peers', 'mesh-peers.new', 'mesh-seed', 'mesh-seed.new', 'mesh-carry', 'mesh.sock',
+                     'mesh-net', 'mesh-net.new', 'net-join', 'net-join.new', 'metrics.sock',
+                     'pairing', 'pairing.new', 'clones', 'clones.new', 'clone-access', 'clone-access.new',
+                     'primary-sign', 'primary-seed', 'primary-roster', 'primary-roster.new',
+                     'primary-tickets', 'primary-tickets.new', 'primary-join', 'primary-join.new',
+                     'primary-drops', 'primary-drops.new', 'delegated-keys', 'delegated-keys.new')) {
+        Remove-Item -LiteralPath (Join-Path $ConfDir $n) -Force -ErrorAction SilentlyContinue
+    }
+    # The directory goes when nothing is left in it. With something left,
+    # Remove-Item would ask before going on, and where nobody can be asked
+    # Windows PowerShell fails on the question itself.
+    if ((Test-Path -LiteralPath $ConfDir) -and -not (Get-ChildItem -LiteralPath $ConfDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        Remove-Item -LiteralPath $ConfDir -Force -ErrorAction SilentlyContinue
+    }
     Say "removed $AppName"
-    exit 0
+    if ($script:AsFile) { exit 0 }
+    return
 }
 
 # -------------------------------------------------------------- token / name
 if (-not $Token) {
-    Die "no token. Usage: .\install.ps1 -Token <TOKEN> [-Name LABEL] [-Console] [-RemoteUpdate]"
+    Die "no token. Usage: .\install.ps1 -Token <TOKEN> [-Name LABEL] [-Console] [-RemoteUpdate] [-AutoUpdate]"
 }
 # Same shape the relay accepts. Beyond catching typos this is what keeps a token
 # with a quote in it from becoming part of a task definition, which is XML.
 if ($Token -notmatch '^[A-Za-z0-9_-]+$') { Die "token has characters outside [A-Za-z0-9_-]" }
 if ($Token.Length -lt 24 -or $Token.Length -gt 128) { Die "token must be 24-128 characters" }
 
+# The three the Dashboard's line carries, by shape: each is about to be a line
+# of a file the helper reads, and one that is not what it says is refused
+# here, while somebody is watching, rather than left where it lets nobody in.
+if ($PubKey -and $PubKey -cnotmatch '^[A-Za-z0-9+/]{43}=$') { Die "-PubKey is not a dashboard key (32 bytes in base64)" }
+$Passkeys = @()
+if ($Passkey) {
+    foreach ($one in ($Passkey -split ',')) {
+        if ($one -cnotmatch '^(es256|rs256):[A-Za-z0-9+/_=-]{40,1600}$') { Die "-Passkey is not a list of passkeys (es256:<base64> or rs256:<base64>, commas between)" }
+        $Passkeys += $one
+    }
+}
+if ($Join -and $Join -cnotmatch '^[A-Za-z0-9_-]{43}$') { Die "-Join is not a joining key" }
+# The primary token, as install.sh checks it: <b64 signing key>.<64 hex>.<64
+# hex>.<tc address>. Shape only; the helper checks the rest. It needs the
+# tunnel the join travels over.
+$PrimaryParts = $null
+if ($Primary) {
+    if ($Primary -cnotmatch '^([A-Za-z0-9+/]{43}=)\.([0-9a-f]{64})\.([0-9a-f]{64})\.(tc[A-Za-z0-9_-]{16,2048})$') {
+        Die "-Primary is not a primary token (want <key>.<node>.<join>.<tc address>)"
+    }
+    $PrimaryParts = @($Matches[1], $Matches[2], $Matches[3], $Matches[4])
+    $directOn = if ($PSBoundParameters.ContainsKey('Direct')) { [bool]$Direct } else { Test-Path -LiteralPath (Join-Path $ConfDir 'direct') -PathType Leaf }
+    if (-not $directOn) { Die "-Primary needs -Direct (or a machine where the tunnel is already on)" }
+}
+
 # The relay URL is interpolated into the task's arguments. Keep it to an https
 # URL made of characters that cannot end an argument and start another.
 if ($Relay -notmatch '^https://[A-Za-z0-9:/._-]+$') { Die "relay must be an https:// URL" }
 
 # Where tokens get renewed, for people running their own relay. It has to
-# survive into the TASK — a task carries no environment at all, so this goes in
+# survive into the TASK -- a task carries no environment at all, so this goes in
 # the same file as the token and the helper reads both from there.
 $Site = $env:SUBNSUB_MONITOR_SITE
 if ($Site -and $Site -notmatch '^https://[A-Za-z0-9:/._-]+$') {
@@ -282,18 +364,34 @@ try {
         Say "installing from $LocalBinary"
         Copy-Item -LiteralPath $LocalBinary -Destination $tmp -Force
     } else {
-        Say "downloading $asset"
         try {
             # Windows PowerShell defaults to whatever SecurityProtocol the
             # machine was configured with, and on an unpatched build that can
-            # still be TLS 1.0 — which the download host refuses.
+            # still be TLS 1.0 -- which the download hosts refuse.
             [Net.ServicePointManager]::SecurityProtocol =
                 [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         } catch {}
-        try {
-            Invoke-WebRequest -Uri "$Base/$asset" -OutFile $tmp -UseBasicParsing
-        } catch {
-            Die "download failed: $Base/$asset ($($_.Exception.Message))"
+        # GitHub's release of this version first, and then the same file from
+        # $Base. Either way the checksum below is this script's own, so where
+        # the bytes came from does not change what is accepted; a file that
+        # fails it is refused, not fetched again from the other place. Not
+        # tried with MON_BASE set (a test host) or from an unstamped copy.
+        $fetched = $false
+        if (-not $env:MON_BASE -and $Release -notlike 'PLACEHOLDER_*') {
+            Say "downloading $asset $Release from GitHub"
+            try {
+                Invoke-WebRequest -Uri "$GitHubReleases/download/v$Release/$asset" -OutFile $tmp -UseBasicParsing -TimeoutSec 60
+                $fetched = (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0)
+            } catch {}
+            if (-not $fetched) { Say "GitHub could not be reached, or has no $asset for $Release; downloading from $($Base -replace '^https://','') instead" }
+        }
+        if (-not $fetched) {
+            Say "downloading $asset"
+            try {
+                Invoke-WebRequest -Uri "$Base/$asset" -OutFile $tmp -UseBasicParsing
+            } catch {
+                Die "download failed: $Base/$asset ($($_.Exception.Message))"
+            }
         }
     }
     if (-not (Test-Path $tmp) -or (Get-Item $tmp).Length -eq 0) { Die "downloaded file is empty" }
@@ -302,11 +400,11 @@ try {
     if (-not $LocalBinary) {
         $want = (Get-Variable -Name "SUM_windows_$goarch" -ValueOnly)
         if ($want -like 'PLACEHOLDER_*') {
-            Die "this installer has no checksum for windows/$goarch — refusing to run an unverified binary"
+            Die "this installer has no checksum for windows/$goarch -- refusing to run an unverified binary"
         }
         $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLower()
         if ($got -ne $want.ToLower()) {
-            Die "checksum mismatch — expected $want, got $got. NOT installing."
+            Die "checksum mismatch -- expected $want, got $got. NOT installing."
         }
         Say "checksum ok"
     }
@@ -321,7 +419,7 @@ try {
     # replaces anything is a rename within one filesystem.
     #
     # $tmp is in the system temp directory, which is very often a different
-    # volume — and `Move-Item` across volumes silently degrades into a copy.
+    # volume -- and `Move-Item` across volumes silently degrades into a copy.
     # A copy is not atomic: interrupt it and the service path holds half a
     # binary, which is worse than holding the old one, and worse still because
     # the old process has already been stopped by then.
@@ -334,7 +432,7 @@ try {
     # The same order the agent uses to replace itself, for the same reason: the
     # running image can be RENAMED but not replaced in place, so it moves aside
     # and the new one takes the name. Both steps are renames inside one
-    # directory, and the previous binary is kept — `.prev` is what somebody
+    # directory, and the previous binary is kept -- `.prev` is what somebody
     # reaches for when an install goes wrong on a machine they cannot see.
     $prev = "$bin.prev"
     $done = $false
@@ -360,7 +458,7 @@ try {
     }
     if (-not $done) {
         Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-        Die "could not replace $bin — something is still running it"
+        Die "could not replace $bin -- something is still running it"
     }
     Say "installed $bin"
 } finally {
@@ -374,8 +472,8 @@ try {
 # This matters more here than on Linux, where systemd reads a separate
 # token-only EnvironmentFile and the token never reaches a command line. A
 # scheduled task carries NO environment: the only two other places a token could
-# go on this platform are the task's arguments — readable by every process on
-# the machine — or the user's persistent environment, which would hand it to
+# go on this platform are the task's arguments -- readable by every process on
+# the machine -- or the user's persistent environment, which would hand it to
 # every program that user ever starts. So the helper reads this file itself.
 #
 # This is the BOOTSTRAP token and it is not the last word. Tokens expire after
@@ -416,7 +514,7 @@ Write-TextFile (Join-Path $ConfDir 'manifest') "INSTALLED_BIN=$bin`nINSTALLED_LA
 
 # ------------------------------------------------------------------ name file
 # Written as a file rather than passed through the task definition on purpose: a
-# name is free text — spaces, quotes, CJK — and a task definition is XML. The
+# name is free text -- spaces, quotes, CJK -- and a task definition is XML. The
 # helper reads it, trims it and drops control characters; nothing here has to be
 # escaped because nothing here is a template.
 if ($Name) {
@@ -428,19 +526,89 @@ if ($Name) {
 # --------------------------------------------------------- console / update
 # The switches that let the dashboard run commands here and replace this binary.
 # Their EXISTENCE is the setting; nothing reads what is in them. Written only
-# when asked for, and never removed by a plain reinstall — an operator's earlier
-# decision is left alone rather than silently reversed in either direction.
-if ($Console) {
-    $f = Join-Path $ConfDir 'console'
-    Write-TextFile $f "on`n"
+# when asked for, and removed only when given as off (-Console:$false) -- a
+# reinstall that does not name a switch leaves an operator's earlier decision
+# alone rather than silently reversing it in either direction.
+function Set-Switch([string]$File, [string]$Param) {
+    $f = Join-Path $ConfDir $File
+    if (-not $script:Given.ContainsKey($Param)) { return }
+    if ($script:Given[$Param]) {
+        Write-TextFile $f "on`n"
+        Protect-File $f
+    } else {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }
+}
+$script:Given = @{}
+foreach ($k in @('Console', 'RemoteUpdate', 'AutoUpdate', 'Direct')) {
+    if ($PSBoundParameters.ContainsKey($k)) { $script:Given[$k] = [bool]$PSBoundParameters[$k] }
+}
+Set-Switch 'console' 'Console'
+# As in install.sh: its own file, also beside the console's, so that a later
+# `console off` leaves an update switch that was set here explicitly.
+Set-Switch 'update' 'RemoteUpdate'
+# The timer's switch. Harmless on its own, since the helper counts it only
+# beside the update switch -- and said out loud when that one is not on.
+Set-Switch 'autoupdate' 'AutoUpdate'
+if ($AutoUpdate -and -not (Test-Path (Join-Path $ConfDir 'update')) -and -not (Test-Path (Join-Path $ConfDir 'console'))) {
+    Say "note: -AutoUpdate counts only with remote updates on; add -RemoteUpdate, or run '$bin update on'"
+}
+# Until 2026-10-13 a marker file here switched the read-only diagnostics on.
+# The helper no longer reads it, so a leftover is removed.
+Remove-Item -LiteralPath (Join-Path $ConfDir 'diagnostics') -Force -ErrorAction SilentlyContinue
+
+# --------------------------------------------------------- trusted key files
+# APPENDED, never overwritten: running the installer again from a second
+# browser is how a second key gets added, and truncating here would silently
+# revoke the first one. A key is present when it is a line's first field: the
+# helper writes a browser's key with the passkey that vouched for it after it.
+function Add-Line([string]$File, [string]$Line, [switch]$FirstField) {
+    $f = Join-Path $ConfDir $File
+    $have = @()
+    if (Test-Path -LiteralPath $f -PathType Leaf) { $have = @([IO.File]::ReadAllLines($f)) }
+    foreach ($l in $have) {
+        $got = if ($FirstField) { ($l.Trim() -split '\s+', 2)[0] } else { $l }
+        if ($got -ceq $Line) { return }
+    }
+    $text = ''
+    foreach ($l in $have) { if ($l -ne '') { $text += "$l`n" } }
+    Write-TextFile $f ($text + "$Line`n")
     Protect-File $f
 }
-# NOT written when -Console is given: the console allows this on its own, and a
-# second file would mean `console off` later left behind a switch nobody set.
-if ($RemoteUpdate -and -not $Console) {
-    $f = Join-Path $ConfDir 'update'
-    Write-TextFile $f "on`n"
-    Protect-File $f
+if ($PubKey) { Add-Line 'trusted-keys' $PubKey -FirstField }
+foreach ($one in $Passkeys) { Add-Line 'trusted-passkeys' $one }
+
+# ------------------------------------------------------------- joining key
+# For the helper alone, which deletes it once it has signed with it. Written
+# under another name first, so that the helper never reads half of it.
+if ($Join) {
+    $f = Join-Path $ConfDir 'join-seed'
+    Write-TextFile "$f.new" "$Join`n"
+    Protect-File "$f.new"
+    Move-Item -LiteralPath "$f.new" -Destination $f -Force
+}
+
+# ------------------------------------------------------------- the tunnel
+# The same shape as the console's switch: existence is the setting, written
+# only when asked for and removed only when given as off (-Direct:$false).
+Set-Switch 'direct' 'Direct'
+# The address changes if the tunnel's identity does, and an old one would be
+# shown as though it were current.
+if ($script:Given.ContainsKey('Direct') -and $script:Given['Direct']) {
+    Remove-Item -LiteralPath (Join-Path $ConfDir 'address') -Force -ErrorAction SilentlyContinue
+}
+# The primary join (go/primary.go), as install.sh writes it: the signing key
+# pinned for the coordination kinds only, and the join key held until the
+# helper's join lands. Each under another name first.
+if ($PrimaryParts) {
+    $f = Join-Path $ConfDir 'delegated-keys'
+    Write-TextFile "$f.new" "$($PrimaryParts[0]) nodekey:$($PrimaryParts[1]) primary`n"
+    Protect-File "$f.new"
+    Move-Item -LiteralPath "$f.new" -Destination $f -Force
+    $f = Join-Path $ConfDir 'primary-join'
+    Write-TextFile "$f.new" "$($PrimaryParts[3])`n$($PrimaryParts[2])`n"
+    Protect-File "$f.new"
+    Move-Item -LiteralPath "$f.new" -Destination $f -Force
 }
 
 # Materialise this machine's dashboard id now rather than leaving it to the
@@ -454,26 +622,25 @@ $action = New-ScheduledTaskAction -Execute $bin -Argument "connect $Relay" -Work
 # Two triggers, and the second one is what stands in for `Restart=always`.
 #
 # A task that fails can be restarted, but a task that EXITS CLEANLY has simply
-# finished — and exiting cleanly is exactly what a helper does after replacing
+# finished -- and exiting cleanly is exactly what a helper does after replacing
 # its own binary. So the restart cannot hang off failure. A trigger that fires
 # every minute, combined with IgnoreNew below, does the job with no timer and no
 # state: while the helper is running the trigger starts nothing at all, and the
 # minute it is not, one starts.
-$triggers = @(New-ScheduledTaskTrigger -AtLogOn -User $me)
-try {
-    $triggers += New-ScheduledTaskTrigger -Once -At (Get-Date) `
-        -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration ([TimeSpan]::MaxValue)
-} catch {
-    # Some builds refuse an unbounded duration on this cmdlet. The fallback is
-    # DAILY, not a single 24-hour window, and the difference is the whole point:
-    # a one-shot trigger repeating for a day stops repeating after a day, and a
-    # machine that stays logged in — a server, which is most of them — would
-    # then have no restart path at all. Task Scheduler only repeats within the
-    # duration it was given, so the duration has to be re-armed by something,
-    # and a daily trigger is the something.
-    $triggers += New-ScheduledTaskTrigger -Daily -At (Get-Date) `
-        -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 24)
-}
+$atLogon = New-ScheduledTaskTrigger -AtLogOn -User $me
+# With no duration the repeating goes on for good, on every Windows this
+# installer runs on (10 and later). [TimeSpan]::MaxValue, which older advice
+# gives for "for good", is refused when the task is registered there.
+$every = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+# Should a build refuse that one, the fallback is DAILY, not a single 24-hour
+# window, and the difference is the whole point: a one-shot trigger repeating
+# for a day stops repeating after a day, and a machine that stays logged in --
+# a server, which is most of them -- would then have no restart path at all.
+# A daily trigger takes no repetition from the cmdlet, so it borrows one.
+$daily = New-ScheduledTaskTrigger -Daily -At (Get-Date)
+$daily.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+    -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 24)).Repetition
+$triggerSets = @(@($atLogon, $every), @($atLogon, $daily))
 
 $settings = New-ScheduledTaskSettingsSet `
     -MultipleInstances IgnoreNew `
@@ -490,21 +657,28 @@ $settings = New-ScheduledTaskSettingsSet `
 # standard user usually does not have, so it is tried and not required.
 $registered = $false
 $whenever = $false
+$why = ''
+# -ErrorAction on each call: these cmdlets live in a module, which does not see
+# this script's $ErrorActionPreference, and a registration that failed would
+# otherwise be reported as done.
 foreach ($logon in @('S4U', 'Interactive')) {
-    try {
-        $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType $logon -RunLevel Limited
-        Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers `
-            -Settings $settings -Principal $principal -Force `
-            -Description "subnsub-helper - pushes AI coding quota to $Relay" | Out-Null
-        $registered = $true
-        $whenever = ($logon -eq 'S4U')
-        break
-    } catch { }
+    foreach ($set in $triggerSets) {
+        try {
+            $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType $logon -RunLevel Limited -ErrorAction Stop
+            Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $set `
+                -Settings $settings -Principal $principal -Force -ErrorAction Stop `
+                -Description "subnsub-helper - pushes AI coding quota to $Relay" | Out-Null
+            $registered = $true
+            $whenever = ($logon -eq 'S4U')
+            break
+        } catch { $why = "$_".Trim() }
+    }
+    if ($registered) { break }
 }
 if (-not $registered) {
-    Die "could not register the scheduled task. Run manually:  $bin connect $Relay"
+    Die "could not register the scheduled task ($why). Run manually:  $bin connect $Relay"
 }
-Start-ScheduledTask -TaskName $TaskName
+try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Die "the scheduled task is registered and did not start ($("$_".Trim())). Run manually:  $bin connect $Relay" }
 Say "started (Get-ScheduledTask $TaskName)"
 if ($whenever) {
     Say "runs:           whether or not you are signed in"
@@ -532,6 +706,10 @@ if (Test-Path (Join-Path $ConfDir 'console')) {
     # this platform for the switch to disagree with, so turning it on later is
     # the whole procedure.
     Say "console:        off. Turn it on with:  & '$bin' console on"
+}
+if (Test-Path (Join-Path $ConfDir 'trusted-keys')) {
+    Say "dashboard key:  pinned - the console and the files answer that browser alone,"
+    Say "                over the encrypted tunnel."
 }
 if (Test-Path (Join-Path $ConfDir 'console')) {
     Say "update:         ON - implied by the console, which can already run this installer."

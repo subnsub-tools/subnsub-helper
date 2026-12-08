@@ -51,5 +51,8 @@ func restartInto(self string) error {
 		}
 	}
 	env = append(env, updatedFromEnv+"="+helperVersion)
+	// The new image keeps no connection of this one's: what ran on the
+	// helper's own SSH is ended first (mesh_ssh_unix.go).
+	meshSSHStop()
 	return syscall.Exec(self, argv, env)
 }

@@ -16,13 +16,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,7 +124,15 @@ func TestE2EMeshProcesses(t *testing.T) {
 	procs := []*meshProc{{name: "alpha"}, {name: "carrier"}, {name: "omega"}}
 	a, c, o := procs[0], procs[1], procs[2]
 	for _, m := range procs {
-		m.home = filepath.Join(t.TempDir(), m.name)
+		// A short path: the helper's sockets are under it, and a unix
+		// socket's address has room for 108 bytes, which the names
+		// t.TempDir() makes on a Windows runner leave too little of.
+		base, terr := os.MkdirTemp("", "m")
+		if terr != nil {
+			t.Fatal(terr)
+		}
+		t.Cleanup(func() { os.RemoveAll(base) })
+		m.home = filepath.Join(base, m.name)
 		os.MkdirAll(m.home, 0o700)
 		m.browser = key.NewNode()
 		must(m, "name", m.name)
@@ -313,16 +322,67 @@ func TestE2EMeshProcesses(t *testing.T) {
 	} else {
 		t.Logf("omega to alpha: %s", strings.TrimSpace(out))
 	}
-	// sshd, where this host runs one: its greeting through the mesh.
-	if l, err := net.DialTimeout("tcp", "127.0.0.1:22", time.Second); err == nil {
-		l.Close()
-		entry(o, a, meshPeerArgs{Key: a.keys[o.agent], ID: a.id, In: []string{svc, "ssh"}})
-		out, _ := run(a, "SSH-2.0-meshtest\r\n", "nc", "omega", "ssh")
-		if !strings.HasPrefix(out, "SSH-2.0-") {
-			t.Fatalf("sshd's greeting through the mesh: %q", out)
+	// SSH: omega's helper answers it itself, whether or not this host runs
+	// an sshd, and the rule is the login.
+	entry(o, a, meshPeerArgs{Key: a.keys[o.agent], ID: a.id, In: []string{svc, "ssh"}})
+	out, _ = run(a, "SSH-2.0-meshtest\r\n", "nc", "omega", "ssh", "--direct")
+	if !strings.HasPrefix(out, "SSH-2.0-subnsub-helper") {
+		t.Fatalf("the helper's SSH greeting through the mesh: %q", out)
+	}
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Logf("no ssh client on this host; the system's own not tried")
+		return
+	}
+	// The system's ssh, with no key to offer and a name omega has no user
+	// of: a command, and a file by scp where there is one.
+	// A configuration of its own, empty, so that the user's is not read.
+	conf := filepath.Join(a.home, "ssh_config")
+	if err := os.WriteFile(conf, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := []string{"-F", conf, "-o", "ProxyCommand=" + bin + " nc %h ssh --direct", "-o", "StrictHostKeyChecking=accept-new",
+		"-o", "UserKnownHostsFile=" + filepath.Join(a.home, "known"), "-o", "IdentityAgent=none", "-o", "IdentityFile=none", "-o", "BatchMode=yes"}
+	tool := func(name string, args ...string) (string, string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Env = env(a)
+		// Files are named from here, with no drive letter for scp to read
+		// as a host's name.
+		cmd.Dir = a.home
+		var so, se bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &so, &se
+		err := cmd.Run()
+		return so.String(), se.String(), err
+	}
+	t0 = time.Now()
+	line := "echo in; pwd; exit 7"
+	if runtime.GOOS == "windows" {
+		// The session there is cmd.exe.
+		line = "echo in& cd& exit 7"
+	}
+	so, se, err := tool(sshBin, append(append([]string{}, opts...), "nobody-here@omega", line)...)
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 7 || !strings.EqualFold(strings.ReplaceAll(so, "\r", ""), "in\n"+o.home+"\n") {
+		t.Fatalf("ssh omega: %q %v\n%s\nomega: %s", so, err, se, o.log.String())
+	}
+	t.Logf("ssh omega, a command: %s", time.Since(t0).Round(time.Millisecond))
+	if scpBin, err := exec.LookPath("scp"); err == nil {
+		src := filepath.Join(a.home, "sent.txt")
+		if err := os.WriteFile(src, []byte(big), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		t.Logf("sshd through the mesh: %s", strings.TrimSpace(strings.SplitN(out, "\n", 2)[0]))
-	} else {
-		t.Logf("no sshd on this host's loopback; ssh itself not tried (%v)", fmt.Sprint(err))
+		if so, se, err := tool(scpBin, append(append([]string{}, opts...), "sent.txt", "nobody-here@omega:got.txt")...); err != nil {
+			t.Fatalf("scp to omega: %v\n%s%s", err, so, se)
+		}
+		if b, err := os.ReadFile(filepath.Join(o.home, "got.txt")); err != nil || string(b) != big {
+			t.Fatalf("what scp left on omega: %d bytes, %v", len(b), err)
+		}
+	}
+	// The rule gone, so is the login.
+	entry(o, a, meshPeerArgs{Key: a.keys[o.agent], ID: a.id, In: []string{svc}})
+	if so, _, err := tool(sshBin, append(append([]string{}, opts...), "nobody-here@omega", "echo in")...); err == nil {
+		t.Fatalf("ssh omega without the rule: %q", so)
 	}
 }

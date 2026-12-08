@@ -1,14 +1,17 @@
 # Builds, tests and runs the helper on Windows.
 #
-# Windows binaries are not published (go/build.sh, install.ps1): the port is
-# kept in the source behind `//go:build windows`, and this is where it is run,
-# on Windows itself, for both processors. Three things, each on its own:
+# The release workflow builds the Windows binaries on Linux; this is where the
+# helper is run on Windows itself, for both processors. Each on its own:
 #
 #   - go vet and go test, the same tests the release runs on Linux;
-#   - the build, as go/build.sh makes the other platforms' (static, trimmed);
+#   - the build, as go/build.sh makes it (static, trimmed);
 #   - go/smoke-windows.ps1, which runs the built program: its version, one
 #     reading of this machine, a relay on this machine alone that it pushes
-#     to, and its local server.
+#     to, and its local server;
+#   - three of the built program as three computers of one owner, with
+#     Windows' own ssh and scp signing in from one to another by a rule;
+#   - go/smoke-install-windows.ps1, which runs install.ps1 in Windows
+#     PowerShell: the files, the scheduled task, a second install, -Uninstall.
 #
 # Nothing here is published, and no secret is used.
 
@@ -17,7 +20,7 @@ name: windows
 on:
   push:
     branches: [main]
-    paths: ['go/**', '.github/workflows/windows.yml']
+    paths: ['go/**', 'install.ps1', '.github/workflows/windows.yml']
   workflow_dispatch:
 
 permissions: {}
@@ -81,3 +84,20 @@ jobs:
       - name: Smoke
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./smoke-windows.ps1 -Exe "${{ runner.temp }}\subnsub-helper.exe" -Arch ${{ matrix.arch }}
+
+      # Three of the built program as three computers, over the public
+      # tailcat relay: one reaches another, and Windows' own ssh and scp
+      # sign in to it by the rule alone.
+      - name: Three helpers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          MON_MESH_BIN: ${{ runner.temp }}\subnsub-helper.exe
+        run: |
+          Get-Command ssh, scp | Format-Table Name, Source
+          go test -count=1 -run TestE2EMeshProcesses -v .
+
+      # Last: it registers a task and stops whatever runs from the path it
+      # installs to.
+      - name: Installer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./smoke-install-windows.ps1 -Exe "${{ runner.temp }}\subnsub-helper.exe" -Installer "${{ github.workspace }}\install.ps1"

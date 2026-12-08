@@ -53,6 +53,23 @@ package main
 // first key seen for it: a second voucher does not hand an id, and the rules
 // and tags written for it, to another key.
 //
+// HOW WIDE THE NETWORK MAY BE is the owner's passkey's to say (2026-12-07).
+// A device key is used by whatever runs in its browser: an extension, malware,
+// a proxy that rewrites the page. So a policy may carry an approval (ok): a
+// list of members, tags, rules and vouchers not yet used, numbered, with the
+// passkey's signature over its hash, made on the approving page where the
+// owner pressed a button for it. A machine that has taken one lets a policy
+// give only what the newest approval it has seen lists; anything more a
+// policy says is not in force here. Taking away needs no passkey: a computer
+// put out, a voucher voided, and what the policy lists as cut are remembered
+// here until a newer approval, so that a device key cannot put back what the
+// owner took away. (A machine that was off when something was taken away
+// has not seen it go: it can be shown the approval it last took, with the
+// policy as it was. No signature of a device's can be told from another.)
+// A machine that held a policy before it met any approval goes on as it
+// did until it meets one; one that takes its first policy from the relay
+// (netSync) takes nothing without one.
+//
 // WHAT THE RELAY CAN STILL DO is keep a newer document back. A policy with
 // a lower number than the one held is never taken, a card older than the
 // one held neither, and what is held outlives the relay's forgetting it.
@@ -60,6 +77,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -70,6 +88,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,6 +100,7 @@ const (
 	netSigVersion     = "subnsub-net-v1"
 	voucherSigVersion = "subnsub-voucher-v1"
 	cardSigVersion    = "subnsub-card-v1"
+	netOkSigVersion   = "subnsub-net-ok-v1"
 
 	netDocMax     = 128 << 10
 	netVoucherMax = 2 << 10
@@ -93,6 +113,11 @@ const (
 	netMaxMembers = 256
 	netMaxTaken   = 1024
 	netMaxPins    = 4096
+	// What an approval lists, as text, and what a policy says was taken away
+	// since: one line for each service of a rule and each tag.
+	netOkSetMax = 96 << 10
+	netMaxCut   = 4096
+	netCutMax   = 200
 
 	netTick       = time.Minute
 	netSafetyWait = 10 * time.Minute
@@ -133,6 +158,49 @@ type netPolicy struct {
 	Void    []string            `json:"void,omitempty"`
 	Rules   []netRule           `json:"rules,omitempty"`
 	Roads   map[string][]string `json:"roads,omitempty"`
+	// The passkey's word on how wide the network may be, and what the owner
+	// has taken away since it was given (netCutRule, netCutTag).
+	Ok  *netOk   `json:"ok,omitempty"`
+	Cut []string `json:"cut,omitempty"`
+}
+
+// netOk is an approval as a policy carries it: the list, as the text whose
+// hash the passkey signed, and the assertion.
+type netOk struct {
+	Set string `json:"set"`
+	AD  string `json:"ad"`
+	CD  string `json:"cd"`
+	Sig string `json:"sig"`
+}
+
+// netOkSet is what an approval lists. N numbers it: the device's clock, as a
+// policy's rev is. Vouch is the vouchers nobody has joined under yet, by
+// their key, each with the tags its computer may take.
+type netOkSet struct {
+	N       int64               `json:"n"`
+	Members map[string]string   `json:"members,omitempty"`
+	Tags    map[string][]string `json:"tags,omitempty"`
+	Rules   []netRule           `json:"rules,omitempty"`
+	Vouch   map[string][]string `json:"vouch,omitempty"`
+	// Exp is the day each of those vouchers runs out, as the passkey was
+	// shown it: a device's key cannot give one a longer life.
+	Exp map[string]int64 `json:"exp,omitempty"`
+}
+
+// netAllow is the newest approval this machine has taken, and what has been
+// taken away since. By is the passkey that signed it; "" with nothing
+// listed is a machine that has met no approval and takes nothing without.
+type netAllow struct {
+	N       int64               `json:"n"`
+	By      string              `json:"by,omitempty"`
+	Members map[string]string   `json:"members,omitempty"`
+	Tags    map[string][]string `json:"tags,omitempty"`
+	Rules   []netRule           `json:"rules,omitempty"`
+	Vouch   map[string][]string `json:"vouch,omitempty"`
+	Exp     map[string]int64    `json:"exp,omitempty"`
+	Out     []string            `json:"out,omitempty"`
+	Void    []string            `json:"void,omitempty"`
+	Cut     []string            `json:"cut,omitempty"`
 }
 
 type netVoucher struct {
@@ -186,6 +254,9 @@ type netHeld struct {
 	Pins     map[string]string `json:"pins,omitempty"`
 	// This computer's card as the relay last took it.
 	Own *netSigned `json:"own,omitempty"`
+	// How wide the passkey lets the network be here; nil on a machine that
+	// held a policy before it met any approval.
+	Allow *netAllow `json:"allow,omitempty"`
 }
 
 // ── reading one document ─────────────────────────────────────────────────
@@ -273,23 +344,11 @@ func netParsePolicy(doc []byte) (netPolicy, bool) {
 	if json.Unmarshal(doc, &p) != nil || p.V != 1 || p.Rev < 1 {
 		return p, false
 	}
-	if len(p.Members) > netMaxMembers || len(p.Tags) > netMaxMembers || len(p.Rules) > netMaxRules ||
-		len(p.Out) > netMaxTaken || len(p.Void) > netMaxTaken || len(p.Roads) > netMaxMembers*netMaxMembers {
+	if len(p.Out) > netMaxTaken || len(p.Void) > netMaxTaken || len(p.Roads) > netMaxMembers*netMaxMembers || len(p.Cut) > netMaxCut {
 		return p, false
 	}
-	seen := map[string]bool{}
-	for a, k := range p.Members {
-		if !putAgentRE.MatchString(a) || exactKey(k) == nil || seen[k] {
-			return p, false
-		}
-		seen[k] = true
-	}
-	for a, tags := range p.Tags {
-		t, ok := netTagsOK(tags)
-		if !ok || !putAgentRE.MatchString(a) {
-			return p, false
-		}
-		p.Tags[a] = t
+	if !netGrantsOK(&p) {
+		return p, false
 	}
 	for _, a := range p.Out {
 		if !putAgentRE.MatchString(a) {
@@ -301,19 +360,18 @@ func netParsePolicy(doc []byte) (netPolicy, bool) {
 			return p, false
 		}
 	}
-	for i, r := range p.Rules {
-		if !netSelOK(r.From) || !netSelOK(r.To) || len(r.Svc) == 0 || len(r.Svc) >= meshMaxIn {
+	for _, c := range p.Cut {
+		if c == "" || len(c) > netCutMax {
 			return p, false
 		}
-		svc := append([]string(nil), r.Svc...)
-		sort.Strings(svc)
-		svc = slices.Compact(svc)
-		for _, s := range svc {
-			if s == meshSvcCarry || !meshSvcOK(s) {
-				return p, false
-			}
+	}
+	if ok := p.Ok; ok != nil {
+		// Its shape; whose signature it is, and what it lists, is read where
+		// it is taken (netRatchet).
+		if ok.Set == "" || len(ok.Set) > netOkSetMax || exactBase64(ok.AD, enrollAuthDataMax) == nil ||
+			exactBase64(ok.CD, enrollClientDataMax) == nil || exactBase64(ok.Sig, 1024) == nil {
+			return p, false
 		}
-		p.Rules[i].Svc = svc
 	}
 	for k, via := range p.Roads {
 		from, to, ok := netRoadKey(k)
@@ -327,6 +385,317 @@ func netParsePolicy(doc []byte) (netPolicy, bool) {
 		}
 	}
 	return p, true
+}
+
+// netGrantsOK checks the members, tags and rules of a policy, or of an
+// approval read as one, and puts tags and services in order.
+func netGrantsOK(p *netPolicy) bool {
+	if len(p.Members) > netMaxMembers || len(p.Tags) > netMaxMembers || len(p.Rules) > netMaxRules {
+		return false
+	}
+	seen := map[string]bool{}
+	for a, k := range p.Members {
+		if !putAgentRE.MatchString(a) || exactKey(k) == nil || seen[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	for a, tags := range p.Tags {
+		t, ok := netTagsOK(tags)
+		if !ok || !putAgentRE.MatchString(a) {
+			return false
+		}
+		p.Tags[a] = t
+	}
+	for i, r := range p.Rules {
+		if !netSelOK(r.From) || !netSelOK(r.To) || len(r.Svc) == 0 || len(r.Svc) >= meshMaxIn {
+			return false
+		}
+		svc := append([]string(nil), r.Svc...)
+		sort.Strings(svc)
+		svc = slices.Compact(svc)
+		for _, s := range svc {
+			if s == meshSvcCarry || !meshSvcOK(s) {
+				return false
+			}
+		}
+		p.Rules[i].Svc = svc
+	}
+	return true
+}
+
+// ── the passkey's word ───────────────────────────────────────────────────
+
+// netCutRule and netCutTag are how a policy names one thing taken away: a
+// service of a rule, a tag of a computer. No selector holds a space or ">",
+// no machine id a "#".
+func netCutRule(from, to, svc string) string { return from + ">" + to + " " + svc }
+func netCutTag(agent, tag string) string     { return agent + "#" + tag }
+
+// netOkChallenge is the 32 bytes the passkey must have been asked to sign
+// for an approval of this text: the text's hash, in base64 as the approving
+// page is handed it, as one length-prefixed field under a version line of
+// its own (passkey.go, enrollChallenge).
+func netOkChallenge(set string) []byte {
+	d := sha256.Sum256([]byte(set))
+	f := base64.StdEncoding.EncodeToString(d[:])
+	sum := sha256.Sum256([]byte(netOkSigVersion + "\n" + strconv.Itoa(len(f)) + ":" + f + "\n"))
+	return sum[:]
+}
+
+// netParseOkSet reads what an approval lists and checks its shape, as a
+// policy's is checked.
+func netParseOkSet(text string) (netOkSet, bool) {
+	var s netOkSet
+	if text == "" || len(text) > netOkSetMax || !netOkStrict(text) || json.Unmarshal([]byte(text), &s) != nil || s.N < 1 {
+		return s, false
+	}
+	p := netPolicy{Members: s.Members, Tags: s.Tags, Rules: s.Rules}
+	if !netGrantsOK(&p) || len(s.Vouch) > netMaxMembers || len(s.Exp) != len(s.Vouch) {
+		return s, false
+	}
+	for k, tags := range s.Vouch {
+		t, ok := netTagsOK(tags)
+		if !ok || exactKey(k) == nil || s.Exp[k] <= 0 {
+			return s, false
+		}
+		s.Vouch[k] = t
+	}
+	return s, true
+}
+
+// netOkStrict: the text names each thing once and by its exact name. Go's
+// decoder takes "Members" for "members" and the last of two fields of one
+// name; a page reads neither that way, and one text must not be two lists.
+func netOkStrict(text string) bool {
+	dec := json.NewDecoder(strings.NewReader(text))
+	var walk func(where string) bool
+	walk = func(where string) bool {
+		t, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		d, open := t.(json.Delim)
+		if !open {
+			return true
+		}
+		switch d {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				kt, err := dec.Token()
+				k, str := kt.(string)
+				if err != nil || !str || seen[k] {
+					return false
+				}
+				seen[k] = true
+				switch where {
+				case "":
+					if !slices.Contains([]string{"n", "members", "tags", "rules", "vouch", "exp"}, k) {
+						return false
+					}
+				case "rules[]":
+					if k != "from" && k != "to" && k != "svc" {
+						return false
+					}
+				}
+				next := k
+				if where != "" {
+					next = where + "." + k
+				}
+				if !walk(next) {
+					return false
+				}
+			}
+		case '[':
+			for dec.More() {
+				if !walk(where + "[]") {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+		_, err = dec.Token() // the closing delimiter
+		return err == nil
+	}
+	if !walk("") {
+		return false
+	}
+	_, err := dec.Token()
+	return err == io.EOF
+}
+
+// netOkBy: the passkey pinned here, and not removed, whose signature an
+// approval carries.
+func netOkBy(ok netOk) (string, bool) {
+	ad := exactBase64(ok.AD, enrollAuthDataMax)
+	cd := exactBase64(ok.CD, enrollClientDataMax)
+	sig := exactBase64(ok.Sig, 1024)
+	if ad == nil || cd == nil || sig == nil {
+		return "", false
+	}
+	// A passkey a browser's key added from afar (runPasskey) may vouch for
+	// browsers; it does not say how wide the network may be. Otherwise the
+	// key this is meant to hold back could name its own approver.
+	var pinned []passkey
+	for _, p := range loadPasskeys() {
+		if !p.byKey && !passkeyRevoked(p.fp) {
+			pinned = append(pinned, p)
+		}
+	}
+	p, why := assertedBy(ad, cd, sig, netOkChallenge(ok.Set), pinned)
+	return p.fp, why == ""
+}
+
+// netAllowStands: the passkey that gave this approval is still pinned here.
+// One that is not approved nothing: what it listed is not in force.
+func netAllowStands(a *netAllow) bool {
+	if a.By == "" {
+		return true
+	}
+	for _, p := range loadPasskeys() {
+		if p.fp == a.By {
+			return !p.byKey && !passkeyRevoked(p.fp)
+		}
+	}
+	return false
+}
+
+// netOwned: a passkey that may say how wide the network is is pinned here.
+func netOwned() bool {
+	for _, p := range loadPasskeys() {
+		if !p.byKey && !passkeyRevoked(p.fp) {
+			return true
+		}
+	}
+	return false
+}
+
+// netFrozen is what a machine that held a policy before it met any approval
+// is held to from then on: what that policy gave, and the vouchers it knew.
+// Nothing wider counts until a passkey says so.
+func netFrozen(h *netHeld) *netAllow {
+	a := &netAllow{}
+	if h.Policy == nil {
+		return a
+	}
+	doc, _, ok := netOpen(*h.Policy, netSigVersion, netDocMax)
+	if !ok {
+		return a
+	}
+	p, ok := netParsePolicy(doc)
+	if !ok {
+		return a
+	}
+	a.Members, a.Tags, a.Rules = map[string]string{}, p.Tags, p.Rules
+	for id, k := range p.Members {
+		if !slices.Contains(p.Out, id) {
+			a.Members[id] = k
+		}
+	}
+	for _, e := range h.Vouchers {
+		vdoc, _, ok := netOpen(e, voucherSigVersion, netVoucherMax)
+		if !ok {
+			continue
+		}
+		if v, ok := netParseVoucher(vdoc); ok && !slices.Contains(p.Void, v.K) {
+			if a.Vouch == nil {
+				a.Vouch, a.Exp = map[string][]string{}, map[string]int64{}
+			}
+			a.Vouch[v.K], a.Exp[v.K] = v.Tags, v.Exp
+		}
+	}
+	return a
+}
+
+// netRatchet brings what is allowed here up to the policy held: a newer
+// approval replaces the one kept, and what the policy takes away is
+// remembered against the one kept. first: this policy is the first this
+// machine ever took from the relay; with no approval in it, nothing is.
+// It reports whether what is kept changed.
+func netRatchet(h *netHeld, first bool) bool {
+	if h.Policy == nil {
+		return false
+	}
+	doc, _, ok := netOpen(*h.Policy, netSigVersion, netDocMax)
+	if !ok {
+		return false
+	}
+	p, ok := netParsePolicy(doc)
+	if !ok {
+		return false
+	}
+	changed := false
+	var n int64
+	if p.Ok != nil {
+		if set, good := netParseOkSet(p.Ok.Set); good {
+			n = set.N
+			if h.Allow == nil || set.N > h.Allow.N {
+				if fp, signed := netOkBy(*p.Ok); signed {
+					h.Allow = &netAllow{N: set.N, By: fp, Members: set.Members, Tags: set.Tags, Rules: set.Rules, Vouch: set.Vouch, Exp: set.Exp}
+					changed = true
+				}
+			}
+		}
+	}
+	if h.Allow == nil {
+		if !first {
+			return changed
+		}
+		h.Allow, changed = &netAllow{}, true
+	}
+	a := h.Allow
+	// Only what the approval lists is remembered as gone: a policy cannot
+	// fill these with names that mean nothing here.
+	for _, id := range p.Out {
+		if slices.Contains(a.Out, id) || len(a.Out) >= netMaxTaken {
+			continue
+		}
+		_, in := a.Members[id]
+		for k := range a.Vouch {
+			in = in || strings.HasPrefix(h.Pins[k], id+"\t")
+		}
+		if in {
+			a.Out, changed = append(a.Out, id), true
+		}
+	}
+	for _, k := range p.Void {
+		// A voucher somebody joined under here has done its work: the
+		// computer it let in stays (netRead), and no other comes under it.
+		if _, in := a.Vouch[k]; !in || h.Pins[k] != "" || slices.Contains(a.Void, k) || len(a.Void) >= netMaxTaken {
+			continue
+		}
+		a.Void, changed = append(a.Void, k), true
+	}
+	// What a policy says was cut is cut from the approval it rides with:
+	// said of an older one, it says nothing of what this one gave since.
+	if n == a.N && len(p.Cut) > 0 {
+		listed := map[string]bool{}
+		for _, r := range a.Rules {
+			for _, s := range r.Svc {
+				listed[netCutRule(r.From, r.To, s)] = true
+			}
+		}
+		for id, tags := range a.Tags {
+			for _, t := range tags {
+				listed[netCutTag(id, t)] = true
+			}
+		}
+		for k, tags := range a.Vouch {
+			if id, _, ok := strings.Cut(h.Pins[k], "\t"); ok {
+				for _, t := range tags {
+					listed[netCutTag(id, t)] = true
+				}
+			}
+		}
+		for _, c := range p.Cut {
+			if listed[c] && !slices.Contains(a.Cut, c) && len(a.Cut) < netMaxCut {
+				a.Cut, changed = append(a.Cut, c), true
+			}
+		}
+	}
+	return changed
 }
 
 func netParseVoucher(doc []byte) (netVoucher, bool) {
@@ -412,21 +781,87 @@ func netRead(h *netHeld, judge func(ed25519.PublicKey, json.RawMessage) bool) ne
 	}
 	w.live = true
 	w.members, w.cards = map[string]netMember{}, map[string]netCard{}
+	// With an approval taken, the policy gives only what it lists and
+	// nothing taken away since. tagsOf and the rules below see to the tags
+	// and the services; who is a member is settled here.
+	allow := h.Allow
+	if allow != nil && !netAllowStands(allow) {
+		allow = &netAllow{}
+	}
+	gone, cut := map[string]bool{}, map[string]bool{}
+	if allow != nil {
+		for _, a := range allow.Out {
+			gone[a] = true
+		}
+		for _, c := range allow.Cut {
+			cut[c] = true
+		}
+		for _, c := range p.Cut {
+			cut[c] = true
+		}
+	}
+	// The voucher of the approval's under which this machine saw a computer
+	// join, by that computer and its key; "" for none.
+	under := func(agent, key string) string {
+		if allow == nil {
+			return ""
+		}
+		for k := range allow.Vouch {
+			if h.Pins[k] == netPin(agent, key) && h.Pins[netIDPin(agent)] == key {
+				return k
+			}
+		}
+		return ""
+	}
+	tagsOf := func(agent string, tags, may []string) []string {
+		if allow == nil {
+			return tags
+		}
+		var out []string
+		for _, t := range tags {
+			if slices.Contains(may, t) && !cut[netCutTag(agent, t)] {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
 	out := map[string]bool{}
 	for _, a := range p.Out {
 		out[a] = true
 	}
 	keys := map[string]bool{}
+	unlisted := map[string]string{} // named by the policy, and not let in by it
 	for a, k := range p.Members {
 		if out[a] {
 			continue
 		}
-		w.members[a] = netMember{Agent: a, Key: k, Tags: p.Tags[a], m: exactKey(k)}
+		tags := p.Tags[a]
+		if allow != nil {
+			may, listed := allow.Tags[a], allow.Members[a] == k
+			if _, named := allow.Members[a]; !listed && !named {
+				// Not on the list by name: the computer that joined under
+				// a voucher on it, as this machine saw. An id the list
+				// gives to another key is that key's alone.
+				v := under(a, k)
+				may, listed = allow.Vouch[v], v != ""
+			}
+			if !listed || gone[a] {
+				unlisted[a] = k
+				continue
+			}
+			tags = tagsOf(a, tags, may)
+		}
+		w.members[a] = netMember{Agent: a, Key: k, Tags: tags, m: exactKey(k)}
 		keys[k] = true
 	}
 	void := map[string]bool{}
 	for _, k := range p.Void {
 		void[k] = true
+	}
+	if allow != nil {
+		for _, k := range allow.Void {
+			void[k] = true
+		}
 	}
 	vouchers := map[string]netVoucher{}
 	for _, e := range h.Vouchers {
@@ -434,15 +869,22 @@ func netRead(h *netHeld, judge func(ed25519.PublicKey, json.RawMessage) bool) ne
 		if !ok || !judge(vby, e.Cert) {
 			continue
 		}
-		if v, ok := netParseVoucher(vdoc); ok && !void[v.K] {
-			vouchers[v.K] = v
+		v, ok := netParseVoucher(vdoc)
+		if !ok || void[v.K] {
+			continue
 		}
+		if allow != nil {
+			if _, listed := allow.Vouch[v.K]; !listed {
+				continue
+			}
+		}
+		vouchers[v.K] = v
 	}
 	joins := append([]netJoin(nil), h.Joins...)
 	sort.Slice(joins, func(i, j int) bool { return joins[i].Agent < joins[j].Agent })
 	for _, j := range joins {
 		v, ok := vouchers[j.K]
-		if !ok || out[j.Agent] || !joinOK(j) || h.Pins[j.K] != netPin(j.Agent, j.M) || h.Pins[netIDPin(j.Agent)] != j.M {
+		if !ok || out[j.Agent] || gone[j.Agent] || !joinOK(j) || h.Pins[j.K] != netPin(j.Agent, j.M) || h.Pins[netIDPin(j.Agent)] != j.M {
 			continue
 		}
 		if have, named := w.members[j.Agent]; named {
@@ -454,6 +896,17 @@ func netRead(h *netHeld, judge func(ed25519.PublicKey, json.RawMessage) bool) ne
 			}
 			continue
 		}
+		if k, other := unlisted[j.Agent]; other && k != j.M {
+			// The policy names another key for this id: not this one.
+			continue
+		}
+		if allow != nil {
+			// Nor where the approval does: no voucher takes a listed
+			// computer's place.
+			if k, named := allow.Members[j.Agent]; named && k != j.M {
+				continue
+			}
+		}
 		if keys[j.M] || len(w.members) >= netMaxMembers {
 			continue
 		}
@@ -461,8 +914,33 @@ func netRead(h *netHeld, judge func(ed25519.PublicKey, json.RawMessage) bool) ne
 		if t, set := p.Tags[j.Agent]; set {
 			tags = t
 		}
+		if allow != nil {
+			tags = tagsOf(j.Agent, tags, allow.Vouch[j.K])
+		}
 		w.members[j.Agent] = netMember{Agent: j.Agent, Key: j.M, Tags: tags, Name: v.Name, m: exactKey(j.M)}
 		keys[j.M] = true
+	}
+	if allow != nil {
+		// The rules: each service the approval lists for the same two ends.
+		may := map[string]bool{}
+		for _, r := range allow.Rules {
+			for _, s := range r.Svc {
+				may[netCutRule(r.From, r.To, s)] = true
+			}
+		}
+		var rules []netRule
+		for _, r := range p.Rules {
+			var svc []string
+			for _, s := range r.Svc {
+				if c := netCutRule(r.From, r.To, s); may[c] && !cut[c] {
+					svc = append(svc, s)
+				}
+			}
+			if len(svc) > 0 {
+				rules = append(rules, netRule{From: r.From, To: r.To, Svc: svc})
+			}
+		}
+		w.policy.Rules = rules
 	}
 	for _, s := range h.Cards {
 		c, ok := netParseCard([]byte(s.Doc))
@@ -676,7 +1154,36 @@ func netEntries(w netWorld, self string) []meshPeer {
 // netMerge takes a bundle into what is held, document by document, each on
 // its own signature. It reports whether anything held changed.
 func netMerge(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMessage) bool) bool {
+	return netTake(h, b, judge, netGuardOff)
+}
+
+// netGuard is how a machine without an approval stands when it takes what
+// the relay holds. netGuardOn: held to what its policy gave before (one that
+// held none takes nothing). netGuardCarry: the same, and a machine that held
+// no policy and had entries from a page is held to the first policy it
+// takes: it was in a network on a browser key's word already, and goes on as
+// it was. netGuardOff holds it to nothing (the tests of everything else).
+type netGuard int
+
+const (
+	netGuardOff netGuard = iota
+	netGuardOn
+	netGuardCarry
+)
+
+// netTake is netMerge; first: this machine has never held a policy, so the
+// one it takes now is in force only as far as an approval lets it be
+// (netRatchet).
+func netTake(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMessage) bool, guard netGuard) bool {
 	changed := false
+	first := guard != netGuardOff
+	carry := guard == netGuardCarry && h.Policy == nil && h.Rev == 0 && h.Allow == nil
+	// A machine that held a policy before it met any approval is held to
+	// what that policy gave (netFrozen); one that held none takes nothing
+	// without an approval (netRatchet).
+	if first && h.Policy != nil && h.Allow == nil {
+		h.Allow, changed = netFrozen(h), true
+	}
 	if b.Policy != nil {
 		if doc, by, ok := netOpen(*b.Policy, netSigVersion, netDocMax); ok && judge(by, b.Policy.Cert) {
 			if p, ok := netParsePolicy(doc); ok && p.Rev > h.Rev {
@@ -685,6 +1192,9 @@ func netMerge(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMes
 			}
 		}
 	}
+	if carry && h.Policy != nil {
+		h.Allow, changed = netFrozen(h), true
+	}
 	// Vouchers and joins are the relay's list as it stands: a computer that
 	// was uninstalled or forgotten is gone from it, and goes from here with
 	// it. Leaving one out is the most the relay can do with that (the pins
@@ -692,6 +1202,25 @@ func netMerge(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMes
 	have := map[string]netVoucher{}
 	var vouchers []netEnvelope
 	now := time.Now().Unix() + relayClock.Load()
+	namedNow := map[string]string{}
+	if h.Policy != nil {
+		if doc, _, ok := netOpen(*h.Policy, netSigVersion, netDocMax); ok {
+			if p, ok := netParsePolicy(doc); ok {
+				namedNow = p.Members
+			}
+		}
+	}
+	// The approval first: which join may be pinned below is the passkey's
+	// to say, and a policy's own word (namedNow) only where there is none.
+	if netRatchet(h, first && h.Policy != nil) {
+		changed = true
+	}
+	allow := h.Allow
+	if (allow == nil && first) || (allow != nil && !netAllowStands(allow)) {
+		// No policy yet, or the approving passkey gone from here: no join
+		// is pinned on a device's word.
+		allow = &netAllow{}
+	}
 	for _, e := range b.Vouchers {
 		doc, by, ok := netOpen(e, voucherSigVersion, netVoucherMax)
 		if !ok || !judge(by, e.Cert) {
@@ -723,8 +1252,26 @@ func netMerge(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMes
 				continue
 			}
 		} else {
-			// Seen for the first time: only under a voucher still good.
-			if now > v.Exp+int64(commandSkew/time.Second) || len(h.Pins)+2 > netMaxPins {
+			// Seen for the first time: only under a voucher still good; or,
+			// past that, where this very computer is named: it joined in
+			// time, says the passkey's list (or, with no approval ever
+			// met, the policy held), to a machine that was off then.
+			exp, named := v.Exp, namedNow[j.Agent] == j.M
+			if allow != nil {
+				// Under an approval: a voucher on its list, not voided
+				// since, no later than the day the list gives it, and
+				// never for an id the list gives to another key.
+				e, listed := allow.Exp[j.K]
+				if _, in := allow.Vouch[j.K]; !in || !listed || slices.Contains(allow.Void, j.K) {
+					continue
+				}
+				k, reserved := allow.Members[j.Agent]
+				if reserved && k != j.M {
+					continue
+				}
+				exp, named = min(exp, e), reserved
+			}
+			if (now > exp+int64(commandSkew/time.Second) && !named) || len(h.Pins)+2 > netMaxPins {
 				continue
 			}
 			if h.Pins == nil {
@@ -738,6 +1285,10 @@ func netMerge(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMes
 	}
 	if !reflect.DeepEqual(h.Vouchers, vouchers) || !reflect.DeepEqual(h.Joins, joins) {
 		h.Vouchers, h.Joins, changed = vouchers, joins, true
+	}
+	// What the passkey allows, now that the joins this machine saw are known.
+	if netRatchet(h, first && h.Policy != nil) {
+		changed = true
 	}
 	// Cards last: whose signature a card needs is known only now.
 	w := netRead(h, judge)
@@ -1092,6 +1643,11 @@ func netSync(client *http.Client, base, token string, full bool) error {
 			}
 			return err
 		}
+		// Asked before the lock below: the two lists have a lock each.
+		guard := netGuardOn
+		if meshPageEntries() > 0 {
+			guard = netGuardCarry
+		}
 		netState.Lock()
 		netState.told = false
 		changed := false
@@ -1112,7 +1668,7 @@ func netSync(client *http.Client, base, token string, full bool) error {
 				netState.held.Own, changed = nil, true
 			}
 		}
-		if !b.Same && netMerge(&netState.held, b, netSignerOK) {
+		if !b.Same && netTake(&netState.held, b, netSignerOK, guard) {
 			changed = true
 		}
 		var saveErr error

@@ -161,7 +161,11 @@ func meshMeasure(p meshPeer) {
 		}
 		pc.release()
 		if !math.IsInf(best, 1) {
-			out.Ms, out.Err = math.Round(best*10)/10, ""
+			// A ping that came back is never said to have taken nothing:
+			// 0 is what an unreachable computer reads (two helpers on one
+			// machine answer inside a tenth of a millisecond, and inside
+			// one tick of a coarse clock).
+			out.Ms, out.Err = math.Max(math.Round(best*10)/10, 0.1), ""
 		} else {
 			out.Road = ""
 		}

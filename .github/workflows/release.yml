@@ -1,8 +1,9 @@
 # Builds the helper and publishes its release, from the source at a tag.
 #
 # A tag v<version> (YYYY.MM.DD.N, matching go/version.go) builds, tests and
-# publishes a DRAFT release: the eight binaries, SHA256SUMS, VERSION and
-# install.sh stamped with those checksums, each binary with a signed build
+# publishes a DRAFT release: the nine binaries, SHA256SUMS, VERSION, and
+# install.sh and install.ps1 (Windows) stamped with those checksums, each
+# binary with a signed build
 # provenance attestation that names this workflow and the tagged commit.
 # The two macOS binaries are code-signed first (go/sign-darwin.sh) with the
 # certificate in go/macos-signing-cert.pem, whose private key is the secret
@@ -88,7 +89,8 @@ jobs:
       - name: Stamp
         run: |
           cp install.sh dist/install.sh
-          sh go/stamp-install.sh dist dist/install.sh "$VERSION"
+          cp install.ps1 dist/install.ps1
+          sh go/stamp-install.sh dist dist/install.sh "$VERSION" dist/install.ps1
           cat dist/SHA256SUMS
           { echo '```'; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -110,7 +112,11 @@ jobs:
 
               curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/install.sh | sh -s -- <TOKEN>
 
-          install.sh carries every binary's SHA-256; SHA256SUMS lists them too. Check where a binary was built:
+          On Windows, in PowerShell:
+
+              & ([scriptblock]::Create((irm https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/install.ps1))) -Token <TOKEN>
+
+          install.sh and install.ps1 carry every binary's SHA-256 between them; SHA256SUMS lists them too. Check where a binary was built:
 
               gh attestation verify subnsub-helper-linux-amd64 --repo $GITHUB_REPOSITORY
 
@@ -120,4 +126,4 @@ jobs:
           sed 's/^/    /' as-built-darwin.txt >> notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "$VERSION" --notes-file notes.md \
-            dist/VERSION dist/SHA256SUMS dist/install.sh dist/subnsub-helper-*
+            dist/VERSION dist/SHA256SUMS dist/install.sh dist/install.ps1 dist/subnsub-helper-*
