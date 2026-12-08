@@ -146,7 +146,7 @@ BASE="${MON_BASE:-https://tools.subnsub.com/monitor}"   # where the binaries liv
 # files anybody can check against the source. BASE above when GitHub cannot
 # be reached — the checksums below decide either way (user 2026-11-06).
 GITHUB_RELEASES=https://github.com/subnsub-tools/subnsub-helper/releases
-RELEASE=2026.12.08.1   # stamped by release.sh
+RELEASE=2026.12.08.2   # stamped by release.sh
 NAME=subnsub-helper
 BINDIR="${MON_BINDIR:-$HOME/.local/bin}"
 LABEL=com.subnsub.helper   # shows up in `launchctl list`; brand domain there too
@@ -165,13 +165,13 @@ OLD_LABEL=com.subnsub.monitor
 # script that publishes the binaries. A binary that does not match is not installed, and a swapped binary
 # would otherwise be free to read ~/.claude/.credentials.json and post it
 # somewhere, which no amount of care in the Go source can prevent.
-SUM_linux_amd64=95f385d5b97e8dae810253cab6f364091b3de7ee7cdec2c0635c9d2cd3d43fe8
-SUM_linux_arm64=e98cf5fcc98b50583dc7e3bb5957a964d09c55de4f7a060a5110fbf19633b257
-SUM_linux_arm=2fcd403a0a73016b24bcf94e5923afa3365d2156fb00020f17930b3e90906bd9
-SUM_darwin_amd64=8f35202c868fa979907c1ff9a2041cd5a711854f610b46fc32f6d31670c25116
-SUM_darwin_arm64=6e861747624ba84e7c2da5fe3a46183fd459001dd85b8280b49bd0c13fba9cc1
-SUM_freebsd_amd64=c651c8bc27a82eeffc53f034616e4a67310f1edee68dc4811d027b5a421df24e
-SUM_freebsd_arm64=cb5bed203c8b1cce7ff4c131c84431dc3717299be5a358974620c8ee660985f9
+SUM_linux_amd64=b3211bcad0d51b6d6c9e0ac2d33f4b0512d6d5c26bd347b25fdc2a14d7eb1120
+SUM_linux_arm64=ab57ec5818cf18579a13c5a39bb1eade59e43440ef5e8a204bc7f98bf2c3ea04
+SUM_linux_arm=e00988f7dadd095bb412435350d183db9a363049600fea6cae50a85cde1d6c68
+SUM_darwin_amd64=998ad6f673b150c21cd3563a67a7baa89c1473ed55e7ed7106383c51e42ed42f
+SUM_darwin_arm64=f580f1c05dfba3fb98edf84de297dc5b1fa3479b5f1160db45766ab60359ed98
+SUM_freebsd_amd64=e26fe08a64b47cd9336e6ded3dd4018e1640a1ac5b12d85ae7b06c676bbdd532
+SUM_freebsd_arm64=61c88d36cb16f577746b2e5caae56ab21e0f1da4d9f77e629cc77bad00760aa0
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
