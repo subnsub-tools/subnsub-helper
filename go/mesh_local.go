@@ -153,6 +153,9 @@ type meshPeersAnswer struct {
 	Carry   bool      `json:"carry"`
 	Tunnel  bool      `json:"tunnel"`
 	Version string    `json:"version"`
+	// MON_MESH=off where this view was made: the running helper's, when it
+	// answered.
+	Off bool `json:"off,omitempty"`
 	// The owner's signed network as held here (net.go).
 	Net netView `json:"net"`
 }
@@ -164,6 +167,7 @@ func meshLocalView() meshPeersAnswer {
 		OK: true, Self: meshWho{Agent: agentID(), Name: agentLabel()}, Peers: []meshWho{},
 		On: meshOn(), Serving: meshServing(), Carry: meshCarrying(),
 		Tunnel: directAddress() != "", Version: helperVersion,
+		Off: meshOff(),
 		Net: netViewNow(),
 	}
 	live := meshLive()
@@ -178,6 +182,23 @@ func meshLocalView() meshPeersAnswer {
 		out.Peers = append(out.Peers, meshWho{Agent: p.Agent, Name: p.Name, Dial: p.Addr != "", In: in, Via: p.Via})
 	}
 	return out
+}
+
+// meshCLIView is what `peers` prints. The running helper answers where it
+// runs: the entries worked out from the owner's signed rules are its own and
+// in no file. Where it does not, this process reads the files.
+func meshCLIView() meshPeersAnswer {
+	if c, err := meshDialSock(); err == nil {
+		c.SetDeadline(time.Now().Add(putAskWait))
+		io.WriteString(c, `{"op":"peers"}`+"\n")
+		var v meshPeersAnswer
+		err = json.NewDecoder(c).Decode(&v)
+		c.Close()
+		if err == nil && v.OK {
+			return v
+		}
+	}
+	return meshLocalView()
 }
 
 func serveMeshLocal(c net.Conn) {
@@ -504,7 +525,7 @@ func runPeersCLI(args []string) int {
 		fmt.Println("not on this system")
 		return 0
 	}
-	view := meshLocalView()
+	view := meshCLIView()
 	onOff := func(b bool) string {
 		if b {
 			return "on"
@@ -513,7 +534,7 @@ func runPeersCLI(args []string) int {
 	}
 	fmt.Printf("this machine: %s (%s)\n", view.Self.Name, view.Self.Agent)
 	switch {
-	case meshOff():
+	case view.Off:
 		fmt.Println("reaching other computers: off (MON_MESH=off)")
 	case !view.On:
 		fmt.Println("reaching other computers: off (no dashboard key is pinned here)")

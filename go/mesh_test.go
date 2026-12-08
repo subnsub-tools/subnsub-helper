@@ -1057,6 +1057,42 @@ func dialMesh(t *testing.T, ask string) (net.Conn, *bufio.Reader, map[string]any
 
 // The socket a command line asks through: who is there, without an address
 // or a key, and a port, the socket then being the stream.
+// `peers` prints what the running helper answers, and what the files say
+// where no helper answers.
+func TestPeersAsksTheRunningHelper(t *testing.T) {
+	needsPutSocket(t)
+	f := newMeshFixture(t)
+	f.peer(t, "macOther01", meshPeerArgs{Name: "Other", Addr: testPutAddr(t), Key: f.dialKey(t, "macOther01"), ID: f.selfID(t), In: []string{"ssh"}})
+	if v := meshCLIView(); !v.OK || len(v.Peers) != 1 || v.Peers[0].Agent != "macOther01" {
+		t.Fatalf("with no helper running: %+v", v)
+	}
+	os.Remove(meshSockPath())
+	ln, err := net.Listen("unix", meshSockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close(); os.Remove(meshSockPath()) })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(c).ReadString('\n')
+			io.WriteString(c, `{"ok":true,"self":{"agent":"me"},"peers":[{"agent":"fromTheHelper"}],"on":false,"off":true}`+"\n")
+			c.Close()
+		}
+	}()
+	if v := meshCLIView(); !v.OK || len(v.Peers) != 1 || v.Peers[0].Agent != "fromTheHelper" || !v.Off || v.On {
+		t.Fatalf("with a helper answering: %+v", v)
+	}
+	ln.Close()
+	os.Remove(meshSockPath())
+	if v := meshCLIView(); !v.OK || len(v.Peers) != 1 || v.Peers[0].Agent != "macOther01" || v.Off {
+		t.Fatalf("after the helper stopped: %+v", v)
+	}
+}
+
 func TestMeshLocalSocket(t *testing.T) {
 	needsPutSocket(t)
 	f := newMeshFixture(t)

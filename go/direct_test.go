@@ -23,6 +23,9 @@ import (
 
 // Point the config directory at a scratch HOME so nothing here touches the
 // developer's real ~/.config/subnsub-helper.
+// Tests start no tunnel, so an `allow` here has no address to wait for.
+func init() { directAllowAddrWait = 50 * time.Millisecond }
+
 func scratchHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -412,6 +415,126 @@ func TestRunAllowEnrolsAKeyAndStartsTheTunnelOnce(t *testing.T) {
 	}
 	if got := loadAllowedClients(); len(got) != 1 {
 		t.Errorf("relay-pinned allow wrote to the list: %v", got)
+	}
+}
+
+// A first key wakes the loop that waits for one and is admitted by a tunnel
+// that is up; the result's address is waited for where the mailbox asks.
+func TestAFirstKeyDoesNotWaitOutTheTimer(t *testing.T) {
+	scratchHome(t)
+	os.Unsetenv(transportEnvVar)
+	prev := startDirect
+	startDirect = func() {}
+	t.Cleanup(func() { startDirect = prev; directOnce = sync.Once{}; setDirectAddress(""); setDirectAdmit(nil) })
+	directOnce = sync.Once{}
+	select {
+	case <-directKick:
+	default:
+	}
+	var admitted []string
+	var mu sync.Mutex
+	setDirectAdmit(func(k key.NodePublic) { mu.Lock(); admitted = append(admitted, k.String()); mu.Unlock() })
+	woke := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		directAwaitKey(context.Background())
+		woke <- time.Since(start)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	pub := key.NewNode().Public().String()
+	start := time.Now()
+	r := runAllow("cmd-1", pub)
+	if r.Code != 0 || r.Out != "" || time.Since(start) > time.Second {
+		t.Fatalf("allow: %+v after %v", r, time.Since(start))
+	}
+	select {
+	case d := <-woke:
+		if d > 2*time.Second {
+			t.Fatalf("the waiting loop woke after %v", d)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the waiting loop slept on")
+	}
+	mu.Lock()
+	if len(admitted) != 1 || admitted[0] != pub {
+		t.Fatalf("the running tunnel was told of %v, want %s", admitted, pub)
+	}
+	mu.Unlock()
+	// The address, waited for: there within the wait, or not at all.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		setDirectAddress("tcTheAddressOfThisTunnel")
+	}()
+	if a := directAddressWithin(3 * time.Second); a != "tcTheAddressOfThisTunnel" {
+		t.Fatalf("the address within the wait: %q", a)
+	}
+	setDirectAddress("")
+	start = time.Now()
+	if a := directAddressWithin(150 * time.Millisecond); a != "" || time.Since(start) < 100*time.Millisecond || time.Since(start) > 2*time.Second {
+		t.Fatalf("no tunnel: %q after %v", a, time.Since(start))
+	}
+	// A context that ends, ends the wait.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	select {
+	case <-directKick:
+	default:
+	}
+	if directAwaitKey(ctx) {
+		t.Fatal("the wait outlived its context")
+	}
+}
+
+// A machine fresh from a Dashboard's line asks for its first key at the
+// floor; one with a browser on its list, with nothing pinned, with a damaged
+// list, with the tunnel off, with no switch that takes the key, or past its
+// first minutes does not.
+func TestAwaitingFirstKey(t *testing.T) {
+	scratchHome(t)
+	os.Unsetenv(transportEnvVar)
+	now := time.Now()
+	if awaitingFirstKey(now, true) {
+		t.Fatal("nothing is set here")
+	}
+	if err := setDirect(true); err != nil {
+		t.Fatal(err)
+	}
+	if awaitingFirstKey(now, true) {
+		t.Fatal("no key is pinned")
+	}
+	trusted := filepath.Join(configDir(), trustedKeysFile)
+	if err := os.WriteFile(trusted, []byte("not a key at all\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if len(loadTrust().keys) != 0 || awaitingFirstKey(now, true) {
+		t.Fatal("a damaged list pins nothing to take a key from")
+	}
+	pub, _, _ := ed25519.GenerateKey(nil)
+	if err := os.WriteFile(trusted, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if len(loadTrust().keys) != 1 {
+		t.Fatal("the pinned key did not count")
+	}
+	if !awaitingFirstKey(now, true) {
+		t.Fatal("tunnel on, a key pinned, no browser allowed: this is the wait")
+	}
+	if awaitingFirstKey(now, false) {
+		t.Fatal("no switch here takes the key")
+	}
+	if awaitingFirstKey(now.Add(-consoleFirstKeyFor-time.Second), true) {
+		t.Fatal("past its first minutes")
+	}
+	t.Setenv(transportEnvVar, "relay")
+	if awaitingFirstKey(now, true) {
+		t.Fatal("pinned to the relay for this run")
+	}
+	os.Unsetenv(transportEnvVar)
+	if err := allowClient(key.NewNode().Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if awaitingFirstKey(now, true) {
+		t.Fatal("a browser is allowed")
 	}
 }
 

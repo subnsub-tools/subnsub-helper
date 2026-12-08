@@ -382,7 +382,8 @@ func ensureDirect() bool {
 func runAllow(id, target string) consoleResult {
 	start := time.Now()
 	r := consoleResult{ID: id, Kind: "allow", Target: target}
-	if _, ok := transport.ParseNodeKey(target); !ok {
+	k, ok := transport.ParseNodeKey(target)
+	if !ok {
 		r.Code, r.Error = -1, "bad-key"
 		return r
 	}
@@ -404,10 +405,61 @@ func runAllow(id, target string) consoleResult {
 		return r
 	}
 	ensureDirect()
+	// The list is looked at every ten seconds, by the loop that waits for a
+	// first key and by the tunnel that is up. This is a key for one of them,
+	// so each is told now: the waiting loop starts the tunnel, the running
+	// tunnel admits the key.
+	kickDirect()
+	admitNow(k)
 	warnf("direct: a dashboard enrolled its browser key; the tunnel is on")
 	r.Out = directAddress()
 	r.Ms = time.Since(start).Milliseconds()
 	return r
+}
+
+// How long the mailbox holds the result of an `allow` for the address of
+// the tunnel that key started (console.go). The page dials the address the
+// result carries; without it the address goes with the next reading, half a
+// minute away. A variable so tests that start no tunnel do not wait for one.
+var directAllowAddrWait = 4 * time.Second
+
+// directKick wakes the loop that waits for a first allowed key (runDirect).
+// One slot: a kick with nobody waiting is kept for the next wait, which then
+// reads the list once and waits on.
+var directKick = make(chan struct{}, 1)
+
+func kickDirect() {
+	select {
+	case directKick <- struct{}{}:
+	default:
+	}
+}
+
+// directAwaitKey waits for the next look at the allowlist: ten seconds, or a
+// kick. False when ctx ended.
+func directAwaitKey(ctx context.Context) bool {
+	t := time.NewTimer(directAllowPoll)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-directKick:
+	case <-t.C:
+	}
+	return true
+}
+
+// directAddressWithin is the tunnel's address, waited for up to d where the
+// tunnel has none yet.
+func directAddressWithin(d time.Duration) string {
+	end := time.Now().Add(d)
+	for {
+		a := directAddress()
+		if a != "" || !time.Now().Before(end) {
+			return a
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // runDirect keeps the tunnel up for as long as ctx lives: waits for an
@@ -444,7 +496,7 @@ func runDirect(ctx context.Context) {
 				warnf("direct: (the key is shown on the Monitor page; the tunnel starts when one is added)")
 				waited = true
 			}
-			if !sleepCtx(ctx, directAllowPoll) {
+			if !directAwaitKey(ctx) {
 				return
 			}
 			continue

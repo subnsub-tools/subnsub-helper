@@ -120,7 +120,30 @@ const (
 	// thing that reports a machine's health; this one going quiet must never
 	// become the reason it stops.
 	consoleErrorWait = 60 * time.Second
+	// A machine just installed from a Dashboard's line has the tunnel
+	// switched on and a key pinned, and no browser on its list yet: the
+	// browser's tunnel key comes as an `allow` through this mailbox, seconds
+	// after the first reading. The first poll is made before that reading has
+	// been answered, so it sleeps on a plain timer, the relay's cold minute,
+	// and no push can cut it short. For this long after it starts, such a
+	// machine asks at the floor instead.
+	consoleFirstKeyFor = 3 * time.Minute
 )
+
+// awaitingFirstKey: the tunnel is on, a key or a passkey is pinned to take
+// an `allow` or an enrollment from, no browser is allowed yet, and this
+// process is young. takes: a switch that takes such a command is on
+// (console, updates or diagnostics). A list that is damaged pins nothing, and
+// nothing can arrive for it. See consoleFirstKeyFor.
+func awaitingFirstKey(since time.Time, takes bool) bool {
+	if !takes || time.Since(since) >= consoleFirstKeyFor || transportMode() == "relay" || !directEnabled() {
+		return false
+	}
+	if len(loadTrust().keys) == 0 && len(loadPasskeys()) == 0 {
+		return false
+	}
+	return len(loadAllowedClients()) == 0
+}
 
 // The live relay token, which rotates under the console loop's feet.
 //
@@ -325,6 +348,7 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 	warnedUpdate := false
 	warnedDiagnostics := false
 	fails := 0
+	began := time.Now()
 
 	for {
 		// Three independent permissions, any of which is a reason to ask. Read every time
@@ -423,7 +447,9 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 			// purpose: warm pushes answer `true` every time, and listening
 			// to them here would compress the ten-second cadence into the
 			// push cadence.
-			if hintDormant(hints.signalMode(), poll.Next) {
+			if awaitingFirstKey(began, shell || update || diagnostics) {
+				time.Sleep(consoleMinWait)
+			} else if hintDormant(hints.signalMode(), poll.Next) {
 				hints.dormantAwait(hintSafetyWait)
 			} else {
 				time.Sleep(wait)
@@ -464,6 +490,13 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 			}
 			res, swap := runCommand(c)
 			releaseCmd()
+			if c.Kind == "allow" && res.Error == "" && res.Out == "" {
+				// The tunnel this key started is coming up. The page dials
+				// the address the result carries, so the result waits a few
+				// seconds for it, here and not under the gate, where every
+				// other command would wait too.
+				res.Out = directAddressWithin(directAllowAddrWait)
+			}
 			if c.Kind == "update" && res.Error == "" {
 				// Reported first, always, and RETRIED — on the path that works
 				// this process is about to stop existing, and a relay blip
