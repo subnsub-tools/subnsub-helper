@@ -248,6 +248,7 @@ if ($Uninstall) {
     foreach ($f in @($bin, "$bin.prev",
                      (Join-Path $ConfDir 'token'), (Join-Path $ConfDir 'token.current'),
                      (Join-Path $ConfDir 'token.current.new'), (Join-Path $ConfDir 'agent-id'),
+                     (Join-Path $ConfDir 'rejoin'),
                      (Join-Path $ConfDir 'name'), (Join-Path $ConfDir 'console'),
                      (Join-Path $ConfDir 'update'), (Join-Path $ConfDir 'diagnostics'),
                      (Join-Path $ConfDir 'log'),
@@ -614,6 +615,11 @@ if ($PrimaryParts) {
 # Materialise this machine's dashboard id now rather than leaving it to the
 # first run of the task.
 & $bin name *> $null
+
+# A computer removed from the Dashboard (the x on its card) is refused by the
+# relay until the helper is installed again on it: this is that word, carried
+# by the next report. On a computer that was never removed it changes nothing.
+& $bin rejoin *> $null
 
 # ------------------------------------------------------------------ task
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name

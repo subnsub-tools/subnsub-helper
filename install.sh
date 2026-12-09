@@ -405,6 +405,7 @@ uninstall_one() {
           "$HOME/.config/$NAME/service.env" "$HOME/.config/$NAME/service.env.new" \
           "$HOME/.config/$NAME/token.current" "$HOME/.config/$NAME/token.current.new" \
           "$HOME/.config/$NAME/agent-id" "$HOME/.config/$NAME/name" \
+          "$HOME/.config/$NAME/rejoin" \
           "$HOME/.config/$NAME/console" "$HOME/.config/$NAME/update" \
           "$HOME/.config/$NAME/autoupdate" \
           "$HOME/.config/$NAME/diagnostics" "$HOME/.config/$NAME/sessions-sync" \
@@ -1372,6 +1373,11 @@ fi
 # would arrive at the relay as a brand new one after each restart. Creating it
 # here means the ordinary path never needs a runtime write at all.
 "$BINDIR/$NAME" name >/dev/null 2>&1 || true
+
+# A computer removed from the Dashboard (the x on its card) is refused by the
+# relay until the helper is installed again on it: this is that word, carried
+# by the next report. On a computer that was never removed it changes nothing.
+"$BINDIR/$NAME" rejoin >/dev/null 2>&1 || true
 
 # Music: the helper writes its own settings file (music.json, owner-only), so
 # the folder list is checked by the program that will read it. A folder that

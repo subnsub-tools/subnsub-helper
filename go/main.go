@@ -29,6 +29,7 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
   subnsub-helper serve [PORT]           serve /quota + /events on 127.0.0.1
   subnsub-helper connect URL [TOKEN]    dial out and push to the relay
   subnsub-helper unregister URL         archive this installed machine at the relay
+  subnsub-helper rejoin                 say with the next report that the helper was installed again
   subnsub-helper name [LABEL]           show or set this machine's dashboard name
   subnsub-helper console [on|off]       show or set whether the dashboard may run commands here
   subnsub-helper update [on|off]        show or set whether the dashboard may replace this helper
@@ -256,6 +257,14 @@ func main() {
 
 	case "token":
 		fmt.Println(newToken())
+
+	case "rejoin":
+		// The installer's word that the helper was installed again here:
+		// a computer the owner removed comes back with it (rejoin.go).
+		if err := rejoinAsk(); err != nil {
+			warnf("not noted: %v", err)
+			os.Exit(1)
+		}
 
 	case "unregister":
 		if len(args) != 2 {

@@ -98,6 +98,8 @@ On Windows: `.\install.ps1 -Uninstall`.
 
 Uninstalling stops the service, notifies the relay that the machine has been removed, and deletes the binary and credentials while preserving local configuration you may want to keep (`trusted-keys`, `econ-key`, `history.jsonl`, and `metrics.d/`). Remove `~/.config/subnsub-helper` manually for a complete wipe.
 
+Removing a computer on the dashboard (the × on the card of one that has stopped reporting) does not uninstall anything. From helper 2026.12.09.1, the relay answers that computer's reports with `410 machine removed` and keeps nothing from them, so its card does not come back when the helper reports again. The helper writes that response to its log once and retries about once an hour. Running the install command on that computer again brings it back: the installer runs `subnsub-helper rejoin`, which leaves a mark (`rejoin` in the configuration directory); the next report carries it, and the mark is deleted when a report is accepted. The machine keeps its `agent_id`. It stays out of the helper network until a rule that names it is confirmed with the passkey. A computer removed before this relay update still comes back with its next report.
+
 The `<TOKEN>` comes from your signed-in Monitor dashboard. You can use the same token on every machine you want to watch; each machine generates its own random `agent_id` on first run and appears as a separate card. All flags below are optional:
 
 | Flag | Description |
@@ -681,6 +683,7 @@ subnsub-helper watch [SEC]            Continuously print snapshots every SEC sec
 subnsub-helper serve [PORT]           Serve /quota and /events on 127.0.0.1
 subnsub-helper connect URL [TOKEN]    Dial out and push snapshots to the relay (daemon mode)
 subnsub-helper unregister URL         Notify the relay that this machine is being removed
+subnsub-helper rejoin                 Say with the next report that the helper was installed again (the installer runs this)
 subnsub-helper name [LABEL]           Show or set this machine's display name
 subnsub-helper console [on|off]       Show or set whether the dashboard may run commands here
 subnsub-helper update [on|off]        Show or set whether the dashboard may update this binary

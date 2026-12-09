@@ -287,6 +287,7 @@ func connect(base, token string) {
 		},
 	}
 	fails := 0
+	removed := false // the relay said the owner removed this computer (rejoin.go)
 	// When the previous push was SENT. The period is measured from the start
 	// of a round (below), which keeps the cadence at `every` whatever the
 	// collection costs — but it also means two sends can land closer than
@@ -311,7 +312,10 @@ func connect(base, token string) {
 			tok.set(token)
 		}
 
-		body := relayBody(pushBody())
+		// Installed again after the owner removed this computer: said in
+		// this push, and until one is accepted (rejoin.go).
+		rejoin := rejoinDue()
+		body := relayBody(pushBodyWith(rejoin))
 		if !lastSent.IsZero() {
 			if gap := minSendGap - time.Since(lastSent); gap > 0 {
 				time.Sleep(gap)
@@ -360,6 +364,10 @@ func connect(base, token string) {
 				warnf("reconnected")
 			}
 			fails = 0
+			removed = false
+			if rejoin {
+				rejoinDone()
+			}
 			token = renew.afterPush(200, token, time.Now())
 		case resp.StatusCode == 429:
 			// The relay is pacing the ROOM, not rejecting us: several machines
@@ -402,16 +410,33 @@ func connect(base, token string) {
 			// 423 is the relay holding this machine id for another key (the
 			// owner's network, machine.go): again not the token, and again
 			// said in words.
-			if code == 409 || code == http.StatusLocked {
+			// 410 "machine removed" is the owner having removed this computer
+			// from the Dashboard: nothing is wrong and nothing here mends it,
+			// so it is said once and asked again seldom (rejoin.go).
+			gone := false
+			if code == 409 || code == http.StatusLocked || code == http.StatusGone {
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 				resp.Body.Close()
-				warnf("push rejected: %d (%s)", code, strings.Map(printableASCII, strings.TrimSpace(string(b))))
+				said := strings.Map(printableASCII, strings.TrimSpace(string(b)))
+				gone = code == http.StatusGone && said == relayRemoved
+				if !gone || !removed {
+					warnf("push rejected: %d (%s)", code, said)
+				}
+				if gone && !removed {
+					warnf("this computer was removed from the Dashboard; install the helper again to bring it back")
+				}
 			} else {
 				resp.Body.Close()
 				warnf("push rejected: %d", code)
 			}
 			fails++
-			reachRelayLost(time.Now())
+			if gone {
+				// The relay answered, and as it means to: not an outage, and
+				// nothing for the reach record or its probes.
+				reachRelayHeard(time.Now())
+			} else {
+				reachRelayLost(time.Now())
+			}
 			hints.wakeNow() // rejected pushes carry no hint; see the err case
 			// 401/403 is the relay saying this token is not (or is no longer)
 			// one it will take — the other moment worth asking the site for a
@@ -419,6 +444,14 @@ func connect(base, token string) {
 			// afterPush, so the tests exercise the same path this does.
 			token = renew.afterPush(code, token, time.Now())
 			wait = every * math.Min(math.Pow(2, float64(fails)), 10)
+			if gone {
+				removed = true
+			}
+		}
+		// Removed, and until a push is accepted: asked again seldom, whatever
+		// this round came to (a relay that was busy, a network that dropped).
+		if removed && wait < removedEvery*0.9 {
+			wait = removedEvery * (0.9 + 0.2*jitter())
 		}
 		// Whatever the branch above did to the token, the console loop is
 		// holding the old one until told. One line here rather than three
@@ -444,6 +477,12 @@ func connect(base, token string) {
 		// the figures it asked for ride the next push now rather than up to
 		// a minute later. One token, and only a sleep listens: a wake that
 		// lands mid-push is banked and ends the following sleep at once.
+		if removed {
+			// Nothing a page asks for is sent from here: the sleep is the
+			// whole of it.
+			time.Sleep(time.Duration(wait * float64(time.Second)))
+			continue
+		}
 		select {
 		case <-pushWake:
 		case <-time.After(time.Duration(wait * float64(time.Second))):
@@ -512,6 +551,7 @@ func printableASCII(r rune) rune {
 // history, a few hundred bytes. The relay files it outside the room's seats.
 type Beacon struct {
 	Beacon        bool    `json:"beacon"`
+	Rejoin        bool    `json:"rejoin,omitempty"`
 	CapturedAt    float64 `json:"captured_at"`
 	AgentID       string  `json:"agent_id,omitempty"`
 	AgentLabel    string  `json:"agent_name,omitempty"`
@@ -663,14 +703,19 @@ func relayBody(v any) []byte {
 // pushBody is one relay push: the whole reading while the machine has no
 // tunnel, the beacon once it does. The reading is collected either way — the
 // collection is what records history and feeds the sampler.
-func pushBody() any {
+func pushBody() any { return pushBodyWith(false) }
+
+// pushBodyWith is pushBody, saying where rejoin is set that the helper was
+// installed again on a computer the owner had removed (rejoin.go).
+func pushBodyWith(rejoin bool) any {
 	snap := collectAll()
+	snap.Rejoin = rejoin
 	// What this push carries of the outage record, for the answer that
 	// acknowledges it (outages.go outageAcked), and of the reach record.
 	outageSent(snap.Outages)
 	reachSent(snap.Reach)
 	if addr := directAddress(); addr != "" && beaconMode() {
-		return Beacon{Beacon: true, CapturedAt: snap.CapturedAt, AgentID: snap.AgentID,
+		return Beacon{Beacon: true, Rejoin: rejoin, CapturedAt: snap.CapturedAt, AgentID: snap.AgentID,
 			AgentLabel: snap.AgentLabel, HelperVersion: helperVersion, DirectAddr: addr,
 			Rename: snap.Rename, Econ: snap.Econ, Ptys: snap.Ptys,
 			Console: snap.Console, Update: snap.Update, AutoUpdate: snap.AutoUpdate, Diagnostics: snap.Diagnostics, Signed: snap.Signed, Act: snap.Act, MyIP: snap.MyIP,

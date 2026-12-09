@@ -206,7 +206,10 @@ type Netns struct {
 }
 
 type Snapshot struct {
-	OK         bool       `json:"ok"`
+	OK bool `json:"ok"`
+	// Installed again after the owner removed this computer (rejoin.go);
+	// set on a push to the relay alone.
+	Rejoin     bool       `json:"rejoin,omitempty"`
 	CapturedAt float64    `json:"captured_at"`
 	Providers  []Provider `json:"providers"`
 	// Which machine this came from. One token is pasted on every machine an
