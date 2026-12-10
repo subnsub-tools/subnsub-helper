@@ -442,6 +442,10 @@ func runPrimaryOff(c consoleCmd) consoleResult {
 	} else {
 		hostClear()
 	}
+	// Saving the Shelf to Telegram lives on the primary, and ends here with
+	// the role either way: the new primary is signed in to nothing
+	// (telegram.go).
+	tgRetire()
 	primaryConnsReset()
 	primaryWake()
 	res.Code, res.Out = 0, "{}"

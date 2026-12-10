@@ -707,7 +707,7 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/command", "/v1/pty/in", "/v1/pty/resize", "/v1/pty/close", "/v1/files/put",
 		"/v1/screen/in", "/v1/screen/beat", "/v1/screen/close",
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done", "/v1/speed/up",
-		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath:
+		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath, tgPath, tgSendPath:
 		if r.Method != http.MethodPost {
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 			return

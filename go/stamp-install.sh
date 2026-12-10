@@ -62,7 +62,9 @@ for t in $pstargets; do
     printf '  %-16s %s\n' "$t" "$s"
     n=$((n + 1))
 done
-listed=$(awk 'NF >= 2' "$sums" | wc -l | tr -d ' ')
+# The helper's binaries; subnsub-telegram is fetched by a helper, never by an
+# installer (telegram.go).
+listed=$(awk 'NF >= 2 && $2 !~ /^\*?subnsub-telegram-/' "$sums" | wc -l | tr -d ' ')
 [ "$listed" -eq "$n" ] || { echo "$sums lists $listed files; the installers carry $n checksums" >&2; exit 1; }
 awk -v v="$version" 'index($0, "$Release = \047") == 1 { sub(/^\$Release = \047[^\047]*\047/, "$Release = \047" v "\047") } { print }' "$pst" > "$pst.n" && mv "$pst.n" "$pst"
 grep -qF "\$Release = '$version' " "$pst" || { echo "$psinstaller has no Release line to stamp" >&2; exit 1; }

@@ -43,6 +43,8 @@ package main
 //	                             tailnet and the tunnel reach that Mac (put_path.go)
 //	{"op":"history"}           → waits; {"ask":"history"}, and out answers its
 //	                             History as one line (put_history.go)
+//	{"op":"telegram",…}        → the Shelf saved to Telegram: turned on and off,
+//	{"op":"telegram-send",…}     logged in, and an item sent (telegram.go)
 //
 // Until 2026.11.25.4 there was {"op":"screen-hp"}: the helper signed in to
 // this Mac's own Screen Sharing for out and sent out its session. out is that
@@ -854,6 +856,14 @@ type putAsk struct {
 	Name string `json:"name,omitempty"`
 	Size int64  `json:"size,omitempty"`
 	Have bool   `json:"have,omitempty"`
+	// telegram and telegram-send (telegram.go): what is asked, the owner's
+	// keys for it, the cloud password, and what kind of item is sent (Size
+	// is then a text's bytes).
+	Do       string `json:"do,omitempty"`
+	AppID    int    `json:"api_id,omitempty"`
+	AppHash  string `json:"api_hash,omitempty"`
+	Password string `json:"password,omitempty"`
+	Kind     string `json:"kind,omitempty"`
 }
 
 func putAnswer(c net.Conn, v any) error {
@@ -903,7 +913,7 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "sync":
+	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "sync", "telegram", "telegram-send":
 		if !putSeen.Swap(true) {
 			// out has just begun to run here: the other Macs are to hear of
 			// this one (primary_ask.go).
@@ -954,6 +964,8 @@ func servePutLocal(c net.Conn) {
 		putOpen(c, r, ask.Agent)
 	case "host", "unhost":
 		hostLocal(c, r, ask)
+	case "telegram", "telegram-send":
+		tgLocal(c, r, ask)
 	case "sync":
 		// The owner is looking at the list of Macs: the primary is asked to
 		// give it out again. "primary" says whether there is one to ask.

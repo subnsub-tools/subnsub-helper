@@ -42,12 +42,16 @@ dist=${1:?usage: sign-darwin.sh DIST}
 cert="$here/macos-signing-cert.pem"
 identifier=com.subnsub.helper
 targets="subnsub-helper-darwin-amd64 subnsub-helper-darwin-arm64"
+# subnsub-telegram (build.sh) under an identifier of its own, the same
+# certificate: it is a program of its own to macOS.
+tg_identifier=com.subnsub.telegram
+tg_targets="subnsub-telegram-darwin-amd64 subnsub-telegram-darwin-arm64"
 
 rc_version=0.29.0
 rc_sum_x86_64=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 rc_sum_aarch64=4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f
 
-for t in $targets; do
+for t in $targets $tg_targets; do
     [ -f "$dist/$t" ] || { echo "no $dist/$t" >&2; exit 1; }
 done
 [ -f "$cert" ] || { echo "no $cert" >&2; exit 1; }
@@ -94,30 +98,32 @@ if [ -z "$rc" ]; then
     rc="$work/$name/rcodesign"
 fi
 
-for t in $targets; do
+for t in $targets $tg_targets; do
+    id=$identifier
+    case "$t" in subnsub-telegram-*) id=$tg_identifier ;; esac
     if [ -n "${SIGNING_TIME:-}" ]; then
         "$rc" sign --pem-file "$work/key.pem" --pem-file "$cert" \
-          --binary-identifier "$identifier" --timestamp-url none \
+          --binary-identifier "$id" --timestamp-url none \
           --signing-time "$SIGNING_TIME" "$dist/$t" "$work/$t" >/dev/null 2>"$work/log" \
           || { cat "$work/log" >&2; exit 1; }
     else
         "$rc" sign --pem-file "$work/key.pem" --pem-file "$cert" \
-          --binary-identifier "$identifier" --timestamp-url none \
+          --binary-identifier "$id" --timestamp-url none \
           "$dist/$t" "$work/$t" >/dev/null 2>"$work/log" \
           || { cat "$work/log" >&2; exit 1; }
     fi
     # What macOS will hold the next release to.
     "$rc" print-signature-info "$work/$t" > "$work/info"
-    grep -qF "(identifier \"$identifier\") and (certificate root = H\"$root\")" "$work/info" || {
-        echo "$t: signed, but not as $identifier under $cert" >&2
+    grep -qF "(identifier \"$id\") and (certificate root = H\"$root\")" "$work/info" || {
+        echo "$t: signed, but not as $id under $cert" >&2
         grep -F 'designated' "$work/info" >&2 || true
         exit 1
     }
     chmod 0755 "$work/$t"
     cat "$work/$t" > "$dist/$t"
-    echo "signed $t: identifier \"$identifier\" and certificate root = H\"$root\""
+    echo "signed $t: identifier \"$id\" and certificate root = H\"$root\""
 done
 rm -f "$work/key.pem"
 
-( cd "$dist" && sha256 subnsub-helper-* > SHA256SUMS )
+( cd "$dist" && sha256 subnsub-helper-* subnsub-telegram-* > SHA256SUMS )
 echo "rewrote $dist/SHA256SUMS"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Cross-compile subnsub-helper for every target install.sh and install.ps1
-# know how to fetch.
+# know how to fetch, and subnsub-telegram (../telegram) for the same targets.
 #
 #   sh go/build.sh [OUTDIR]     (default: go/dist)
 #
@@ -15,8 +15,11 @@ set -eu
 cd "$(dirname "$0")"
 out="${1:-dist}"
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 # Clear what a previous run left so removed targets do not linger in dist/.
-rm -f "$out"/subnsub-helper-* "$out"/subnsub-monitor-* "$out/SHA256SUMS"
+rm -f "$out"/subnsub-helper-* "$out"/subnsub-monitor-* "$out"/subnsub-telegram-* "$out/SHA256SUMS"
+version=$(sed -n 's/^const helperVersion = "\(.*\)"$/\1/p' version.go)
+[ -n "$version" ] || { echo "no helperVersion in version.go" >&2; exit 1; }
 
 # The helper links tailcat (direct mode, see direct.go), which uses Go 1.27.
 # A driver as old as 1.21 can still build it — go.mod
@@ -85,10 +88,19 @@ for target in linux/amd64 linux/arm64 linux/arm \
     CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOARM="$goarm" \
       "$go" build -trimpath -buildvcs=false -ldflags="-s -w" -o "$bin" .
     printf '%-24s %6s KiB\n' "$target" "$(( $(wc -c < "$bin") / 1024 ))"
+    # The Telegram client the primary helper downloads when the owner turns
+    # on saving the Shelf to Telegram (telegram.go): a module of its own, so
+    # its dependencies are not the helper's. Its name is the protocol in the
+    # same way, and it is published with the helper of the same version,
+    # which is the one a helper asks for.
+    tg="$out/subnsub-telegram-$os-$arch$ext"
+    ( cd ../telegram && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOARM="$goarm" \
+      "$go" build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$version" -o "$tg" . )
+    printf '%-24s %6s KiB  (subnsub-telegram)\n' "$target" "$(( $(wc -c < "$tg") / 1024 ))"
 done
 
 # Checksums, so install.sh can grow a verification step and so a published
 # release has something to compare against.
-( cd "$out" && sha256sum subnsub-helper-* > SHA256SUMS 2>/dev/null \
-  || shasum -a 256 subnsub-helper-* > SHA256SUMS )
+( cd "$out" && sha256sum subnsub-helper-* subnsub-telegram-* > SHA256SUMS 2>/dev/null \
+  || shasum -a 256 subnsub-helper-* subnsub-telegram-* > SHA256SUMS )
 echo "wrote $out/SHA256SUMS"

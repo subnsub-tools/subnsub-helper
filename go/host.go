@@ -34,6 +34,11 @@ package main
 //
 //	POST /v1/host/sync
 //
+// and to the two that save the Shelf to Telegram (telegram.go):
+//
+//	POST /v1/host/telegram
+//	POST /v1/host/telegram/send?id=&kind=
+//
 // Any of the owner's Macs may ask for, put or take down any item: an item on
 // the Shelf is the same item on all of them.
 //
@@ -797,6 +802,11 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 
 // hostServe is the only door a member's host key reaches on the primary.
 func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent string) {
+	// The Shelf saved to Telegram (telegram.go).
+	if r.Method == http.MethodPost && (r.URL.Path == tgPath || r.URL.Path == tgSendPath) {
+		h.tgServe(w, r)
+		return
+	}
 	if r.Method == http.MethodPost && r.URL.Path == hostSyncPath {
 		// It is there now, whatever the connection kept to it thinks.
 		primaryConnsStale(agent)

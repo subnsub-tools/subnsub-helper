@@ -1,7 +1,9 @@
 # Builds the helper and publishes its release, from the source at a tag.
 #
 # A tag v<version> (YYYY.MM.DD.N, matching go/version.go) builds, tests and
-# publishes a DRAFT release: the nine binaries, SHA256SUMS, VERSION, and
+# publishes a DRAFT release: the binaries — the helper's and subnsub-telegram's
+# (telegram/, which a primary helper downloads when the owner turns saving
+# the Shelf to Telegram on) — SHA256SUMS, VERSION, and
 # install.sh and install.ps1 (Windows) stamped with those checksums, each
 # binary with a signed build
 # provenance attestation that names this workflow and the tagged commit.
@@ -65,6 +67,12 @@ jobs:
           GOOS=windows go vet ./...
           go test ./...
 
+      - name: Test subnsub-telegram
+        working-directory: telegram
+        run: |
+          go vet ./...
+          go test ./...
+
       - name: Build
         run: |
           sh go/build.sh "$PWD/dist"
@@ -80,7 +88,7 @@ jobs:
         env:
           MACOS_SIGNING_KEY: ${{ secrets.MACOS_SIGNING_KEY }}
         run: |
-          ( cd dist && sha256sum subnsub-helper-darwin-* ) > as-built-darwin.txt
+          ( cd dist && sha256sum subnsub-helper-darwin-* subnsub-telegram-darwin-* ) > as-built-darwin.txt
           if [ "$GITHUB_REF_TYPE" = tag ]; then export SIGN_REQUIRED=1; fi
           SIGNING_TIME=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
           export SIGNING_TIME
@@ -116,7 +124,7 @@ jobs:
 
               & ([scriptblock]::Create((irm https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/install.ps1))) -Token <TOKEN>
 
-          install.sh and install.ps1 carry every binary's SHA-256 between them; SHA256SUMS lists them too. Check where a binary was built:
+          install.sh and install.ps1 carry every helper binary's SHA-256 between them; SHA256SUMS lists them too, and subnsub-telegram's, the Telegram client a primary helper downloads only when saving the Shelf to Telegram is turned on. Check where a binary was built:
 
               gh attestation verify subnsub-helper-linux-amd64 --repo $GITHUB_REPOSITORY
 
@@ -126,4 +134,4 @@ jobs:
           sed 's/^/    /' as-built-darwin.txt >> notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "$VERSION" --notes-file notes.md \
-            dist/VERSION dist/SHA256SUMS dist/install.sh dist/install.ps1 dist/subnsub-helper-*
+            dist/VERSION dist/SHA256SUMS dist/install.sh dist/install.ps1 dist/subnsub-helper-* dist/subnsub-telegram-*
