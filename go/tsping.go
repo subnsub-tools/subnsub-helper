@@ -195,7 +195,7 @@ func tsPingFrom(out *tsPingBody, pr *tsLocalPing) *tsPingBody {
 // tailnetPing answers GET /v1/tsping on the tailnet road: the path to the
 // machine the request came from, for a browser on the allowlist.
 func (h *directHandler) tailnetPing(w http.ResponseWriter, r *http.Request) {
-	if !tailnetRequest(r) {
+	if sealedRoadNet(r) != netTailnet {
 		h.refuse(w, http.StatusNotFound, "not-tailnet")
 		return
 	}

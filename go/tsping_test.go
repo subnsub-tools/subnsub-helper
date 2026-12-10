@@ -59,7 +59,7 @@ func tsPingCall(t *testing.T, h http.Handler, peer *key.NodePublic, remote strin
 		ctx = transport.WithPeer(ctx, *peer)
 	}
 	if tailnet {
-		ctx = context.WithValue(ctx, tailnetCtxKey{}, true)
+		ctx = context.WithValue(ctx, tailnetCtxKey{}, netTailnet)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req.WithContext(ctx))

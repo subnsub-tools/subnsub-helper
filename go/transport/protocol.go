@@ -281,10 +281,23 @@ type Hello struct {
 	// for a reader to reach it without the tunnel (main package, tailnet.go).
 	// Absent when Tailscale is not up here.
 	Tailnet *TailnetRoad `json:"tailnet,omitempty"`
+	// Roads are where it also answers on the other private networks it is on
+	// (EasyTier, ZeroTier, NetBird; main package, privroad.go), each as the
+	// tailnet's road is, named by its network.
+	Roads []PrivateRoad `json:"roads,omitempty"`
 	// Primary is true when this machine IS a primary helper — its
 	// primary-sign file exists — so a member knows it can enroll with it
 	// and be coordinated by it (main package, primary.go).
 	Primary bool `json:"primary,omitempty"`
+}
+
+// PrivateRoad is the tailnet's road on another private network: Net is
+// "easytier", "zerotier" or "netbird".
+type PrivateRoad struct {
+	Net  string `json:"net"`
+	IP   string `json:"ip"`
+	Port int    `json:"port"`
+	Key  string `json:"key"`
 }
 
 // TailnetRoad names the machine's listener on its Tailscale network. Host is

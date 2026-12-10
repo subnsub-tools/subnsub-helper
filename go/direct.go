@@ -476,6 +476,7 @@ func runDirect(ctx context.Context) {
 	startMeshSocket()
 	startIPv4()
 	go runTailnet(ctx)
+	go runPrivRoads(ctx)
 	musicStart()
 	// Copies from another computer that were under way when this helper
 	// last stopped (filesfetch.go).
@@ -693,6 +694,7 @@ func newDirectHandler() *directHandler {
 	// The way the browser's machine and this one reach each other on the
 	// tailnet, and the round trip (tsping.go): the tailnet road alone.
 	h.mux.HandleFunc("/v1/tsping", h.tailnetPing)
+	h.mux.HandleFunc("/v1/roadpath", h.roadPath)
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusNotFound, "unknown-frame")
 	})
@@ -1248,14 +1250,15 @@ func refuseAs(w http.ResponseWriter, agent string, status int, code string) {
 
 func (h *directHandler) helloFrame(r *http.Request) ([]byte, error) {
 	carrier := "tailcat"
-	if tailnetRequest(r) {
-		carrier = "tailnet"
+	if n := sealedRoadNet(r); n != "" {
+		carrier = n
 	}
 	f, err := transport.New(transport.TypeHello, agentID(), r.Header.Get("X-Request-Id"), transport.Hello{
 		HelperVersion: helperVersion,
 		Caps:          directCapsFor(r),
 		Carrier:       carrier,
 		Tailnet:       tailnetRoadNow(),
+		Roads:         privRoadsNow(),
 		Primary:       primaryIsPrimary(),
 	})
 	if err != nil {

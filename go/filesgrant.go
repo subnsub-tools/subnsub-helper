@@ -643,8 +643,8 @@ func (h *directHandler) grantHello(w http.ResponseWriter, r *http.Request) {
 }
 
 func grantCarrier(r *http.Request) string {
-	if tailnetRequest(r) {
-		return "tailnet"
+	if n := sealedRoadNet(r); n != "" {
+		return n
 	}
 	return "tailcat"
 }

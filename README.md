@@ -13,7 +13,7 @@ The open-source host agent for [SUB&SUB Monitor](https://tools.subnsub.com/monit
   └──────────────────┘    via DERP relay         └─────────────────┘  no relay, no token)
 ```
 
-Nothing listens on the machine for the internet. The helper dials out: either pushing snapshots over HTTPS to the relay, or establishing an end-to-end encrypted WireGuard tunnel (via a DERP relay) that only authorized browsers can open. The one exception is direct mode on a machine that is on a Tailscale network, which also answers on its Tailscale address (see [Tailnet road](#tailnet-road)).
+Nothing listens on the machine for the internet. The helper dials out: either pushing snapshots over HTTPS to the relay, or establishing an end-to-end encrypted WireGuard tunnel (via a DERP relay) that only authorized browsers can open. The one exception is direct mode: on a Tailscale, EasyTier, ZeroTier or NetBird network, the helper also answers on the machine's address there (see [Tailnet road](#tailnet-road) and [Other private networks](#other-private-networks)).
 
 This repository contains the Go helper (`go/`), the installation scripts (`install.sh`, `install.ps1`), ready-to-use custom metric definitions (`metrics.d.examples/`), and the single-file Python reference implementation (`reference/monitor.py`). For a complete breakdown of what leaves the machine, what the relay stores, and how command signing works, see the [Trust & Security Model](https://tools.subnsub.com/monitor-security).
 
@@ -23,6 +23,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
   - [Android over USB](#android-over-usb)
 - [Direct mode](#direct-mode)
   - [Tailnet road](#tailnet-road)
+  - [Other private networks](#other-private-networks)
   - [Music](#music)
   - [Files](#files)
   - [Speed](#speed)
@@ -174,6 +175,16 @@ From helper 2026.11.03.1, a machine in direct mode that is on a Tailscale networ
 - **The network is not trusted:** anything on the tailnet can reach the port. A browser takes the machine's X25519 key from a hello that came through the tunnel, its own key must be on `allowed-clients`, and a session is derived from both plus a fresh key on each side (HKDF-SHA256). Every request and answer is AES-256-GCM to that session, numbered so none can be replayed, cut short or moved. A struck key is refused on its next request.
 - **What it carries:** the same read-only view, commands, terminals, screens, music and files as the tunnel.
 - **Browsers:** Chrome, which can reach a local network address from an https page once the user allows local network access. Other browsers stay on the tunnel. See [the Monitor docs](https://tools.subnsub.com/monitor-docs) for the API.
+
+### Other private networks
+
+From helper 2026.12.10.4, the same road opens on EasyTier, ZeroTier and NetBird (`privroad.go`). On each address the network's own program reports as this machine's, the helper listens with the same sealed session as on the tailnet (normally port 8126), and the hello lists these roads (`roads`: the network, address, port and key). The page dials the tailnet and all of these at once, keeps the first that answers the hello, and falls back to the tunnel.
+
+- **The network's own word, never a range:** an address never counts by its range alone; the network's program on this machine must report it, except for ZeroTier without its API key. EasyTier: `easytier-cli peer`, the row whose cost is `Local`, on each RPC port from 15888 to 15899 that answers. ZeroTier: its local API (`/network`), the networks whose status is `OK`; without its API key, an address on an interface only ZeroTier creates (`feth` on macOS, `zt…` on Linux, `ZeroTier One [network]` on Windows), and only while ZeroTier is installed. NetBird: `netbird status --json`. The address must also be IPv4, in a range Chrome treats as local (10/8, 172.16/12, 192.168/16, 100.64/10), on one of the machine's interfaces, and not the tailnet's. At most four per network and eight in all, checked every minute. Nothing listens while no browser key is allowed.
+- **Which way the bytes go:** `GET /v1/roadpath`, on these roads only and for browsers on `allowed-clients`, answers whether the connection to the browser's machine is direct or relayed, as that network reports it. EasyTier: the cost (`p2p` or `relay(N)`) and latency. ZeroTier: `/peer/<address>`, direct when it has an active, unexpired path and the service is not on its TCP fallback; the address comes from the browser machine's MAC address on that network's interface (`privroad_zerotier.go`). NetBird: the connection type (`P2P` or `Relayed`) and latency. The answer is `{"why":"unknown"}` when the network does not say, `"absent"` when its program cannot be asked, and `"local"` when the browser is on this machine.
+- **ZeroTier's API key:** read from the copy ZeroTier's own app keeps in the user's folder (macOS, Windows) or from `~/.zeroTierOneAuthToken`, and on Linux also from the service's own file, which only root can read. It is sent only to ZeroTier's service. On Linux, the helper first checks in `/proc/net/tcp` that every socket on the API port that `127.0.0.1` reaches belongs to root or to the owner of the service's folder. Elsewhere it uses only the port the service wrote down, as ZeroTier's own app does. Redirects are not followed.
+- **The network is not trusted:** as on the tailnet, the session is sealed to the machine's key and the browser's, so the network underneath carries ciphertext only. Shelf links (`/s/`), `put` between Macs (`/tn/put`) and `/v1/tsping` stay on Tailscale's road and answer 404 on these.
+- **Off:** `MON_PRIVATE_ROADS=off` keeps these ports closed; `MON_TAILNET=off` closes them and the tailnet's.
 
 ### Music
 

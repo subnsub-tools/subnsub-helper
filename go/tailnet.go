@@ -115,11 +115,10 @@ var (
 
 type tailnetCtxKey struct{}
 
-// tailnetRequest says whether this request came in on the tailnet road.
-func tailnetRequest(r *http.Request) bool {
-	v, _ := r.Context().Value(tailnetCtxKey{}).(bool)
-	return v
-}
+// tailnetRequest says whether this request came in on a sealed road: the
+// tailnet's, or another private network's (privroad.go), which sealedRoadNet
+// names.
+func tailnetRequest(r *http.Request) bool { return sealedRoadNet(r) != "" }
 
 // tailnetRoadNow is what the hello says of this road, or nil.
 func tailnetRoadNow() *transport.TailnetRoad { return tailnetRoad.Load() }
@@ -338,7 +337,7 @@ func runTailnet(ctx context.Context) {
 	// Its own handler, not the tunnel's, which is made anew at every attempt to
 	// bring a carrier up: what it counts must outlive those, and the terminal's
 	// table and the machine's list are the process's either way.
-	tailnetServe.handler.Store(newDirectHandler())
+	tailnetHandlerInit()
 	var (
 		srv     *http.Server
 		boundIP string
@@ -398,6 +397,14 @@ func runTailnet(ctx context.Context) {
 		if !sleepCtx(ctx, tailnetPoll) {
 			return
 		}
+	}
+}
+
+// tailnetHandlerInit gives the sealed roads their handler, once: the tailnet's
+// and the other networks' (privroad.go) share it, and its counts.
+func tailnetHandlerInit() {
+	if tailnetServe.handler.Load() == nil {
+		tailnetServe.handler.CompareAndSwap(nil, newDirectHandler())
 	}
 }
 
@@ -583,9 +590,12 @@ func randHex(n int) (string, []byte, error) {
 // ── the port ────────────────────────────────────────────────────────────
 
 func (t *tailnetServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Another network's road (privroad.go) is the sealed session's alone:
+	// what follows hosted files and put between Macs is Tailscale's.
+	tsOnly := listenerNet(r.Context()) == netTailnet
 	// A file the primary hosts, by its link (host.go): the one thing on
 	// this port that needs no key, since the link is the permission.
-	if strings.HasPrefix(r.URL.Path, "/s/") {
+	if tsOnly && strings.HasPrefix(r.URL.Path, "/s/") {
 		hostedServe(w, r)
 		return
 	}
@@ -607,6 +617,10 @@ func (t *tailnetServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case putTnPath:
+		if !tsOnly {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		// out's streams from another of the owner's Macs (put_tailnet.go).
 		putTailnetServe(w, r)
 	case "/tn/open":
@@ -713,7 +727,7 @@ func tailnetInnerOK(p string) bool {
 		"/v1/music", "/v1/music/index", "/v1/music/file", "/v1/music/art",
 		"/v1/files/search", "/v1/files/file", "/v1/files/put",
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done",
-		"/v1/tailnet", "/v1/tsping", "/v1/logins":
+		"/v1/tailnet", "/v1/tsping", "/v1/roadpath", "/v1/logins":
 		return true
 	}
 	// The Speed tab's end of a measurement (speed.go).
@@ -814,7 +828,7 @@ func (t *tailnetServer) rpc(w http.ResponseWriter, r *http.Request) {
 		t.mu.Unlock()
 		refuseAs(rw, agentID(), http.StatusForbidden, "not-allowed")
 	default:
-		ctx := context.WithValue(transport.WithPeer(r.Context(), s.peer), tailnetCtxKey{}, true)
+		ctx := context.WithValue(transport.WithPeer(r.Context(), s.peer), tailnetCtxKey{}, listenerNet(r.Context()))
 		req := r.Clone(ctx)
 		req.Method = q.M
 		req.URL = inner
