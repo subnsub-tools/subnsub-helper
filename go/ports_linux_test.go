@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -141,7 +142,8 @@ func TestPortsDesktops(t *testing.T) {
 	write(filepath.Join(sys, "applications/tool.desktop"), "[Desktop Entry]\nName=Some Tool\nExec=env FOO=1 python3 /opt/tool.py\nIcon=tool\n")
 	write(filepath.Join(sys, "applications/gone.desktop"), "[Desktop Entry]\nName=Gone\nExec=gone\nHidden=true\n")
 	// A FIFO named like an entry is passed over, not waited on.
-	if err := syscall.Mkfifo(filepath.Join(sys, "applications/fifo.desktop"), 0o644); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(sys, "applications/fifo.desktop"), 0o644); err != nil && !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EPERM) {
+		// Refused to Android's shell user; the rest stands without it.
 		t.Fatal(err)
 	}
 	write(filepath.Join(data, "flatpak/exports/share/applications/org.localsend.localsend_app.desktop"), "[Desktop Entry]\nName=LocalSend\nExec=/usr/bin/flatpak run --branch=stable org.localsend.localsend_app\nIcon=org.localsend.localsend_app\n")

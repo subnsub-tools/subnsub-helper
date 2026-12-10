@@ -113,7 +113,7 @@ func startCustomPush() {
 	if path == "" {
 		return
 	}
-	if c, err := net.DialTimeout("unix", path, 300*time.Millisecond); err == nil {
+	if c, err := sockDial(path, 300*time.Millisecond); err == nil {
 		c.Close()
 		return
 	}
@@ -123,7 +123,7 @@ func startCustomPush() {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
 		os.Remove(path)
 	}
-	ln, err := net.Listen("unix", path)
+	ln, _, err := sockListen(path)
 	if err != nil {
 		why := err.Error()
 		if len(path) > 100 {
@@ -371,7 +371,7 @@ func runMetricPush(args []string) int {
 		warnf("no home directory")
 		return 1
 	}
-	c, err := net.DialTimeout("unix", path, 2*time.Second)
+	c, err := sockDial(path, 2*time.Second)
 	if err != nil {
 		warnf("no helper is listening on %s (is the service running, and is it 2026.09.19.1 or newer?): %v", path, err)
 		return 1

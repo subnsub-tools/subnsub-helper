@@ -32,7 +32,12 @@ var detailCallRE = regexp.MustCompile(`(?:fail(?:With)?|noteErr)\("[a-z-]*", "([
 func codesUsedInPackage(t *testing.T) map[string]bool {
 	t.Helper()
 	names, err := filepath.Glob("*.go")
-	if err != nil || len(names) == 0 {
+	if err == nil && len(names) == 0 {
+		// The test binary run somewhere else (on a phone, by the Android
+		// workflow): there is nothing to compare the table with.
+		t.Skip("the package's sources are not beside this test")
+	}
+	if err != nil {
 		t.Fatalf("no sources to scan: %v", err)
 	}
 	used := map[string]bool{}

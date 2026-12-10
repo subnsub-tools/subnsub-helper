@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -188,6 +189,11 @@ func TestFilesPartFoundAgainIsItsOwn(t *testing.T) {
 		k := fmt.Sprintf("plant-key-%04d", i)
 		part := filepath.Join(f.home, filesPartPrefix+k+filesPartSuffix)
 		if err := plant(part); err != nil {
+			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+				// Android's shell user may not make a hard link: what cannot
+				// be planted cannot be found.
+				continue
+			}
 			t.Fatal(err)
 		}
 		b := f.put(t, map[string]any{"dir": f.home, "name": fmt.Sprintf("planted-%d.txt", i), "size": 4, "k": k})

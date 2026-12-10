@@ -253,8 +253,7 @@ printf '%%s\n' '{"method":"thread/started","params":{}}'
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
-      i=0
-      while [ $i -lt %d ]; do printf '%%s\n' '{"method":"noise"}'; i=$((i+1)); done
+      yes '{"method":"noise"}' | head -n %d
       printf '%%s\n' '{"id":1,"result":{}}' ;;
     *'"method":"account/rateLimits/read"'*) printf '%%s\n' '%s'; exit 0 ;;
   esac
@@ -300,7 +299,7 @@ func TestCodexLiveGivesUpWhenAGrandchildHoldsThePipe(t *testing.T) {
 	t.Setenv(codexBinEnv, path)
 
 	old := codexRPCTimeout
-	codexRPCTimeout = 300 * time.Millisecond
+	codexRPCTimeout = testSlow(300 * time.Millisecond)
 	t.Cleanup(func() { codexRPCTimeout = old })
 
 	done := make(chan Provider, 1)
@@ -329,7 +328,7 @@ func TestCodexLiveGivesUpWhenAGrandchildHoldsThePipe(t *testing.T) {
 		}
 		return fi.Size()
 	}
-	for i := 0; i < 60 && size() < 0; i++ {
+	for wait := testSlow(3 * time.Second); wait > 0 && size() < 0; wait -= 50 * time.Millisecond {
 		time.Sleep(50 * time.Millisecond)
 	}
 	before := size()

@@ -101,7 +101,7 @@ type ptyHolder struct {
 	tty  ptyTTY
 	kill func()
 	wait func()
-	ln   *net.UnixListener
+	ln   net.Listener
 	fi   os.FileInfo
 
 	mu     sync.Mutex
@@ -141,11 +141,15 @@ func (h *ptyHolder) start() error {
 	}
 	os.Chmod(dir, 0o700)
 	os.Remove(h.sock)
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: h.sock, Net: "unix"})
+	ln, _, err := sockListen(h.sock)
 	if err != nil {
 		return err
 	}
-	ln.SetUnlinkOnClose(false)
+	// The file is taken away by end(), and only while it is still this
+	// holder's; closing the listener must not do it.
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
 	os.Chmod(h.sock, 0o600)
 	// On Windows who may connect is the socket's own access list, taken
 	// from the folder's, and the mode says nothing of it: a socket others

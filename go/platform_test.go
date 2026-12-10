@@ -63,6 +63,9 @@ func needsPermBits(t testing.TB) {
 	if noPermBits {
 		t.Skip("this platform's files have no permission bits")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("root is not held by permission bits")
+	}
 }
 
 // needsSh skips a test whose fixture is a shell script or a line for sh.
@@ -90,6 +93,16 @@ func needsCursorNames(t testing.TB) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Cursor's folder names on Windows are not known here")
+	}
+	// A folder's name is found again by listing every folder on the way
+	// down to it. Android's shell user may enter /data and not list it.
+	for dir := os.TempDir(); ; dir = filepath.Dir(dir) {
+		if _, err := os.ReadDir(dir); err != nil {
+			t.Skipf("%s cannot be listed here, so no folder under it is found by name", dir)
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
 	}
 }
 

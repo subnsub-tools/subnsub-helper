@@ -1039,7 +1039,7 @@ func TestMeshFind(t *testing.T) {
 
 func dialMesh(t *testing.T, ask string) (net.Conn, *bufio.Reader, map[string]any) {
 	t.Helper()
-	c, err := net.Dial("unix", meshSockPath())
+	c, err := sockDial(meshSockPath(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1067,7 +1067,7 @@ func TestPeersAsksTheRunningHelper(t *testing.T) {
 		t.Fatalf("with no helper running: %+v", v)
 	}
 	os.Remove(meshSockPath())
-	ln, err := net.Listen("unix", meshSockPath())
+	ln, _, err := sockListen(meshSockPath())
 	if err != nil {
 		t.Fatal(err)
 	}

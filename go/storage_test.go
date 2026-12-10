@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -46,6 +48,9 @@ func TestStorageScan(t *testing.T) {
 	stWrite(t, filepath.Join(root, "proj/node_modules/m/index.js"), 2<<20)
 	stWrite(t, filepath.Join(root, "one.pdf"), 1<<20)
 	if err := os.Link(filepath.Join(root, "big/b.bin"), filepath.Join(root, "big/b-again.bin")); err != nil {
+		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+			t.Skip("this user may not make a hard link here (Android's shell user), and the sizes below count one")
+		}
 		t.Fatal(err)
 	}
 	if err := os.Symlink("/", filepath.Join(root, "out")); err != nil {

@@ -235,6 +235,10 @@ func TestSnapshotCarriesNoIdentity(t *testing.T) {
 		// a product line, never the serial or UUID that name one unit
 		// (device.go, TestDeviceCarriesNoSerial).
 		"device": true,
+		// 2026-12-09, Android only: the thermal service's status for the
+		// device, a number from 0 to 6, and the battery's level, state and
+		// temperature (androidsys.go). Nothing of either names a unit.
+		"thermal_status": true, "battery": true,
 	}
 	for _, k := range topLevelKeys(blob) {
 		if !allowed[k] {

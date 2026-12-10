@@ -136,6 +136,10 @@ var tempLabelWords = map[string]bool{
 	"Palm rest": true, "PCH die": true, "Battery": true,
 	"CPU": true, "GPU": true, "SoC": true, "PCH": true, "VRM": true,
 	"Motherboard": true, "Chipset": true, "Ambient": true,
+	// the words this helper gives Android's sensor types (androidsys.go androidTempTypes)
+	"Skin": true, "USB port": true, "Power amplifier": true, "NPU": true, "TPU": true,
+	"Display": true, "Modem": true, "Wi-Fi": true, "Camera": true, "Flashlight": true,
+	"Speaker": true, "Pogo": true,
 }
 var tempLabelNumbered = map[string]bool{
 	"Package id": true, "Core": true, "Sensor": true, "Tccd": true,
@@ -422,7 +426,12 @@ func mainTemp(all []Temp, appleSilicon bool) (float64, bool) {
 		{func(t Temp) bool { return t.Chip == "coretemp" && mainCore.MatchString(t.Label) }, false},
 		{func(t Temp) bool { return amd(t) && t.Label == "Tdie" }, false},
 		{func(t Temp) bool { return amd(t) && t.Label == "Tctl" }, false},
-		{func(t Temp) bool { return mainZone.MatchString(t.Chip) }, false},
+		{func(t Temp) bool { return key(t) != "hal" && mainZone.MatchString(t.Chip) }, false},
+		// Android's thermal service (androidsys.go): its processor sensors, or
+		// the system-on-chip's where it names no processor. By the type the
+		// service gives, whatever the sensor is called.
+		{func(t Temp) bool { return key(t) == "hal" && t.Label == "CPU" }, false},
+		{func(t Temp) bool { return key(t) == "hal" && t.Label == "SoC" }, false},
 	}
 	for _, r := range rules {
 		n, sum, top := 0, 0.0, 0.0

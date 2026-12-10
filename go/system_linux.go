@@ -806,10 +806,22 @@ func linuxProcs(s *System) {
 // Every temperature sensor the kernel exposes, and the hottest of them. The
 // scan and what it reads are in temps.go. No reading at all is silent by
 // design — see TempC in system.go.
-func linuxTemp(s *System) { fillTemps(s, tempsRefreshSec, localTemps) }
+func linuxTemp(s *System) {
+	fillTemps(s, tempsRefreshSec, localTemps)
+	linuxAndroid(s)
+}
 
-// What `subnsub-helper temps` prints, and what the collector reads.
-func localTemps() []Temp { return scanTemps("/sys/class/hwmon", "/sys/class/thermal") }
+// What `subnsub-helper temps` prints, and what the collector reads. On
+// Android the thermal service's sensors where it answers (androidsys.go), and
+// the kernel's zones where it does not.
+func localTemps() []Temp {
+	if onAndroid() {
+		if t := androidTemps(); len(t) > 0 {
+			return t
+		}
+	}
+	return scanTemps("/sys/class/hwmon", "/sys/class/thermal")
+}
 
 func linuxLoad(s *System) {
 	raw, ok := readSmall("/proc/loadavg")

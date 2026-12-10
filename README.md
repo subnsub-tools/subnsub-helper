@@ -20,6 +20,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
 ## Contents
 
 - [Installation](#installation)
+  - [Android over USB](#android-over-usb)
 - [Direct mode](#direct-mode)
   - [Tailnet road](#tailnet-road)
   - [Music](#music)
@@ -59,7 +60,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
 
 ## Installation
 
-**Supported platforms:** `linux/amd64`, `linux/arm64`, `linux/arm` (ARMv7), `darwin/amd64`, `darwin/arm64`, `freebsd/amd64`, `freebsd/arm64`, `windows/amd64`, and `windows/arm64` (Windows 10 1809 or later).
+**Supported platforms:** `linux/amd64`, `linux/arm64`, `linux/arm` (ARMv7), `darwin/amd64`, `darwin/arm64`, `freebsd/amd64`, `freebsd/arm64`, `windows/amd64`, `windows/arm64` (Windows 10 1809 or later), and `android/arm64` (installed over USB; see [Android over USB](#android-over-usb)).
 
 ```sh
 curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- <TOKEN>
@@ -125,7 +126,9 @@ When copied from a signed-in dashboard, the install command also sets `MON_PUBKE
 
 ```sh
 gh attestation verify subnsub-helper-linux-amd64 --repo subnsub-tools/subnsub-helper
-``` Verify downloaded scripts against [`install.sh`](install.sh) in this repository or build from source to confirm binary reproducibility.
+```
+
+Verify downloaded scripts against [`install.sh`](install.sh) in this repository or build from source to confirm binary reproducibility.
 
 **macOS code signature:** the two macOS binaries are code-signed by the release workflow ([`go/sign-darwin.sh`](go/sign-darwin.sh)) under the identifier `com.subnsub.helper`, with the self-signed certificate in [`go/macos-signing-cert.pem`](go/macos-signing-cert.pem). macOS keeps the access a person gave a program (Downloads, Documents, another disk) against its signing identity; an unsigned or ad-hoc signed binary is a new program after every update and is asked about again, while one certificate and one identifier make every release the same program. The certificate is not issued by Apple and is no statement of origin — the attestation and the checksums above are. `codesign -d -r- ~/.local/bin/subnsub-helper` shows the identity: `identifier "com.subnsub.helper" and certificate root = H"48400064df8062436ac6e9db1091d76aff6509a4"`.
 
@@ -133,7 +136,18 @@ gh attestation verify subnsub-helper-linux-amd64 --repo subnsub-tools/subnsub-he
 - **FreeBSD:** Because FreeBSD has no default per-user service manager, `install.sh` installs the binary and token without modifying system files, then prints a ready-to-use `daemon(8)` command and an `/etc/rc.d` script you can install if desired.
 - **OpenWrt:** When run as `root`, the helper registers `/etc/init.d/subnsub-helper` (`procd`) via `subnsub-helper autostart` so it survives router reboots.
 - **Windows:** From helper 2026.12.08.1, Windows binaries are published again (they were withdrawn on 2026-08-01). A helper on Windows reports to Monitor, serves [Files](#files) and takes part in the [helper network](#helper-network), including its SSH. From helper 2026.12.08.3 it also gives a terminal (a pseudoconsole; PowerShell 7, else Windows PowerShell, else `cmd.exe`), the programs and listening ports, storage readings, and [Logins](#logins) where OpenSSH for Windows is installed: its configuration in `%ProgramData%\ssh`, where its server listens, the keys of the helper's account and `administrators_authorized_keys`, and the last 24 hours of the event log's `OpenSSH/Operational` channel, counting only what OpenSSH wrote as the system. Ending a program there is always immediate (`TerminateProcess`), a scan does not enter junctions or mounted folders, and nothing is moved to the Recycle Bin. Logons at the screen and over Remote Desktop are not read. It runs as a scheduled task of the signed-in user, not as a service, and keeps its state in `%USERPROFILE%\.config\subnsub-helper`.
-- **Android:** Android support was withdrawn on 2026-12-05. No Android binary is published, the Monitor page no longer installs a phone over USB, and `install.sh` stops on Android and says so; the Android source is still in the Go tree. A helper installed earlier keeps reporting while it runs (one started over USB stops when the phone restarts or USB debugging is switched off) and finds no newer build to update to. To take one installed over USB off a phone, from a computer with `adb`: `adb shell 'pkill -f "/data/local/tmp/subnsub-monitor-home/[s]ubnsub-helper"; rm -rf /data/local/tmp/subnsub-monitor-home /data/local/tmp/subnsub-monitor /data/local/tmp/subnsub-setup.sh'`. Installed with root (Magisk), the same as root for `/data/adb/subnsub-monitor` and `/data/adb/service.d/subnsub-helper.sh`. Installed under Termux before 2026-10-02: `sh install.sh --uninstall`.
+- **Android:** From helper 2026.12.10.1, the Android binary is published again (it was withdrawn on 2026-12-05). On a phone, the helper is installed over USB from a computer, not with `install.sh`, which stops on Android and prints where to install it instead; see [Android over USB](#android-over-usb).
+
+### Android over USB
+
+The helper is installed on a phone over USB from a browser on a computer (Chrome or Edge), not from Termux: inside Termux the helper runs as an Android app, and Android prevents apps from reading the system's CPU usage, load, disk throughput, network counters, process count and temperatures.
+
+With **USB debugging** on and the phone plugged into the computer, go to the [Dashboard](https://dashboard.subnsub.com), choose **Android** in **Add a computer** (a new account is asked for its first computer the same way), and press **Connect phone**:
+1. The browser speaks ADB over WebUSB, downloads `subnsub-helper-android-arm64`, verifies its SHA-256 against `SHA256SUMS`, pushes it to `/data/local/tmp`, and starts it as the `shell` user (UID 2000), which has read access to system health metrics without root.
+2. A helper started as the shell user stops when the phone restarts or USB debugging is switched off. On a phone rooted with **Magisk**, the **Root** switch installs the helper under `/data/adb/subnsub-monitor` with a `/data/adb/service.d` boot script; what runs as root is a copy whose SHA-256 has been checked.
+3. The helper runs on Android 8 and later and is supported from Android 11. The shell user cannot read `/sys/class/thermal`, so temperatures come from the thermal service (`dumpsys thermalservice`), along with the device's throttling status and the battery. Where the shell user cannot create a socket file, the helper's local sockets are abstract ones, and both ends check that the other is the same user or root. Set `MON_DNS=<ip>[,<ip>]` if the device blocks the shell user from querying the system DNS resolver. Run `subnsub-helper selftest` to inspect what the device allows the helper to read.
+
+To uninstall the helper from a phone, run this from a computer with `adb`: `adb shell 'pkill -f "/data/local/tmp/subnsub-monitor-home/[s]ubnsub-helper"; rm -rf /data/local/tmp/subnsub-monitor-home /data/local/tmp/subnsub-monitor /data/local/tmp/subnsub-setup.sh'`. If it was installed with root, run the same as root with `/data/adb/subnsub-monitor` in place of `/data/local/tmp/subnsub-monitor-home`, and remove `/data/adb/service.d/subnsub-helper.sh` too. If it was installed under Termux before 2026-10-02, run `sh install.sh --uninstall`.
 
 ## Direct mode
 

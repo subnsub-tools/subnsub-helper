@@ -289,7 +289,7 @@ func ptyDial(sock string) (net.Conn, error) {
 	if sock == "" {
 		return nil, errors.New("no holder")
 	}
-	return net.DialTimeout("unix", sock, ptyHoldWait)
+	return sockDial(sock, ptyHoldWait)
 }
 
 // ptyAsk sends one request and reads its one-line answer into out (nil:

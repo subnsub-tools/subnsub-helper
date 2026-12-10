@@ -799,7 +799,7 @@ func startPutSocket() {
 	if path == "" {
 		return
 	}
-	if c, err := net.DialTimeout("unix", path, 300*time.Millisecond); err == nil {
+	if c, err := sockDial(path, 300*time.Millisecond); err == nil {
 		// Another helper process answers there already.
 		c.Close()
 		return
@@ -819,7 +819,7 @@ func startPutSocket() {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
 		os.Remove(path)
 	}
-	ln, err := net.Listen("unix", path)
+	ln, _, err := sockListen(path)
 	if err != nil {
 		warnf("put: no socket at %s: %v", path, err)
 		return

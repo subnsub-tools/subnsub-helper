@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -18,6 +19,9 @@ func TestLoginsFile(t *testing.T) {
 	dir := t.TempDir()
 	pipe := filepath.Join(dir, "authorized_keys")
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+			t.Skip("this user may not make a FIFO here (Android's shell user)")
+		}
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

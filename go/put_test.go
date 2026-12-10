@@ -376,7 +376,7 @@ func TestPutReadHead(t *testing.T) {
 
 func dialPut(t *testing.T, ask string) (net.Conn, *bufio.Reader, map[string]any) {
 	t.Helper()
-	c, err := net.Dial("unix", putSockPath())
+	c, err := sockDial(putSockPath(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -735,7 +735,7 @@ func TestE2EPutOverTailcat(t *testing.T) {
 	startPutSocket()
 	// put on "the other Mac" waits for a stream.
 	a, _, _ := func() (net.Conn, *bufio.Reader, map[string]any) {
-		c, err := net.Dial("unix", putSockPath())
+		c, err := sockDial(putSockPath(), 2*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}

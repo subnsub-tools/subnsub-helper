@@ -54,14 +54,23 @@ done
 # helper on Windows asks for when it updates itself and what install.ps1
 # fetches.
 #
-# android/arm64 was built here until 2026-12-05, when Android support was
-# withdrawn. The Android source (android_linux.go and what it reaches) is still
-# in the tree and still compiles (`GOOS=android GOARCH=arm64 go vet ./...`),
-# but no Android binary is published.
+# android/arm64 is a Linux kernel with a different userland, and GOOS=android
+# is what makes the difference land: runtime.GOOS says "android" (so the
+# asset name below is the one the helper asks for when it updates), Go's
+# root-CA loader looks in Android's certificate store, and the linker emits
+# what Android will execute — a PIE that names /system/bin/linker64 as its
+# interpreter and needs no shared library, which the kernel runs directly
+# under the F-Droid Termux and the Play build's linker-exec mode both accept.
+# The static GOOS=linux arm64 binary ran there too, but found no CA roots and
+# no resolver (helper/go/android_linux.go). 64-bit only: Android 15+ phones
+# are commonly 64-bit-only, and the 32-bit ones left are the ones nobody
+# monitors. CGO stays off — the Linux collectors compile as they are, and the
+# tailscale androidbin feature does the rest with no NDK in the release chain.
 for target in linux/amd64 linux/arm64 linux/arm \
               darwin/amd64 darwin/arm64 \
               freebsd/amd64 freebsd/arm64 \
-              windows/amd64 windows/arm64; do
+              windows/amd64 windows/arm64 \
+              android/arm64; do
     os=${target%/*}
     arch=${target#*/}
     ext=""

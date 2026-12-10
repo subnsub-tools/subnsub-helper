@@ -131,7 +131,7 @@ func (p *filesPut) waitingNow() int {
 
 func filesWaitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testSlow(5 * time.Second))
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("never: %s", what)

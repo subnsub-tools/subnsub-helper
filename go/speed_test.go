@@ -223,7 +223,7 @@ func TestSpeedPeerRun(t *testing.T) {
 	speedReset()
 	oldDial, oldSelf, oldSec := speedDialA, fetchSelf, speedSecond
 	t.Cleanup(func() { speedReset(); speedDialA, fetchSelf, speedSecond = oldDial, oldSelf, oldSec })
-	speedSecond = 60 * time.Millisecond
+	speedSecond = testSlow(60 * time.Millisecond)
 	fetchSelf = func() string { return "the-other-machine" }
 	var dialled fetchFrom
 	speedDialA = func(ctx context.Context, from fetchFrom, priv key.NodePrivate) (fetchRoad, string) {
@@ -338,7 +338,7 @@ func TestSpeedPeerBrokenDownload(t *testing.T) {
 	speedReset()
 	oldDial, oldSelf, oldSec := speedDialA, fetchSelf, speedSecond
 	t.Cleanup(func() { speedReset(); speedDialA, fetchSelf, speedSecond = oldDial, oldSelf, oldSec })
-	speedSecond = 60 * time.Millisecond
+	speedSecond = testSlow(60 * time.Millisecond)
 	fetchSelf = func() string { return "the-other-machine" }
 	speedDialA = func(ctx context.Context, from fetchFrom, priv key.NodePrivate) (fetchRoad, string) {
 		cut := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -471,7 +471,7 @@ func TestSpeedNetRun(t *testing.T) {
 	speedReset()
 	oldBase, oldSec := speedNetBase, speedSecond
 	t.Cleanup(func() { speedReset(); speedNetBase, speedSecond = oldBase, oldSec })
-	speedSecond = 150 * time.Millisecond
+	speedSecond = testSlow(150 * time.Millisecond)
 	srv, up := fakeCloudflare(t, func(w http.ResponseWriter, n int) {
 		w.Header().Set("Content-Length", strconv.Itoa(n))
 		buf := make([]byte, 32<<10)
@@ -538,7 +538,7 @@ func TestSpeedNetRefused(t *testing.T) {
 	speedReset()
 	oldBase, oldSec := speedNetBase, speedSecond
 	t.Cleanup(func() { speedReset(); speedNetBase, speedSecond = oldBase, oldSec })
-	speedSecond = 100 * time.Millisecond
+	speedSecond = testSlow(100 * time.Millisecond)
 	srv, _ := fakeCloudflare(t, func(w http.ResponseWriter, n int) {
 		if n == 0 {
 			return

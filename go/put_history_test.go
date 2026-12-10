@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,7 @@ import (
 func fakeOutHistory(t *testing.T, answer string) <-chan string {
 	t.Helper()
 	asked := make(chan string, 1)
-	c, err := net.Dial("unix", putSockPath())
+	c, err := sockDial(putSockPath(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +244,7 @@ func TestPutHistoryWhyNot(t *testing.T) {
 	}
 	// An out that has quit after leaving one is not running, and its
 	// connection is let go as it goes.
-	c, err := net.Dial("unix", putSockPath())
+	c, err := sockDial(putSockPath(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +287,7 @@ func TestPutHistoryConsoleGate(t *testing.T) {
 func TestPutHistorySlowOutHoldsNothing(t *testing.T) {
 	needsPutSocket(t)
 	f := putHistoryFixture(t)
-	c, err := net.Dial("unix", putSockPath())
+	c, err := sockDial(putSockPath(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

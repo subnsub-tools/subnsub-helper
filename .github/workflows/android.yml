@@ -1,0 +1,80 @@
+# Runs the helper on Android itself: an emulator, as root and as the shell user.
+#
+# The release workflow builds android/arm64 on Linux. No runner here executes
+# that binary (an arm64 emulator needs an arm64 host with virtualization), so
+# what runs is the same source built for the emulator's processor, linux/amd64
+# with CGO off, which finds out that it is on Android when it starts:
+#
+#   - go vet and the build for android/arm64, as go/build.sh makes it;
+#   - go/smoke-android.py as root, then as the shell user (who a helper
+#     installed over USB runs as): the program's version and one reading with
+#     the thermal service's sensors, the throttling status and the battery;
+#     those three changed on the device and read again; two pushes to a relay
+#     on the runner; its local server; a terminal's holder as its own
+#     process; and every test of the package, run on the device.
+#
+# Nothing here is published, and no secret is used.
+
+name: android
+
+on:
+  push:
+    branches: [main]
+    paths: ['go/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    name: Android 14, x86-64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: auto     # the exact Go go/go.mod names
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Vet and build for android/arm64
+        working-directory: go
+        run: |
+          GOOS=android GOARCH=arm64 go vet ./...
+          GOOS=android GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../out/subnsub-helper-android-arm64 .
+      - name: Build for the emulator
+        working-directory: go
+        run: |
+          go build -trimpath -buildvcs=false -o ../out/helper .
+          go test -c -o ../out/helper.test .
+      - name: Hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: |
+            mkdir -p out/logs
+            python3 go/smoke-android.py --helper out/helper --tests out/helper.test --testdata go/testdata --as root --log out/logs/gotest-root.txt
+            python3 go/smoke-android.py --helper out/helper --tests out/helper.test --testdata go/testdata --as shell --log out/logs/gotest-shell.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-logs
+          path: out/logs

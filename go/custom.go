@@ -106,7 +106,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	neturl "net/url"
 	"os"
 	"os/exec"
@@ -1737,7 +1736,7 @@ func pushedFromSocket() []Tile {
 	if path == "" {
 		return nil
 	}
-	c, err := net.DialTimeout("unix", path, time.Second)
+	c, err := sockDial(path, time.Second)
 	if err != nil {
 		return nil
 	}

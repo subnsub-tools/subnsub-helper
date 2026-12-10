@@ -147,7 +147,14 @@ func TestUpdateNeverLeavesTheServicePathEmpty(t *testing.T) {
 	if st, err := os.Stat(self + ".prev"); err != nil {
 		t.Fatalf(".prev: %v", err)
 	} else if sys, ok := st.Sys().(*syscall.Stat_t); ok && oldIno != 0 && sys.Ino != oldIno {
-		t.Fatal(".prev is not the inode that was running")
+		// Where this user may not make a hard link (Android's shell user)
+		// the backup is a copy, which installOver says and the bytes below
+		// check.
+		probe := filepath.Join(filepath.Dir(self), "link-probe")
+		if err := os.Link(self, probe); err == nil {
+			os.Remove(probe)
+			t.Fatal(".prev is not the inode that was running")
+		}
 	}
 	if got, _ := os.ReadFile(self + ".prev"); string(got) != string(old) {
 		t.Fatal(".prev does not hold the outgoing build")

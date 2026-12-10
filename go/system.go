@@ -251,6 +251,13 @@ type System struct {
 	// only, and absent on the same machines temp_c is.
 	Temps []Temp `json:"temps,omitempty"`
 
+	// Android only (androidsys.go). The thermal service's status for the
+	// whole device, 0 (not throttling) to 6 (shutting down), and the battery
+	// as the battery service reports it. Absent where the services did not
+	// answer, and on everything that is not Android.
+	ThermalStatus *int     `json:"thermal_status,omitempty"`
+	Battery       *Battery `json:"battery,omitempty"`
+
 	// What this platform could not read, so the page can say "not available
 	// here" rather than leaving a reader to guess whether the machine is idle
 	// or the collector is broken.

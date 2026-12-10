@@ -111,10 +111,15 @@
 # login — systemd user unit on Linux, LaunchAgent on macOS. No sudo, nothing
 # written outside your home directory.
 #
-# ANDROID is not supported (since 2026-12-05): no binary is published for it,
-# and this script stops there and says so. A helper installed under Termux
-# earlier keeps running, and --uninstall still removes it (it is handled before
-# the platform is looked at).
+# ANDROID is not installed with this line. Run in a Termux session the helper
+# is an app, and Android lets an app see much less of the machine than Linux
+# does — no CPU percentage, load, disk throughput, network counters, process
+# count or temperature, all refused by the platform's own policy. This script
+# stops on Android and says where to go instead, which is the Dashboard on
+# a computer — it installs the helper on a phone over USB and starts it as the
+# shell user, which reads all of it. A helper installed under Termux earlier
+# keeps running, and --uninstall still removes it (it is handled before the
+# platform is looked at).
 #
 # Uninstall:  sh install.sh --uninstall
 set -eu
@@ -172,6 +177,7 @@ SUM_darwin_amd64=a22c819ef5fd098df8f16ff49808c813261c8c906835386dfc32d58505769a6
 SUM_darwin_arm64=694afbe531fd5be2926693892660f4790dbe4253de5a0dcd76a06f00b1699f40
 SUM_freebsd_amd64=93fa23ee8959e953d4e247e2beb9c3899b75cf3bc4a7e50f70f156ee78ff5ae2
 SUM_freebsd_arm64=66766bb9652bb1800eab324844d34312e39e8586ff5ff66f99048bd97661337c
+SUM_android_arm64=PLACEHOLDER
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -954,7 +960,9 @@ fi
 case "$os" in
   Linux)
     # Said before anything is fetched or written (see the head of this file).
-    [ -z "$android" ] || die "Android is not supported. No binary is published for it.
+    [ -z "$android" ] || die "Android is not installed with this line.
+On a computer, go to the Dashboard in Chrome or Edge and plug the phone in with USB debugging on.
+Then choose Android in Add a computer and press Connect phone.
 A helper installed under Termux earlier is removed with: sh install.sh --uninstall"
     goos=linux ;;
   Darwin)  goos=darwin  ;;
@@ -965,7 +973,7 @@ A helper installed under Termux earlier is removed with: sh install.sh --uninsta
   # this one would register nothing that survives a reboot there.
   MINGW*|MSYS*|CYGWIN*|Windows_NT)
     die "this is the installer for Linux, macOS and FreeBSD. On Windows, run the PowerShell line the Dashboard shows for Windows (it fetches install.ps1)." ;;
-  *) die "unsupported OS: $os (Linux, macOS and FreeBSD)" ;;
+  *) die "unsupported OS: $os (Linux, macOS and FreeBSD; Android is installed from the Dashboard over USB)" ;;
 esac
 case "$arch" in
   x86_64|amd64)  goarch=amd64 ;;
@@ -976,6 +984,10 @@ case "$arch" in
   armv7l|armv7|armhf) goarch=arm ;;
   *) die "unsupported architecture: $arch" ;;
 esac
+# Android is published for arm64 alone — see go/build.sh.
+if [ "$goos" = android ] && [ "$goarch" != arm64 ]; then
+    die "Android: only arm64 is published, and this device reports $arch"
+fi
 asset="$NAME-$goos-$goarch"
 
 # ----------------------------------------------------------------- fetch

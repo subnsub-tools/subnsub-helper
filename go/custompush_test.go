@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -132,7 +131,7 @@ func TestPushCollectAndSocket(t *testing.T) {
 	if len(sock) > 100 {
 		t.Skipf("socket path too long for this platform: %d bytes", len(sock))
 	}
-	c, err := net.DialTimeout("unix", sock, 2*time.Second)
+	c, err := sockDial(sock, 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial %s: %v", sock, err)
 	}

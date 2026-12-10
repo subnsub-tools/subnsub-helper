@@ -61,7 +61,7 @@ func startMeshSocket() {
 	if path == "" {
 		return
 	}
-	if c, err := net.DialTimeout("unix", path, 300*time.Millisecond); err == nil {
+	if c, err := sockDial(path, 300*time.Millisecond); err == nil {
 		// Another helper process answers there already.
 		c.Close()
 		return
@@ -88,7 +88,7 @@ func startMeshSocket() {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
 		os.Remove(path)
 	}
-	ln, err := net.Listen("unix", path)
+	ln, _, err := sockListen(path)
 	if err != nil {
 		warnf("mesh: no socket at %s: %v", path, err)
 		return
@@ -314,7 +314,7 @@ func meshDialSock() (net.Conn, error) {
 	if path == "" {
 		return nil, errors.New("no config directory")
 	}
-	return net.DialTimeout("unix", path, 2*time.Second)
+	return sockDial(path, 2*time.Second)
 }
 
 // meshFind finds a computer by its id, then by its name (any case, a space
