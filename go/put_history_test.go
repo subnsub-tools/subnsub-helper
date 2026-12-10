@@ -76,8 +76,8 @@ func TestPutHistoryAsksOut(t *testing.T) {
 	f := putHistoryFixture(t)
 	asked := fakeOutHistory(t, `{"entries":[
 		{"id":"a","at":1000,"text":"older","state":"completed","secs":2.5},
-		{"id":"b","at":3000,"text":"newest","state":"completed","secs":1},
-		{"id":"c","at":2000,"text":"","state":"pending","secs":4},
+		{"id":"b","at":3000,"text":"newest","state":"completed","secs":1,"rec":true},
+		{"id":"c","at":2000,"text":"","state":"pending","secs":4,"rec":true},
 		{"id":"","at":2500,"text":"no id","state":"completed","secs":1},
 		{"id":"d","at":2600,"text":"odd state","state":"lost","secs":1},
 		{"id":"e","at":0,"text":"no time","state":"completed","secs":1}
@@ -101,6 +101,11 @@ func TestPutHistoryAsksOut(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "b,c,a" || got["more"] != false {
 		t.Fatalf("entries %v more %v", ids, got["more"])
+	}
+	// A finished dictation's recording is said; one not finished has none
+	// to play.
+	if entries[0].(map[string]any)["rec"] != true || entries[1].(map[string]any)["rec"] != nil {
+		t.Fatalf("rec: %v", entries)
 	}
 	if putHistoryWaiting() != 0 {
 		t.Fatal("an asked connection is still waiting")

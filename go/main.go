@@ -158,6 +158,9 @@ with the Mac's sound, once its own switch for that is on: the helper hands
 out the session's streams and reads none of them. A primary helper also keeps
 the files out is asked to give a link to, and answers each link on its
 Tailscale address to whoever holds it (10 GB at most, MON_HOST_MAX_GB for
+another amount; MON_HOST=off for none). It keeps a copy of out's History too:
+the records, their recordings and the files copied (20 GB at most for the
+recordings and files, the oldest going first; MON_HOST_HISTORY_MAX_GB for
 another amount; MON_HOST=off for none).
 
 A portable copy is a dashboard's access lent to a command line for a while

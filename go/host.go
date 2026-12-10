@@ -807,6 +807,11 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 		h.tgServe(w, r)
 		return
 	}
+	// The copy of out's History (history_archive.go).
+	if strings.HasPrefix(r.URL.Path, harchPrefix) {
+		h.harchServe(w, r, agent)
+		return
+	}
 	if r.Method == http.MethodPost && r.URL.Path == hostSyncPath {
 		// It is there now, whatever the connection kept to it thinks.
 		primaryConnsStale(agent)
@@ -943,8 +948,9 @@ func hostAtClear() {
 func runHostKey(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
 	// Where out runs; and on a machine that was the primary, wherever it is,
-	// so that what it hosted can move (host_move.go).
-	if !putSupported && !hostHolding() {
+	// so that what it hosted, and the History it kept, can move
+	// (host_move.go, history_archive.go).
+	if !putSupported && !hostHolding() && !harchHolding() {
 		res.Error = "unsupported"
 		return res
 	}
@@ -1017,6 +1023,9 @@ type hostRoad interface {
 	move(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
 	drop(ctx context.Context, id string) (code string, err error)
 	sync(ctx context.Context) (code string, err error)
+	// history is one request to the primary's copy of out's History
+	// (history_archive.go), its answer the caller's to read and close.
+	history(ctx context.Context, method, path string, q url.Values, body io.Reader, size int64) (*http.Response, error)
 	Close()
 }
 

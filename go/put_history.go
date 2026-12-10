@@ -169,6 +169,9 @@ type putHistoryEntry struct {
 	// W, H: an image's size in pixels.
 	W int `json:"w,omitempty"`
 	H int `json:"h,omitempty"`
+	// Rec, of a finished dictation: it has a recording, which the primary
+	// helper may keep (history_archive.go).
+	Rec bool `json:"rec,omitempty"`
 }
 
 var putHistoryStates = map[string]bool{"recording": true, "processing": true, "pending": true, "failed": true, "completed": true}
@@ -255,11 +258,14 @@ func putHistoryRead(c net.Conn, arg filesArgs, deadline time.Time) ([]putHistory
 				continue
 			}
 			e.What, e.App, e.W, e.H = "", "", 0, 0
+			if e.State != "completed" {
+				e.Rec = false
+			}
 		case "copy":
 			if !putHistoryWhat[e.What] {
 				continue
 			}
-			e.State, e.Secs = "", 0
+			e.State, e.Secs, e.Rec = "", 0, false
 		default:
 			continue
 		}

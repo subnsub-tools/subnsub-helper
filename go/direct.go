@@ -715,6 +715,11 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
+		// The copy of out's History (history_archive.go) is read and
+		// written; each path's own method is checked there.
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, harchPrefix) {
+			break
+		}
 		if r.Method != http.MethodGet {
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 			return
@@ -992,6 +997,14 @@ func directCapsFor(r *http.Request) []string {
 					if putSupported && putHere() {
 						caps = append(caps, transport.CapPutHistory)
 					}
+					// The primary's copy of out's History
+					// (history_archive.go): this helper keeps it
+					// while it is the primary, which the page reads
+					// from hello.primary (a role taken after the
+					// hello is not in the hello's caps).
+					if !hostOff() {
+						caps = append(caps, transport.CapHistoryArchive)
+					}
 				}
 				return caps
 			}
@@ -1004,9 +1017,10 @@ func directCapsFor(r *http.Request) []string {
 				if !hostOff() {
 					caps = append(caps, transport.CapHost)
 				}
-			} else if hostHolding() {
+			} else if hostHolding() || harchHolding() {
 				// A machine without out that was the primary: the next one
-				// asks it where to take what it hosted (host_move.go).
+				// asks it where to take what it hosted (host_move.go) and
+				// the History it kept (history_archive.go).
 				caps = append(caps, transport.CapHost)
 			}
 			caps = append(caps, transport.CapPrimary, transport.CapDelegate)

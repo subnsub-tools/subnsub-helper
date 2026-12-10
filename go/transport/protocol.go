@@ -231,6 +231,10 @@ const (
 	// CapPutHistory: the Clipboard tab may read out's History on this Mac
 	// (main package, put_history.go) — the console's grant, as Files is.
 	CapPutHistory = "put-history"
+	// CapHistoryArchive: this machine is the primary and keeps a copy of
+	// out's History; the Clipboard tab may read a record's recording and
+	// files from it (history_archive.go).
+	CapHistoryArchive = "history-archive"
 	// CapPorts: the Demos tab's Ports view may list the programs listening
 	// on this machine's TCP ports and end one of this account's (helper
 	// ports.go) — the console's grant, as Files is.

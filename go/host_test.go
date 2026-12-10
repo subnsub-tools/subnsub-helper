@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -630,6 +631,8 @@ type fakeHostRoad struct {
 	// host_move_test.go: what was moved, and the codes a move is refused with.
 	moved      []string
 	refuseMove map[string]string
+	// history_archive_test.go: the primary's archive, as it answers.
+	hist func(method, path string, q url.Values, body []byte) (int, []byte)
 }
 
 func (r *fakeHostRoad) link(id string) string {
@@ -681,6 +684,24 @@ func (r *fakeHostRoad) sync(ctx context.Context) (string, error) {
 	}
 	r.syncs++
 	return r.refuse, nil
+}
+
+func (r *fakeHostRoad) history(ctx context.Context, method, path string, q url.Values, body io.Reader, size int64) (*http.Response, error) {
+	var b []byte
+	if body != nil {
+		var err error
+		if b, err = io.ReadAll(body); err != nil || int64(len(b)) != size {
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+	r.mu.Lock()
+	down, hist := r.down, r.hist
+	r.mu.Unlock()
+	if down || hist == nil {
+		return nil, io.ErrUnexpectedEOF
+	}
+	status, out := hist(method, path, q, b)
+	return &http.Response{StatusCode: status, ContentLength: int64(len(out)), Body: io.NopCloser(bytes.NewReader(out))}, nil
 }
 
 func (r *fakeHostRoad) Close() { r.mu.Lock(); r.closedN++; r.mu.Unlock() }

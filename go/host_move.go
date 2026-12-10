@@ -250,7 +250,13 @@ func runHostMove(ctx context.Context) {
 	for {
 		var wait <-chan time.Time
 		var t *time.Timer
-		if hostMoveRound(ctx) {
+		// The hosted files, then the copy of out's History
+		// (history_archive.go): each its own round, both retried.
+		left := hostMoveRound(ctx)
+		if harchMoveRound(ctx) {
+			left = true
+		}
+		if left {
 			t = time.NewTimer(hostMoveRetry[min(fails, len(hostMoveRetry)-1)])
 			wait = t.C
 			fails++
