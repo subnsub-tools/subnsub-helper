@@ -27,6 +27,8 @@ type tsFake struct {
 	statusCode int
 	rulesCode  int
 	asked      []string
+	// The queries the status was asked with (tailnet.go asks without peers).
+	statusQ []string
 	// tsping.go's: the ping's answer, the status it refuses with, and the
 	// queries it was asked.
 	ping     any
@@ -43,6 +45,7 @@ func (f *tsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.asked = append(f.asked, r.Method+" "+r.URL.Path)
 	switch r.URL.Path {
 	case "/localapi/v0/status":
+		f.statusQ = append(f.statusQ, r.URL.RawQuery)
 		if f.statusCode != 0 {
 			w.WriteHeader(f.statusCode)
 			return

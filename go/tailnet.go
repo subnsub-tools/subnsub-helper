@@ -99,13 +99,16 @@ const (
 )
 
 var (
-	tailnetCGNAT   = netip.MustParsePrefix("100.64.0.0/10")
-	tailnetIfaceRe = regexp.MustCompile(`(?i)^(tailscale|utun)`)
+	tailnetCGNAT = netip.MustParsePrefix("100.64.0.0/10")
+	// Interfaces only Tailscale makes: tailscale0 on Linux, "Tailscale" on
+	// Windows. Not a utun: on macOS every VPN's interface is one, and NetBird
+	// (utun100) and Cloudflare Mesh give out addresses in the same range.
+	tailnetIfaceRe = regexp.MustCompile(`(?i)^tailscale`)
 	tailnetHostRe  = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 	tailnetRoad    atomic.Pointer[transport.TailnetRoad]
-	// tailnetSure: the address the road answers on is known to be
-	// Tailscale's (tailnetDiscover), which the files a primary hosts ask
-	// before a link is given or answered (host.go).
+	// tailnetSure: the road is up, on an address Tailscale says is its own
+	// (tailnetDiscover), which the files a primary hosts ask before a link
+	// is given or answered (host.go).
 	tailnetSure  atomic.Bool
 	tailnetServe = &tailnetServer{sessions: map[string]*tnSession{}}
 )
@@ -148,16 +151,105 @@ func tailnetLetIn(k key.NodePublic) bool { return tailnetAdmitted(k) || grantHel
 
 // ── finding the network ─────────────────────────────────────────────────
 
-// tailnetDiscover finds this machine's Tailscale address from its interfaces, and
-// its name from Tailscale's own resolver, which needs neither the CLI nor its
-// socket, whatever they are called and wherever they were put here. A carrier's
-// NAT uses the same address range, so an address on an interface not named like
-// Tailscale's counts only if Tailscale's resolver knows it.
-func tailnetDiscover(ctx context.Context) (ip, host string, sure, ok bool) {
+// tailnetDiscover finds this machine's Tailscale address, and its name from
+// Tailscale's own resolver. Other networks give out addresses in the same
+// range (NetBird, Cloudflare Mesh, a carrier's NAT), on interfaces that may be
+// named like Tailscale's (a utun on macOS), so an address counts only when
+// Tailscale says it is its own: tailscaled's LocalAPI when it answers, which
+// is also the word when Tailscale is not up; where it does not (a socket not
+// in its usual place), Tailscale's resolver naming the address, or an
+// interface only Tailscale makes.
+func tailnetDiscover(ctx context.Context) (ip, host string, ok bool) {
+	addrs := tailnetIfAddrs()
+	if len(addrs) == 0 {
+		return "", "", false
+	}
+	if own, answered := tailnetSelfBounded(ctx); answered {
+		for _, o := range own {
+			for _, a := range addrs {
+				if a.addr == o {
+					return o.String(), tailnetNameOf(ctx, o.String()), true
+				}
+			}
+		}
+		// Not up, or its address is on no interface here, where nothing
+		// could listen on it.
+		return "", "", false
+	}
+	// An interface only Tailscale makes first: it needs no resolver, and an
+	// address another network gave out could still be one Tailscale's
+	// resolver knows (a peer's). Then the resolver, all of it within one
+	// deadline however many addresses there are.
+	for _, a := range addrs {
+		if tailnetIfaceRe.MatchString(a.iface) {
+			return a.addr.String(), tailnetNameOf(ctx, a.addr.String()), true
+		}
+	}
+	dctx, cancel := context.WithTimeout(ctx, tailnetNameWait)
+	defer cancel()
+	for _, a := range addrs {
+		if name := tailnetNameOf(dctx, a.addr.String()); name != "" {
+			return a.addr.String(), name, true
+		}
+	}
+	return "", "", false
+}
+
+// How long the fallback gives Tailscale's resolver across every address.
+const tailnetNameWait = 4 * time.Second
+
+// tailnetSelfWait is how long a poll waits for the LocalAPI, and
+// tailnetSelfBusy an ask still out. The macOS App Store app's port and token
+// are found by running lsof, which no context bounds: a poll goes on without
+// an answer, and does not start another ask while one hangs. A variable for
+// the tests.
+var (
+	tailnetSelfWait = tsViewTimeout + time.Second
+	tailnetSelfBusy atomic.Bool
+)
+
+// tailnetSelfBounded is tailnetSelf within tailnetSelfWait; no answer in time
+// is no answer.
+func tailnetSelfBounded(ctx context.Context) ([]netip.Addr, bool) {
+	if !tailnetSelfBusy.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	type answer struct {
+		own      []netip.Addr
+		answered bool
+	}
+	ch := make(chan answer, 1)
+	go func() {
+		defer tailnetSelfBusy.Store(false)
+		own, answered := tailnetSelf(ctx)
+		ch <- answer{own, answered}
+	}()
+	t := time.NewTimer(tailnetSelfWait)
+	defer t.Stop()
+	select {
+	case a := <-ch:
+		return a.own, a.answered
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return nil, false
+}
+
+// tailnetIfAddr is an address in the tailnet's range on one of this machine's
+// interfaces.
+type tailnetIfAddr struct {
+	iface string
+	addr  netip.Addr
+}
+
+// tailnetIfAddrs is every IPv4 address in the range on an interface that is up.
+// A variable for the tests.
+var tailnetIfAddrs = func() []tailnetIfAddr {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return "", "", false, false
+		return nil
 	}
+	var out []tailnetIfAddr
 	for _, ifc := range ifaces {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
@@ -175,26 +267,50 @@ func tailnetDiscover(ctx context.Context) (ip, host string, sure, ok bool) {
 			if !ok {
 				continue
 			}
-			addr = addr.Unmap()
-			if !addr.Is4() || !tailnetCGNAT.Contains(addr) {
-				continue
+			if addr = addr.Unmap(); addr.Is4() && tailnetCGNAT.Contains(addr) {
+				out = append(out, tailnetIfAddr{ifc.Name, addr})
 			}
-			name := tailnetNameOf(ctx, addr.String())
-			if name == "" && !tailnetIfaceRe.MatchString(ifc.Name) {
-				continue
-			}
-			// Sure it is Tailscale's: its own resolver named the address,
-			// or the interface is one only Tailscale makes. A utun with an
-			// address in the range may be another network's, which the
-			// sealed road can afford and a link cannot.
-			sure = name != "" || strings.HasPrefix(strings.ToLower(ifc.Name), "tailscale")
-			return addr.String(), name, sure, true
 		}
 	}
-	return "", "", false, false
+	return out
 }
 
-func tailnetNameOf(ctx context.Context, ip string) string {
+// tailnetSelf is the IPv4 addresses tailscaled's LocalAPI gives as this
+// machine's own, none when it says Tailscale is not running or runs in
+// userspace (its address is then on no interface here, so one that is
+// belongs to something else); answered is false when it could not be asked
+// or gave no status (fall back to the interfaces).
+func tailnetSelf(ctx context.Context) (own []netip.Addr, answered bool) {
+	ctx, cancel := context.WithTimeout(ctx, tsViewTimeout)
+	defer cancel()
+	code, raw, err := tsLocal(ctx, http.MethodGet, "status?peers=false")
+	if err != nil || code != http.StatusOK {
+		return nil, false
+	}
+	var st struct {
+		BackendState string
+		// False in userspace networking; a pointer, so that only a status
+		// saying so counts.
+		TUN  *bool
+		Self *struct{ TailscaleIPs []string }
+	}
+	if json.Unmarshal(raw, &st) != nil || st.BackendState == "" {
+		return nil, false
+	}
+	if st.BackendState != "Running" || st.Self == nil || (st.TUN != nil && !*st.TUN) {
+		return nil, true
+	}
+	for _, s := range st.Self.TailscaleIPs {
+		if a, err := netip.ParseAddr(s); err == nil && a.Is4() && tailnetCGNAT.Contains(a) {
+			own = append(own, a)
+		}
+	}
+	return own, true
+}
+
+// tailnetNameOf is the name Tailscale's resolver gives ip, or "". A variable
+// for the tests.
+var tailnetNameOf = func(ctx context.Context, ip string) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	res := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -239,7 +355,7 @@ func runTailnet(ctx context.Context) {
 	}
 	defer stop()
 	for {
-		ip, host, sure, ok := tailnetDiscover(ctx)
+		ip, host, ok := tailnetDiscover(ctx)
 		// Nobody on the list means nobody it could answer: the same rule that
 		// keeps the tunnel from starting.
 		if !ok || len(loadAllowedClients()) == 0 {
@@ -275,7 +391,7 @@ func runTailnet(ctx context.Context) {
 			if boundIP != "" {
 				if road := tailnetRoadFor(host, boundIP, port); road != nil {
 					tailnetRoad.Store(road)
-					tailnetSure.Store(sure)
+					tailnetSure.Store(true)
 				}
 			}
 		}
