@@ -24,6 +24,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A release bucket, standing on its own two feet: the manifest is generated
@@ -349,5 +350,29 @@ func TestUpdateAlwaysReportsSomething(t *testing.T) {
 	}
 	if res.Error != "update-failed" {
 		t.Fatalf("error=%q", res.Error)
+	}
+}
+
+// The timer passes over the version that was taken back; somebody's press
+// does not.
+func TestUpdatePassesOverWhatWasTakenBack(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(configDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const v = "2999.12.31.9"
+	handoverSay(configDir(), handoverNote{At: time.Now().Unix(), Version: v, From: helperVersion, Result: "restored"})
+	self, rel := installed(t), newRelease(t, v, versionScript(v))
+	if res, swap := updateFrom("auto", self, rel.srv.URL); swap || res.Error != "update-failed" {
+		t.Fatalf("the timer: swap %v, %q\n%s", swap, res.Error, res.Out)
+	}
+	if res, swap := updateFrom("cmd", self, rel.srv.URL); !swap {
+		t.Fatalf("a press was passed over too:\n%s", res.Out)
+	}
+	next := newRelease(t, "2999.12.31.10", versionScript("2999.12.31.10"))
+	if res, swap := updateFrom("auto", installed(t), next.srv.URL); !swap {
+		t.Fatalf("a later version was passed over too:\n%s", res.Out)
 	}
 }

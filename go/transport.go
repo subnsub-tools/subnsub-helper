@@ -231,6 +231,9 @@ func connect(base, token string) {
 	// The account keys on every reading are HMACs under this token's account
 	// part (accountkey.go) — seeded once, because a renewal keeps that part.
 	setAccountRoom(token)
+	// The Security tab's check from the internet asks the relay with the
+	// same token (firewall.go).
+	firewallRelay(base, tok)
 	// The channel back: each push response may say whether /commands has
 	// anything, and the console loop stretches its idle timer when the relay
 	// has taken over the pacing. Written by this loop, read by that one.

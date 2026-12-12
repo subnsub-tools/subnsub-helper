@@ -8,8 +8,8 @@ package main
 //
 // telegram_accounts.go owns the primary's account list and login turns;
 // telegram_send.go the receipts; telegram_wire.go the member and put.sock
-// protocol; telegram_talk.go Out!'s chats on the same client. One supervised client runs, even during add: the old session
-// stays on disk, without a process, until cancel or a later switch.
+// protocol; telegram_talk.go Out!'s chats. One supervised client handles
+// backups and login. Other signed-in accounts run only while used for chats.
 
 import (
 	"bufio"
@@ -54,6 +54,7 @@ var tgRun struct {
 	sync.Mutex
 	st        tgState
 	proc      *tgProc
+	talk      map[string]*tgProc // Chat-only clients, one per other account.
 	turn      int
 	stopping  bool
 	cancel    context.CancelFunc
@@ -111,6 +112,8 @@ func tgDrainLocked() {
 	tgRun.stopping = true
 	tgRun.st = tgState{State: "starting"}
 	p, done := tgRun.proc, tgRun.done
+	others := tgRun.talk
+	tgRun.talk = nil
 	tgRun.proc, tgRun.done = nil, nil
 	if tgRun.cancel != nil {
 		tgRun.cancel()
@@ -122,9 +125,17 @@ func tgDrainLocked() {
 		flights = append(flights, f.done)
 	}
 	tgRun.Unlock()
+	// A backup switch can give the supervisor a directory used for chats.
+	// Join those clients before any directory can be reused or removed.
+	var joined sync.WaitGroup
+	for _, other := range others {
+		joined.Add(1)
+		go func(p *tgProc) { defer joined.Done(); p.stop() }(other)
+	}
 	if p != nil {
 		p.stop()
 	}
+	joined.Wait()
 	if done != nil {
 		<-done
 	}
@@ -221,22 +232,33 @@ func tgServeOnce(ctx context.Context, turn int, bin, dir string) string {
 	return ""
 }
 
-// tgBinary is the client to run: this helper's version's, downloaded when it
-// is not here yet. One of another version is never run: what the two say to
-// each other is their own version's.
-func tgBinary(parent context.Context, turn int) (string, string) {
+// A client of another version is never run: what the two say to each other
+// is their own version's.
+func tgInstalled() string {
 	if v := strings.TrimSpace(os.Getenv(tgBinEnv)); v != "" {
-		return v, ""
+		return v
+	}
+	dir := tgDir()
+	if dir == "" {
+		return ""
+	}
+	bin := filepath.Join(dir, "subnsub-telegram"+exeSuffix())
+	have, _ := os.ReadFile(filepath.Join(dir, tgVersionFile))
+	if _, err := os.Stat(bin); err == nil && strings.TrimSpace(string(have)) == helperVersion {
+		return bin
+	}
+	return ""
+}
+
+func tgBinary(parent context.Context, turn int) (string, string) {
+	if bin := tgInstalled(); bin != "" {
+		return bin, ""
 	}
 	dir := tgDir()
 	if dir == "" {
 		return "", "failed"
 	}
 	bin := filepath.Join(dir, "subnsub-telegram"+exeSuffix())
-	have, _ := os.ReadFile(filepath.Join(dir, tgVersionFile))
-	if _, err := os.Stat(bin); err == nil && strings.TrimSpace(string(have)) == helperVersion {
-		return bin, ""
-	}
 	tgSet(turn, func(st *tgState) { *st = tgState{State: "fetching"} })
 	ctx, cancel := context.WithTimeout(parent, tgFetchWait)
 	defer cancel()
@@ -404,7 +426,11 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 				continue
 			}
 			if ev, _ := m["event"].(string); ev != "" {
-				tgEvent(turn, ev, m)
+				if turn >= 0 {
+					tgEvent(turn, ev, m)
+				} else if ev == "signed-out" {
+					tgTalkSignedOut(p)
+				}
 				tgTalkEvent(p, ev, sc.Bytes())
 				continue
 			}

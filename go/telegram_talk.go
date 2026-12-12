@@ -1,11 +1,8 @@
 package main
 
-// Out!'s Telegram chats on the account the backups are signed in to (user
-// 2026-12-12: signed in on the primary helper is signed in on every Mac; Out!
-// there is only the interface). The client that sends the backups
-// (telegram.go) also serves the chats: one session and one connection to
-// Telegram, whatever number of Macs looks at it. It listens to the chats only
-// while an Out! is here.
+// Each Mac chooses its own chat account among the primary helper's sign-ins.
+// Macs looking at the same account share a client, also with backups when
+// they use that account. A chat connection never changes the backup account.
 //
 // On put.sock, and on a member's way to its primary (host.go's door, for the
 // same keys as the backups):
@@ -19,6 +16,8 @@ package main
 //	{"op":"telegram-chat-put","size":N} → {"ok":true,"send":true}, N bytes,
 //	    then {"ok":true,"path":"…"}: what "share" then names.
 //
+// The -v2 operations require the account on all three connections. Older
+// versions of Out! omit it and see the backup account, as before.
 // Signing in and out stays with the backups' own questions
 // (telegram_wire.go). Nothing said in a chat is logged or kept here; pictures
 // and files stay in the client's cache, beside its session.
@@ -112,23 +111,47 @@ type tgTalker struct {
 	left  sync.Once
 }
 
-// tgTalkProc is the signed-in client, or why there is none.
-func tgTalkProc() (*tgProc, string) {
+// Only a stream can start a client. File transfers use the client whose
+// identity the stream already checked. An unnamed request is from an old Mac.
+func tgTalkProc(account string, start bool) (*tgProc, string) {
 	if !primaryIsPrimary() {
 		return nil, "not-primary"
 	}
 	tgEnsure()
 	tgRun.Lock()
 	defer tgRun.Unlock()
-	if tgReadApp() == nil {
+	app := tgReadApp()
+	if app == nil {
 		return nil, "off"
 	}
 	if tgRun.stopping {
 		return nil, "not-ready"
 	}
+	if account != "" {
+		profile := app.profile(account)
+		if profile == nil || !profile.Valid {
+			return nil, "signed-out"
+		}
+		if profile.Dir != app.session() {
+			if p := tgRun.talk[account]; p != nil {
+				select {
+				case <-p.done:
+					delete(tgRun.talk, account)
+				default:
+					if start || p.owner == account {
+						return p, ""
+					}
+				}
+			}
+			if !start {
+				return nil, "not-ready"
+			}
+			return tgTalkStartLocked(profile)
+		}
+	}
 	switch tgRun.st.State {
 	case "on":
-		if tgRun.proc != nil && tgRun.proc.owner != "" {
+		if tgRun.proc != nil && tgRun.proc.owner != "" && (account == "" || account == tgRun.proc.owner) {
 			return tgRun.proc, ""
 		}
 	case "signed-out", "qr", "requesting-code", "code", "password":
@@ -142,26 +165,74 @@ func tgTalkProc() (*tgProc, string) {
 	return nil, "not-ready"
 }
 
-// tgTalkJoin has the client listen to the chats, for one more Out!.
-func tgTalkJoin(ctx context.Context) (*tgTalker, string) {
-	p, code := tgTalkProc()
+// Under tgLife and tgRun. A signed-in profile already has its own client
+// directory. Turn -1 keeps its events out of the backup supervisor.
+func tgTalkStartLocked(profile *tgProfile) (*tgProc, string) {
+	bin := tgInstalled()
+	if bin == "" {
+		if tgRun.done != nil {
+			return nil, "not-ready" // The supervisor is getting the client.
+		}
+		// No backup account selected. Let a change of account cancel and
+		// join this download just as it would the supervisor's.
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		tgRun.cancel, tgRun.done = cancel, done
+		tgRun.Unlock()
+		tgLife.Unlock()
+		_, code := tgBinary(ctx, -1)
+		cancel()
+		close(done)
+		tgLife.Lock()
+		tgRun.Lock()
+		if tgRun.done != done {
+			return nil, "not-ready"
+		}
+		tgRun.cancel, tgRun.done = nil, nil
+		if code != "" {
+			return nil, code
+		}
+		// Admission has to read the profile again after dropping both locks.
+		return nil, "not-ready"
+	}
+	p, err := tgStart(bin, filepath.Join(tgDir(), profile.Dir), -1)
+	if err != nil {
+		return nil, "failed"
+	}
+	if tgRun.talk == nil {
+		tgRun.talk = make(map[string]*tgProc)
+	}
+	tgRun.talk[profile.Account] = p
+	return p, ""
+}
+
+// Serialize admission with idle shutdown and backup changes, but never wait
+// for Telegram with either lock held.
+func tgTalkJoin(ctx context.Context, account string) (*tgTalker, string) {
+	tgLife.Lock()
+	tgTalks.Lock()
+	full := len(tgTalks.on) >= tgTalkMost
+	tgTalks.Unlock()
+	if full {
+		tgLife.Unlock()
+		return nil, "busy"
+	}
+	p, code := tgTalkProc(account, true)
 	if code != "" {
+		tgLife.Unlock()
 		return nil, code
 	}
 	k := &tgTalker{p: p, more: make(chan struct{}, 1), gone: make(chan struct{})}
 	// Admitted and asked under one lock, as leaving is: the client hears "on"
 	// after the "off" of the one who left, never before it.
 	tgTalks.Lock()
-	if len(tgTalks.on) >= tgTalkMost {
-		tgTalks.Unlock()
-		return nil, "busy"
-	}
 	if tgTalks.on == nil {
 		tgTalks.on = map[*tgTalker]bool{}
 	}
 	tgTalks.on[k] = true
 	wait := p.submit(map[string]any{"op": "talk", "on": true})
 	tgTalks.Unlock()
+	tgLife.Unlock()
 	if wait == nil {
 		k.leave()
 		return nil, "not-ready"
@@ -174,7 +245,21 @@ func tgTalkJoin(ctx context.Context) (*tgTalker, string) {
 		if err != nil {
 			return nil, "not-ready"
 		}
+		if m["error"] == "signed-out" {
+			tgTalkSignedOut(p)
+		}
 		return nil, tgCode(m["error"])
+	}
+	tgRun.Lock()
+	if tgRun.talk[account] == p && m["account"] == account {
+		p.owner = account
+	}
+	current := p == tgRun.proc || p == tgRun.talk[account]
+	verified := current && p.owner != "" && m["account"] == p.owner && (account == "" || account == p.owner)
+	tgRun.Unlock()
+	if !verified {
+		k.leave()
+		return nil, "wrong-account"
 	}
 	return k, ""
 }
@@ -189,15 +274,38 @@ func (k *tgTalker) leave() {
 			k.p.carry(map[string]any{"op": "online", "on": false}, nil)
 		}
 		if !tgTalkHereLocked(k.p) {
-			time.AfterFunc(tgTalkLinger.get(), func() {
-				tgTalks.Lock()
-				defer tgTalks.Unlock()
-				if !tgTalkHereLocked(k.p) {
-					k.p.carry(map[string]any{"op": "talk", "on": false}, nil)
-				}
-			})
+			time.AfterFunc(tgTalkLinger.get(), func() { tgTalkIdle(k.p) })
 		}
 	})
+}
+
+func tgTalkAccountLocked(p *tgProc) string {
+	for id, other := range tgRun.talk {
+		if other == p {
+			return id
+		}
+	}
+	return ""
+}
+
+func tgTalkIdle(p *tgProc) {
+	tgLife.Lock()
+	defer tgLife.Unlock()
+	tgTalks.Lock()
+	here := tgTalkHereLocked(p)
+	tgTalks.Unlock()
+	if here {
+		return
+	}
+	tgRun.Lock()
+	if id := tgTalkAccountLocked(p); id != "" {
+		delete(tgRun.talk, id)
+		tgRun.Unlock()
+		p.stop()
+		return
+	}
+	tgRun.Unlock()
+	p.carry(map[string]any{"op": "talk", "on": false}, nil)
 }
 
 func tgTalkHereLocked(p *tgProc) bool {
@@ -358,12 +466,18 @@ func (k *tgTalker) ask(line []byte) {
 	}
 }
 
-// tgTalkSignedOut: the session was ended elsewhere, as on the phone. The state
-// says so to the backups too, and every Out! here asks for it again.
+// Only the expired account and the Macs using it are affected.
 func tgTalkSignedOut(p *tgProc) {
 	tgRun.Lock()
 	if tgRun.proc == p {
 		tgSignedOutLocked()
+	} else if id := tgTalkAccountLocked(p); id != "" {
+		if app := tgReadApp(); app != nil {
+			if profile := app.profile(id); profile != nil && profile.Dir == filepath.Base(p.dir) {
+				profile.Valid = false
+				app.save()
+			}
+		}
 	}
 	tgRun.Unlock()
 	tgTalks.Lock()
@@ -477,8 +591,8 @@ func tgTalkReadLine(r *bufio.Reader) ([]byte, error) {
 
 // tgTalkOpen opens what the client fetched, named as its answer named it, and
 // nothing outside its cache.
-func tgTalkOpen(name string) (*os.File, int64, string) {
-	p, code := tgTalkProc()
+func tgTalkOpen(account, name string) (*os.File, int64, string) {
+	p, code := tgTalkProc(account, false)
 	if code != "" {
 		return nil, 0, code
 	}
@@ -499,11 +613,11 @@ func tgTalkOpen(name string) (*os.File, int64, string) {
 }
 
 // tgTalkAccept keeps a file to be sent until "share" has answered.
-func tgTalkAccept(size int64, body io.Reader, tick func()) (token, code string) {
+func tgTalkAccept(account string, size int64, body io.Reader, tick func()) (token, code string) {
 	if size <= 0 || size > tgTalkFileMax {
 		return "", "too-large"
 	}
-	p, code := tgTalkProc()
+	p, code := tgTalkProc(account, false)
 	if code != "" {
 		return "", code
 	}
@@ -549,10 +663,19 @@ func (h *directHandler) tgTalkServe(w http.ResponseWriter, r *http.Request) {
 		}
 		h.refuse(w, status, code)
 	}
+	path, account := r.URL.Path, ""
+	if strings.HasSuffix(path, "/v2") {
+		path = strings.TrimSuffix(path, "/v2")
+		account = r.Header.Get("X-Telegram-Account")
+		if !tgAccountOK(account) {
+			refuse("bad-args")
+			return
+		}
+	}
 	rc := http.NewResponseController(w)
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == tgTalkPath && strings.EqualFold(r.Header.Get("Upgrade"), tgTalkUpgrade):
-		k, code := tgTalkJoin(r.Context())
+	case r.Method == http.MethodGet && path == tgTalkPath && strings.EqualFold(r.Header.Get("Upgrade"), tgTalkUpgrade):
+		k, code := tgTalkJoin(r.Context(), account)
 		if code != "" {
 			refuse(code)
 			return
@@ -567,7 +690,7 @@ func (h *directHandler) tgTalkServe(w http.ResponseWriter, r *http.Request) {
 			allowed = func() bool { _, ok := hostMemberForNode(node); return ok }
 		}
 		go k.stream(conn, bufio.NewReaderSize(io.MultiReader(bytes.NewReader(early), conn), 64<<10), allowed)
-	case r.Method == http.MethodPost && r.URL.Path == tgTalkFilePath:
+	case r.Method == http.MethodPost && path == tgTalkFilePath:
 		var ask struct {
 			Path string `json:"path"`
 		}
@@ -575,7 +698,7 @@ func (h *directHandler) tgTalkServe(w http.ResponseWriter, r *http.Request) {
 			refuse("bad-args")
 			return
 		}
-		f, size, code := tgTalkOpen(ask.Path)
+		f, size, code := tgTalkOpen(account, ask.Path)
 		if code != "" {
 			refuse(code)
 			return
@@ -585,13 +708,13 @@ func (h *directHandler) tgTalkServe(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		io.CopyN(&hostWriter{ResponseWriter: w, rc: rc}, f, size)
-	case r.Method == http.MethodPost && r.URL.Path == tgTalkPutPath:
+	case r.Method == http.MethodPost && path == tgTalkPutPath:
 		size, err := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64)
 		if err != nil || r.ContentLength != size {
 			refuse("bad-args")
 			return
 		}
-		token, code := tgTalkAccept(size, r.Body, func() { rc.SetReadDeadline(time.Now().Add(hostIdle)) })
+		token, code := tgTalkAccept(account, size, r.Body, func() { rc.SetReadDeadline(time.Now().Add(hostIdle)) })
 		if code != "" {
 			refuse(code)
 			return
@@ -607,12 +730,16 @@ func (h *directHandler) tgTalkServe(w http.ResponseWriter, r *http.Request) {
 // A member's way there
 
 type tgTalkRoad interface {
-	tgTalk(ctx context.Context) (stream io.ReadWriteCloser, lost <-chan struct{}, code string, err error)
-	tgTalkFile(ctx context.Context, name string) (body io.ReadCloser, size int64, code string, err error)
-	tgTalkPut(ctx context.Context, size int64, body io.Reader) (token, code string, err error)
+	tgTalk(ctx context.Context, account string) (stream io.ReadWriteCloser, lost <-chan struct{}, code string, err error)
+	tgTalkFile(ctx context.Context, account, name string) (body io.ReadCloser, size int64, code string, err error)
+	tgTalkPut(ctx context.Context, account string, size int64, body io.Reader) (token, code string, err error)
 }
 
-func (t *hostTunnel) tgTalkAsk(ctx context.Context, method, path string, q url.Values, body io.Reader, size int64, upgrade bool) (*http.Response, string, error) {
+func (t *hostTunnel) tgTalkAsk(ctx context.Context, account, method, path string, q url.Values, body io.Reader, size int64, upgrade bool) (*http.Response, string, error) {
+	// An older primary must refuse the path, not silently ignore the header.
+	if account != "" {
+		path += "/v2"
+	}
 	u := "http://tailcat" + path
 	if q != nil {
 		u += "?" + q.Encode()
@@ -620,6 +747,9 @@ func (t *hostTunnel) tgTalkAsk(ctx context.Context, method, path string, q url.V
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
 		return nil, "", err
+	}
+	if account != "" {
+		req.Header.Set("X-Telegram-Account", account)
 	}
 	want := http.StatusOK
 	if upgrade {
@@ -672,8 +802,8 @@ func (b *tgTalkBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (t *hostTunnel) tgTalk(ctx context.Context) (io.ReadWriteCloser, <-chan struct{}, string, error) {
-	resp, code, err := t.tgTalkAsk(ctx, http.MethodGet, tgTalkPath, nil, nil, 0, true)
+func (t *hostTunnel) tgTalk(ctx context.Context, account string) (io.ReadWriteCloser, <-chan struct{}, string, error) {
+	resp, code, err := t.tgTalkAsk(ctx, account, http.MethodGet, tgTalkPath, nil, nil, 0, true)
 	if err != nil || code != "" {
 		return nil, nil, code, err
 	}
@@ -685,9 +815,9 @@ func (t *hostTunnel) tgTalk(ctx context.Context) (io.ReadWriteCloser, <-chan str
 	return stream, t.lost, "", nil
 }
 
-func (t *hostTunnel) tgTalkFile(ctx context.Context, name string) (io.ReadCloser, int64, string, error) {
+func (t *hostTunnel) tgTalkFile(ctx context.Context, account, name string) (io.ReadCloser, int64, string, error) {
 	ask, _ := json.Marshal(map[string]string{"path": name})
-	resp, code, err := t.tgTalkAsk(ctx, http.MethodPost, tgTalkFilePath, nil, bytes.NewReader(ask), int64(len(ask)), false)
+	resp, code, err := t.tgTalkAsk(ctx, account, http.MethodPost, tgTalkFilePath, nil, bytes.NewReader(ask), int64(len(ask)), false)
 	if err != nil || code != "" {
 		return nil, 0, code, err
 	}
@@ -698,8 +828,8 @@ func (t *hostTunnel) tgTalkFile(ctx context.Context, name string) (io.ReadCloser
 	return resp.Body, resp.ContentLength, "", nil
 }
 
-func (t *hostTunnel) tgTalkPut(ctx context.Context, size int64, body io.Reader) (string, string, error) {
-	resp, code, err := t.tgTalkAsk(ctx, http.MethodPost, tgTalkPutPath, url.Values{"size": {strconv.FormatInt(size, 10)}}, &tgTalkBody{r: body, left: size}, size, false)
+func (t *hostTunnel) tgTalkPut(ctx context.Context, account string, size int64, body io.Reader) (string, string, error) {
+	resp, code, err := t.tgTalkAsk(ctx, account, http.MethodPost, tgTalkPutPath, url.Values{"size": {strconv.FormatInt(size, 10)}}, &tgTalkBody{r: body, left: size}, size, false)
 	if err != nil || code != "" {
 		return "", code, err
 	}
@@ -752,7 +882,7 @@ func tgTalkLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 	switch ask.Op {
 	case tgTalkOp:
 		if road == nil {
-			k, code := tgTalkJoin(ctx)
+			k, code := tgTalkJoin(ctx, ask.Account)
 			if code != "" {
 				fail(code)
 				return
@@ -766,7 +896,7 @@ func tgTalkLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 			return
 		}
 		patience := time.AfterFunc(tgFirstWait, cancel)
-		stream, lost, code, err := road.tgTalk(ctx)
+		stream, lost, code, err := road.tgTalk(ctx, ask.Account)
 		patience.Stop()
 		if err != nil {
 			fail("unreachable")
@@ -789,13 +919,13 @@ func tgTalkLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		var code string
 		if road == nil {
 			var f *os.File
-			if f, size, code = tgTalkOpen(ask.Path); code == "" {
+			if f, size, code = tgTalkOpen(ask.Account, ask.Path); code == "" {
 				body = f
 			}
 		} else {
 			patience := time.AfterFunc(tgFirstWait, cancel)
 			var err error
-			body, size, code, err = road.tgTalkFile(ctx, ask.Path)
+			body, size, code, err = road.tgTalkFile(ctx, ask.Account, ask.Path)
 			patience.Stop()
 			if err != nil {
 				code = "unreachable"
@@ -824,12 +954,12 @@ func tgTalkLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		var token, code string
 		feed := &hostFeed{r: io.LimitReader(r, ask.Size), c: c}
 		if road == nil {
-			token, code = tgTalkAccept(ask.Size, feed, nil)
+			token, code = tgTalkAccept(ask.Account, ask.Size, feed, nil)
 		} else {
 			watch := newTgTalkWatch(2*hostIdle, cancel)
 			defer watch.end()
 			var err error
-			token, code, err = road.tgTalkPut(ctx, ask.Size, &tgTalkSeen{r: feed, watch: watch})
+			token, code, err = road.tgTalkPut(ctx, ask.Account, ask.Size, &tgTalkSeen{r: feed, watch: watch})
 			if err != nil {
 				code = "unreachable"
 			}

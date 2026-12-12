@@ -65,6 +65,8 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
                                          (SERVICE: ssh or a port number; --via MACHINE,… to go through others,
                                          --direct to go straight there)
   subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
+  subnsub-helper firewall               print what the Security page reads of this computer's firewall and listening ports
+  subnsub-helper firewall-read [on|off] on Linux, as root: let this helper read the firewall's rules (a fixed read-only job)
   subnsub-helper version                print this build's version and exit
   subnsub-helper selftest               show what the collectors can and cannot open
 
@@ -227,6 +229,10 @@ func main() {
 		// A terminal session's holder (ptyhold_unix.go): started by the
 		// helper itself, never typed.
 		os.Exit(runPtyHold(args[1:]))
+	case "update-watch":
+		// What sees to it that the new version runs (update_watch.go):
+		// started by the helper at an update, never typed.
+		os.Exit(runUpdateWatch(args[1:]))
 	case "watch":
 		every := 30.0
 		if len(args) > 1 {
@@ -656,6 +662,12 @@ func main() {
 
 	case "carry":
 		os.Exit(runCarryCLI(args[1:]))
+
+	case "firewall":
+		os.Exit(runFirewallCLI(args[1:]))
+
+	case "firewall-read":
+		os.Exit(runFirewallReadCLI(args[1:]))
 
 	case "clones":
 		os.Exit(runClonesCLI(args[1:]))

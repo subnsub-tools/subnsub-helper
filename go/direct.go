@@ -714,6 +714,10 @@ func newDirectHandler() *directHandler {
 	// Who logs in to this machine and how one could (logins.go): reads
 	// only, for an allowlisted key.
 	h.mux.HandleFunc("/v1/logins", h.loginsView)
+	// What of this machine the internet and its network can reach
+	// (firewall.go): reads, and the check from outside a page asks for.
+	h.mux.HandleFunc("/v1/firewall", h.firewallView)
+	h.mux.HandleFunc("/v1/firewall/check", h.firewallCheckStart)
 	// The way the browser's machine and this one reach each other on the
 	// tailnet, and the round trip (tsping.go): the tailnet road alone.
 	h.mux.HandleFunc("/v1/tsping", h.tailnetPing)
@@ -732,7 +736,7 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/command", "/v1/pty/in", "/v1/pty/resize", "/v1/pty/close", "/v1/files/put",
 		"/v1/screen/in", "/v1/screen/beat", "/v1/screen/close",
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done", "/v1/speed/up",
-		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath, tgPath, tgSendPath:
+		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath, tgPath, tgSendPath, "/v1/firewall/check":
 		if r.Method != http.MethodPost {
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 			return
@@ -955,6 +959,11 @@ func directCapsFor(r *http.Request) []string {
 				// whatever the switches, where its logs are read.
 				if loginsSupported() {
 					caps = append(caps, transport.CapLogins)
+				}
+				// Its firewall and what the internet reaches (firewall.go):
+				// read-only, whatever the switches.
+				if firewallSupported() {
+					caps = append(caps, transport.CapFirewall)
 				}
 				// The machine's screen (screen.go): the console's grant, to a
 				// browser on the list and not a portable copy, where a key is

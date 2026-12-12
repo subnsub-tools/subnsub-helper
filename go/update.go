@@ -322,6 +322,7 @@ func nudgeUpdate() {
 func startAutoUpdate() {
 	autoUpdateOnce.Do(func() {
 		noteInstalledFrom()
+		time.AfterFunc(30*time.Second, noteHandover)
 		// Said once at start, in the log, where a person looking for why a
 		// download crawls will find it: which namespace this is.
 		if ni := netnsInfo(); ni != nil && ni.Count > 1 {
@@ -560,26 +561,8 @@ func exeSuffix() string {
 	return ""
 }
 
-// Force this file's contents out to the device.
-//
-// Opened for WRITING although nothing is written: fsync on a read-only
-// descriptor is fine on Unix, and the Windows equivalent — FlushFileBuffers —
-// requires write access and fails with access denied without it. The file is
-// this process's own temporary one, so asking for the stronger mode costs
-// nothing anywhere.
-func syncFile(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-// The same for a directory, which is what makes a rename itself durable.
+// Force a directory out to the device, which is what makes a rename itself
+// durable.
 // Attempted and not checked: several platforms and filesystems refuse it, and
 // none of those refusals mean the install did not happen.
 func syncDir(path string) {
@@ -860,12 +843,17 @@ func updateFromSrcs(id, self string, srcs []updateSrc, fallBack func() bool) (co
 	// waits on are bounded by a figure this side actually enforces.
 	ctx, cancel := context.WithTimeout(context.Background(), updateBudget)
 	defer cancel()
+	// The timer does not install again what did not start here.
+	undone := ""
+	if id == "auto" {
+		undone = updateUndone()
+	}
 	var out updateOut
 	for i, src := range srcs {
 		if i > 0 {
 			say("asking %s instead", src.label)
 		}
-		out = updateTry(ctx, self, src, say)
+		out = updateTry(ctx, self, src, undone, say)
 		if src.github {
 			githubDown(out.away)
 		}
@@ -887,7 +875,7 @@ func updateFromSrcs(id, self string, srcs []updateSrc, fallBack func() bool) (co
 
 // updateTry is one source's attempt: its version, its manifest, the binary
 // by each road in turn, the checks, the swap.
-func updateTry(ctx context.Context, self string, src updateSrc, say func(string, ...any)) updateOut {
+func updateTry(ctx context.Context, self string, src updateSrc, undone string, say func(string, ...any)) updateOut {
 	fail := func() updateOut { return updateOut{code: -1, err: "update-failed"} }
 	away := func() updateOut { return updateOut{code: -1, err: "update-failed", away: true} }
 	// The roads out, fastest measured first (roads.go): the release host
@@ -943,6 +931,10 @@ func updateTry(ctx context.Context, self string, src updateSrc, say func(string,
 		// working feature gets reported as broken. Release skew, a double
 		// press, and a rolled-back bucket all land here.
 		return updateOut{code: 0, err: "update-none"}
+	}
+	if target == undone {
+		say("%s did not start on this machine and was taken back; the next version is installed, or this one when it is asked for", target)
+		return fail()
 	}
 	// Said the moment the download begins, on the hourly pass as on a
 	// press: the reading goes out now with "installing", so the
@@ -1040,6 +1032,22 @@ func updateTry(ctx context.Context, self string, src updateSrc, say func(string,
 		stop()
 		resp.Body.Close()
 		acancel()
+		// The bytes go to the device here, before the entry that will point
+		// at them: a rename is atomic with respect to other processes, not
+		// with respect to power, and a crash after it could otherwise leave
+		// the service path naming a file that was never written back.
+		//
+		// HERE, and never again later. Opening a program for writing makes
+		// macOS drop the signature it has checked, though nothing is written,
+		// and the exec that follows has to read it anew. It cannot always:
+		// the trial run below followed by a second open for the flush, as this
+		// was until 2026-12-13, had the new version killed at the handover in
+		// 19 of 730 rounds, and in none of 729 with the flush here. So nothing
+		// after this Close may open the file for writing.
+		var flushErr error
+		if cerr == nil && resp.StatusCode == 200 {
+			flushErr = tmp.Sync()
+		}
 		closeErr := tmp.Close()
 		took := time.Since(started)
 		if resp.StatusCode != 200 {
@@ -1057,6 +1065,10 @@ func updateTry(ctx context.Context, self string, src updateSrc, say func(string,
 		}
 		if n > updateMaxBytes {
 			say("the published binary is larger than this build will accept")
+			return fail()
+		}
+		if flushErr != nil {
+			say("could not flush the new binary to disk: %v", flushErr)
 			return fail()
 		}
 		rate := float64(n) / 1024 / took.Seconds()
@@ -1116,17 +1128,6 @@ func updateTry(ctx context.Context, self string, src updateSrc, say func(string,
 	say("the new binary runs and reports %s", target)
 
 	// ── from here it is real ────────────────────────────────────────────────
-	// The bytes, before the entry that will point at them.
-	//
-	// A rename is atomic with respect to other processes, not with respect to
-	// power. Without this a crash after the rename can leave the service path
-	// pointing at a file whose contents were never written back — and the
-	// machine comes up to a truncated binary that will not start, having been
-	// told the update succeeded.
-	if err := syncFile(tmpName); err != nil {
-		say("could not flush the new binary to disk: %v", err)
-		return fail()
-	}
 	// The outgoing binary is kept under a name that is not on anyone's PATH. It
 	// costs a few megabytes and it is the difference between "restore the
 	// previous helper" being a move and being another download on a machine
@@ -1149,6 +1150,7 @@ func updateTry(ctx context.Context, self string, src updateSrc, say func(string,
 	// the rename above is exactly what stops os.Executable() from being able
 	// to answer. See restart.go.
 	noteInstalledAt(self)
+	noteInstalledVersion(target)
 	// And the directory entry itself. Best effort: not every platform allows
 	// it, and a failure here is not a reason to unpick an install that has
 	// already happened.

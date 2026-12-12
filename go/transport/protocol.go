@@ -93,6 +93,13 @@ const (
 	// SSH's. Served on request over the direct roads only, never streamed
 	// and never sent to the relay.
 	TypeLogins = "logins"
+	// TypeFirewall is what of the machine the internet and its local network
+	// can reach (firewall.go): the system firewall and, where they can be
+	// read, its rules evaluated for each listening port; the listening ports;
+	// where the machine sits; the last check from the internet. Served on
+	// request over the direct roads only, never streamed and never sent to
+	// the relay.
+	TypeFirewall = "firewall"
 )
 
 // Limits are the byte ceilings per frame type, applied to the SERIALISED
@@ -110,9 +117,10 @@ var Limits = map[string]int{
 	TypePair:     4 << 10,
 	// Under the browser module's 1 MiB answer ceiling (tailcat-web
 	// maxGetBody), envelope included.
-	TypeMusic:   960 << 10,
-	TypeTailnet: 960 << 10,
-	TypeLogins:  256 << 10,
+	TypeMusic:    960 << 10,
+	TypeTailnet:  960 << 10,
+	TypeLogins:   256 << 10,
+	TypeFirewall: 256 << 10,
 }
 
 // Capabilities a peer may announce or be granted. Each one is authorised on
@@ -190,6 +198,11 @@ const (
 	// (helper logins.go), for the Security tab. Named to an allowlisted
 	// browser where the logs can be read; read-only.
 	CapLogins = "logins"
+	// CapFirewall: the machine reports its firewall and listening ports, and
+	// asks the relay to try its TCP ports from outside when a page says so
+	// (helper firewall.go), for the Security tab. Named to an allowlisted
+	// browser where the system's firewall is read.
+	CapFirewall = "firewall"
 	// CapServe: the Demos tab may read the web pages this machine serves on
 	// its tailnet (Tailscale's serve config), serve a folder of its own on a
 	// port there, and stop one (helper serve.go) — the console's grant, as

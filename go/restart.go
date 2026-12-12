@@ -43,8 +43,9 @@ var errSupervisorOwnsRestart = errors.New("the service manager restarts this hel
 // updater holds the right answer at the moment it still means something, and
 // says so here rather than leaving the restart to guess.
 var (
-	installedMu   sync.Mutex
-	installedPath string
+	installedMu      sync.Mutex
+	installedPath    string
+	installedVersion string
 )
 
 func noteInstalledAt(path string) {
@@ -57,6 +58,20 @@ func installedAt() string {
 	installedMu.Lock()
 	defer installedMu.Unlock()
 	return installedPath
+}
+
+// Which version that is, for whoever watches over the handover
+// (update_watch.go). "" where no update was installed.
+func noteInstalledVersion(v string) {
+	installedMu.Lock()
+	installedVersion = v
+	installedMu.Unlock()
+}
+
+func installedNew() string {
+	installedMu.Lock()
+	defer installedMu.Unlock()
+	return installedVersion
 }
 
 // Hand this process's place to the version that is already on disk.
@@ -85,6 +100,7 @@ func restartSelf() {
 		warnf("update: cannot work out this program's own path — staying on the running version")
 		return
 	}
+	watchHandover(self, installedNew())
 	err := restartInto(self)
 	if errors.Is(err, errSupervisorOwnsRestart) {
 		os.Exit(0)

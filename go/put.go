@@ -913,6 +913,18 @@ func servePutLocal(c net.Conn) {
 		c.Close()
 		return
 	}
+	// Older helpers must refuse an account-bound chat rather than ignore its account.
+	switch ask.Op {
+	case tgTalkOp + "-v2", tgTalkFileOp + "-v2", tgTalkPutOp + "-v2":
+		if !tgAccountOK(ask.Account) {
+			putAnswer(c, tgRefusal("bad-args"))
+			c.Close()
+			return
+		}
+		ask.Op = strings.TrimSuffix(ask.Op, "-v2")
+	case tgTalkOp, tgTalkFileOp, tgTalkPutOp:
+		ask.Account = "" // The original protocol always uses the backup account.
+	}
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
