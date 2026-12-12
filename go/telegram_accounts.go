@@ -48,7 +48,8 @@ type tgAccount struct {
 	Valid    bool   `json:"valid"`
 }
 
-// Never serialize a profile or an app as the answer to a Mac.
+// Never serialize a profile or an app as the answer to a Mac; tgGiveApp
+// names the two fields it gives.
 type tgProfile struct {
 	tgAccount
 	Dir      string     `json:"dir"`

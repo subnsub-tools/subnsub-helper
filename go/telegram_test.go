@@ -553,6 +553,49 @@ func TestTelegramProgressStopAndIdentity(t *testing.T) {
 	}
 }
 
+// The api_id and api_hash go to a Mac that asks for them, over both hops, and
+// nothing else of app.json with them.
+func TestTelegramGivesItsApp(t *testing.T) {
+	tgTestHome(t)
+	defer putSeen.Store(putSeen.Swap(true))
+	ask := putAsk{Op: tgOp, tgAsk: tgAsk{Do: "app"}}
+	if b := tgDispatch(context.Background(), ask, nil); string(b) != `{"error":"not-primary","ok":false}` {
+		t.Fatalf("not the primary: %s", b)
+	}
+	if err := tgWrite(primaryPath(primarySignFile), []byte(strings.Repeat("ab", 32))); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"api_hash":"0123456789abcdef0123456789abcdef","api_id":12345,"ok":true}`
+	c, s := net.Pipe()
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	go servePutLocal(s)
+	if _, err := c.Write([]byte(`{"op":"telegram-v2","do":"app"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := bufio.NewReader(c).ReadString('\n'); err != nil || strings.TrimSpace(b) != want {
+		t.Fatalf("socket: %s %v", b, err)
+	}
+	h := newDirectHandler()
+	body := `{"op":"telegram-v2","do":"app"}` + "\n"
+	w := httptest.NewRecorder()
+	h.hostServe(w, httptest.NewRequest(http.MethodPost, tgPath, strings.NewReader(body)), "member")
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("tunnel: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tgPath, strings.NewReader(body)))
+	if w.Code == 200 || strings.Contains(w.Body.String(), "0123456789abcdef") {
+		t.Fatal("public endpoint")
+	}
+	if err := os.Remove(filepath.Join(tgDir(), tgAppFile)); err != nil {
+		t.Fatal(err)
+	}
+	if b := tgDispatch(context.Background(), ask, nil); string(b) != `{"error":"off","ok":false}` {
+		t.Fatalf("nothing entered: %s", b)
+	}
+}
+
 func TestTelegramV2BothHops(t *testing.T) {
 	tgTestPrimary(t)
 	defer putSeen.Store(putSeen.Swap(true))

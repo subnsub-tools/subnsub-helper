@@ -225,6 +225,7 @@ func connect(base, token string) {
 	// delay a reading, and a command that takes 30 seconds must not make the
 	// machine look silent for 30 seconds. It shares the token through a box
 	// rather than a copy, because renewal rotates that string underneath it.
+	relayRuns.Store(true)
 	tok := &tokenBox{}
 	tok.set(token)
 	// The account keys on every reading are HMACs under this token's account

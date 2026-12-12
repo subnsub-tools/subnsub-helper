@@ -162,6 +162,9 @@ func (b *hintBox) absorb(raw []byte) {
 	if parsed && h.PtyKeep != nil && *h.PtyKeep > 0 && *h.PtyKeep < 1e9 {
 		go ptySessions.setKeep(time.Duration(*h.PtyKeep) * time.Second)
 	}
+	if parsed && h.Update != nil {
+		noteNewer(*h.Update)
+	}
 	if parsed && h.Update != nil && *h.Update {
 		nudgeUpdate()
 	}

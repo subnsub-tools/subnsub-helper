@@ -81,6 +81,9 @@ func tgDispatch(ctx context.Context, ask putAsk, text []byte) json.RawMessage {
 	if ask.Op != tgOp {
 		return tgRefusal("bad-args")
 	}
+	if ask.Do == "app" {
+		return tgGiveApp()
+	}
 	st, code := tgControl(ctx, ask.tgAsk)
 	if code != "" {
 		st.Error = code
@@ -103,6 +106,25 @@ func tgDispatch(ctx context.Context, ask putAsk, text []byte) json.RawMessage {
 	if len(b) >= tgReplyMax {
 		return tgRefusal("failed")
 	}
+	return b
+}
+
+// The owner's api_id and api_hash, for Out!'s chats on one of their Macs:
+// entered once for the backups, they are not asked for again there. This is
+// the only answer that carries the hash. It goes where every other answer
+// does, to this user's put.sock or to a member's key on the tunnel, and holds
+// no account, session or chat.
+func tgGiveApp() json.RawMessage {
+	if !primaryIsPrimary() {
+		return tgRefusal("not-primary")
+	}
+	tgRun.Lock()
+	app := tgReadApp()
+	tgRun.Unlock()
+	if app == nil {
+		return tgRefusal("off")
+	}
+	b, _ := json.Marshal(map[string]any{"ok": true, "api_id": app.ID, "api_hash": app.Hash})
 	return b
 }
 

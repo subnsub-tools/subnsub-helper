@@ -863,6 +863,8 @@ type putAsk struct {
 	N    int     `json:"n,omitempty"`
 	What string  `json:"what,omitempty"`
 	At   float64 `json:"at,omitempty"`
+	// manage (manage.go): What is which, Name the name, On the switch.
+	On *bool `json:"on,omitempty"`
 }
 
 func putAnswer(c net.Conn, v any) error {
@@ -912,7 +914,7 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "sync", tgOp, tgSendOp:
+	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "sync", "manage", tgOp, tgSendOp:
 		if !putSeen.Swap(true) {
 			// out has just begun to run here: the other Macs are to hear of
 			// this one (primary_ask.go).
@@ -967,6 +969,8 @@ func servePutLocal(c net.Conn) {
 		tgLocal(c, r, ask)
 	case "history-archive":
 		harchLocal(c, r, ask)
+	case "manage":
+		manageLocal(c, ask)
 	case "sync":
 		// The owner is looking at the list of Macs: the primary is asked to
 		// give it out again. "primary" says whether there is one to ask.

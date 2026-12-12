@@ -55,6 +55,8 @@ import (
 const (
 	// The file whose EXISTENCE turns direct mode on. Content is ignored.
 	directFileName = "direct"
+	// That somebody turned it off here (setDirect, directTurnedOff).
+	directOffFileName = "direct-off"
 	// One tailcat node public key per line: the browsers allowed in.
 	allowedClientsFile = "allowed-clients"
 	// Where the running tunnel writes its address for `subnsub-helper
@@ -132,15 +134,24 @@ func setDirect(on bool) error {
 	if dir == "" {
 		return errString("no config directory")
 	}
-	path := filepath.Join(dir, directFileName)
+	path, off := filepath.Join(dir, directFileName), filepath.Join(dir, directOffFileName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
 	if !on {
+		// That it was turned off, first: an open dashboard that finds no
+		// tunnel enrols itself within minutes, and runAllow would turn the
+		// switch back on.
+		if err := os.WriteFile(off, []byte("off\n"), 0o600); err != nil {
+			return err
+		}
 		err := os.Remove(path)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.Remove(off); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
@@ -148,6 +159,17 @@ func setDirect(on bool) error {
 		return err
 	}
 	return f.Close()
+}
+
+// directTurnedOff: somebody at this machine turned the tunnel off, and nobody
+// here has turned it on since. The installer's own file counts over it.
+func directTurnedOff() bool {
+	dir := configDir()
+	if dir == "" || directEnabled() {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(dir, directOffFileName))
+	return err == nil
 }
 
 func derpMapURL() string {
@@ -387,7 +409,7 @@ func runAllow(id, target string) consoleResult {
 		r.Code, r.Error = -1, "bad-key"
 		return r
 	}
-	if transportMode() == "relay" {
+	if transportMode() == "relay" || directTurnedOff() {
 		r.Code, r.Error = -1, "direct-off"
 		return r
 	}

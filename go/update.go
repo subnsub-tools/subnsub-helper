@@ -254,6 +254,21 @@ func noteUpdatePass(result string) {
 	updState.Unlock()
 }
 
+// noteUpdateResult is how a pass nobody waits on for an answer ended: the
+// timer's, and the one asked for by out on this machine (manage.go).
+func noteUpdateResult(res consoleResult, swap bool) {
+	switch {
+	case swap:
+		noteUpdatePass("installing")
+	case res.Error == "update-failed" && strings.Contains(res.Out, "could not read the published version"):
+		noteUpdatePass("unreachable")
+	case res.Error == "update-failed":
+		noteUpdatePass("failed")
+	default:
+		noteUpdatePass("current")
+	}
+}
+
 // noteInstalledFrom: the first thing a freshly exec'd binary says about
 // updates. If the process that handed over left its version in the
 // environment (restart_unix.go), the reading opens with "installed, from
@@ -344,18 +359,10 @@ func autoUpdateLoop() {
 				noteUpdatePass("off")
 			} else {
 				res, swap := runUpdate("auto")
-				switch {
-				case swap:
-					noteUpdatePass("installing")
-				case res.Error == "update-failed" && strings.Contains(res.Out, "could not read the published version"):
+				if res.Error == "update-failed" {
 					warnf("autoupdate: not installed this time; next look in an hour")
-					noteUpdatePass("unreachable")
-				case res.Error == "update-failed":
-					warnf("autoupdate: not installed this time; next look in an hour")
-					noteUpdatePass("failed")
-				default:
-					noteUpdatePass("current")
 				}
+				noteUpdateResult(res, swap)
 				if swap {
 					// The gate stays held through the handover: releasing
 					// it first would let a queued command start running in
