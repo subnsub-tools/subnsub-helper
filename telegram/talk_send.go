@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"mime"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gotd/td/telegram/uploader"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+)
+
+var errTalkArgs = errors.New("bad arguments")
+
+// The most characters Telegram takes under a picture or a file.
+const captionMax = 1024
+
+func replyTo(id int) tg.InputReplyToClass {
+	if id <= 0 {
+		return nil
+	}
+	return &tg.InputReplyToMessage{ReplyToMsgID: id}
+}
+
+// once sends with the random_id Out! chose: sent again after an answer that
+// never came, Telegram says it has it, and that is a success.
+func once(ctx context.Context, send func() (tg.UpdatesClass, error)) (map[string]any, error) {
+	var got tg.UpdatesClass
+	err := retry(ctx, func() (err error) { got, err = send(); return err })
+	if tgerr.Is(err, "RANDOM_ID_DUPLICATE") {
+		return map[string]any{"message_id": 0, "date": time.Now().Unix()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	v := map[string]any{"message_id": messageID(got), "date": time.Now().Unix()}
+	if short, ok := got.(*tg.UpdateShortSentMessage); ok {
+		v["date"], v["marks"] = short.Date, marks(short.Entities)
+	}
+	return v, nil
+}
+
+func (t *talk) say(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	item, bad := strconv.ParseInt(r.Item, 10, 64)
+	parts := pieces(r.Text, messageMax)
+	if err != nil || bad != nil || len(parts) == 0 {
+		return nil, errTalkArgs
+	}
+	var first map[string]any
+	for i, part := range parts {
+		q := &tg.MessagesSendMessageRequest{Peer: to, Message: part, RandomID: item + int64(i), ClearDraft: i == 0}
+		if reply := replyTo(r.Reply); reply != nil && i == 0 {
+			q.SetReplyTo(reply)
+		}
+		v, err := once(ctx, func() (tg.UpdatesClass, error) { return t.api().MessagesSendMessage(ctx, q) })
+		if err != nil {
+			return nil, err
+		}
+		if first == nil {
+			first = v
+		}
+	}
+	first["parts"] = len(parts)
+	return first, nil
+}
+
+// share sends a picture as Telegram's own apps do, made smaller by Telegram,
+// or a file as it is.
+func (t *talk) share(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	item, bad := strconv.ParseInt(r.Item, 10, 64)
+	if err != nil || bad != nil || r.Path == "" || r.Name == "" || len(pieces(r.Text, captionMax)) > 1 {
+		return nil, errTalkArgs
+	}
+	progress := &uploadProgress{item: r.Item, out: t.s.out}
+	progress.report(0)
+	up := uploader.NewUploader(t.api()).WithProgress(progress)
+	var file tg.InputFileClass
+	if err := retry(ctx, func() (err error) { file, err = up.FromPath(ctx, r.Path); return err }); err != nil {
+		return nil, err
+	}
+	var what tg.InputMediaClass = &tg.InputMediaUploadedPhoto{File: file}
+	if !r.Photo {
+		kind := mime.TypeByExtension(strings.ToLower(filepath.Ext(r.Name)))
+		if kind == "" {
+			kind = "application/octet-stream"
+		}
+		doc := &tg.InputMediaUploadedDocument{File: file, MimeType: kind, Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: r.Name}}}
+		if strings.HasPrefix(kind, "video/") && r.W > 0 && r.H > 0 {
+			doc.Attributes = append(doc.Attributes, &tg.DocumentAttributeVideo{W: r.W, H: r.H, Duration: float64(r.Seconds), SupportsStreaming: true})
+			if r.Thumb != "" {
+				if thumb, err := uploader.NewUploader(t.api()).FromPath(ctx, r.Thumb); err == nil {
+					doc.SetThumb(thumb)
+				}
+			}
+		} else {
+			doc.ForceFile = true
+		}
+		what = doc
+	}
+	q := &tg.MessagesSendMediaRequest{Peer: to, Media: what, Message: strings.TrimSpace(r.Text), RandomID: item}
+	if reply := replyTo(r.Reply); reply != nil {
+		q.SetReplyTo(reply)
+	}
+	v, err := once(ctx, func() (tg.UpdatesClass, error) { return t.api().MessagesSendMedia(ctx, q) })
+	if err == nil {
+		progress.report(100)
+	}
+	return v, err
+}
+
+func (t *talk) edit(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	text := strings.TrimSpace(r.Text)
+	if err != nil || r.Message <= 0 || text == "" || len(pieces(text, messageMax)) > 1 {
+		return nil, errTalkArgs
+	}
+	q := &tg.MessagesEditMessageRequest{Peer: to, ID: r.Message}
+	q.SetMessage(text)
+	_, err = t.api().MessagesEditMessage(ctx, q)
+	if tgerr.Is(err, "MESSAGE_NOT_MODIFIED") {
+		err = nil
+	}
+	return nil, err
+}
+
+// delete takes messages away for this account, or for everyone with all. In a
+// supergroup there is only for everyone.
+func (t *talk) delete(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	if err != nil || len(r.Messages) == 0 || len(r.Messages) > historyMost {
+		return nil, errTalkArgs
+	}
+	if c := inputChannel(to); c != nil {
+		_, err = t.api().ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{Channel: c, ID: r.Messages})
+	} else {
+		_, err = t.api().MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: r.All, ID: r.Messages})
+	}
+	return nil, err
+}

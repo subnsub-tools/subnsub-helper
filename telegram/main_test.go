@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
 	"image/jpeg"
 	"strings"
 	"testing"
@@ -103,9 +104,39 @@ func TestProfile(t *testing.T) {
 	}
 }
 
+func TestAvatar(t *testing.T) {
+	if avatar([]byte("not a picture")) != "" || avatar(nil) != "" {
+		t.Fatal("not a JPEG")
+	}
+	img := image.NewGray(image.Rect(0, 0, 160, 160))
+	encode := func() []byte {
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: 95}); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	plain := encode()
+	if b, _ := base64.StdEncoding.DecodeString(avatar(plain)); !bytes.Equal(b, plain) {
+		t.Fatal("a small photo was changed")
+	}
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * i * 31 >> 3)
+	}
+	noisy := encode()
+	b, _ := base64.StdEncoding.DecodeString(avatar(noisy))
+	if len(noisy) <= avatarMax || len(b) == 0 || len(b) > avatarMax {
+		t.Fatalf("%d bytes made %d", len(noisy), len(b))
+	}
+	if got, err := jpeg.Decode(bytes.NewReader(b)); err != nil || got.Bounds().Dx() != 160 {
+		t.Fatal("the photo lost its size")
+	}
+}
+
 func TestSafeErrors(t *testing.T) {
 	for err, want := range map[error]string{
 		tgerr.New(406, "PHONE_NUMBER_INVALID"):     "bad-phone",
+		tgerr.New(400, "API_ID_INVALID"):           "bad-app",
 		tgerr.New(400, "CODE_INVALID"):             "bad-code",
 		tgerr.New(400, "PHONE_CODE_EXPIRED"):       "code-expired",
 		tgerr.New(400, "FILE_TOO_BIG"):             "too-large",

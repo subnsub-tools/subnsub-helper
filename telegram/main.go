@@ -40,8 +40,13 @@
 // Saved Messages without it.
 //
 // Both signed-in responses carry account (decimal string), name, username,
-// masked phone and optionally avatar (base64 JPEG). Send replies include
-// message_id (first part for split text, 0 if Telegram supplied no ID).
+// masked phone and, with a profile photo, photo (its ID) and avatar (base64
+// JPEG), a tiny placeholder. The photo at 160 pixels follows on its own:
+//
+//	    {"event":"avatar","account":"…","photo":"…","avatar":"…"}
+//
+// Send replies include message_id (first part for split text, 0 if Telegram
+// supplied no ID).
 //
 // "item" is the Shelf item's id: one asked for again while it is being sent
 // waits for that send, and one sent already (or the parts of a text sent
@@ -78,11 +83,13 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/message"
 	"github.com/gotd/td/telegram/message/unpack"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"golang.org/x/net/proxy"
 )
 
 // version is the helper's own, set when it is built (-X main.version=…):
@@ -117,6 +124,7 @@ type request struct {
 	Item     string `json:"item,omitempty"`
 	Chat     *chat  `json:"chat,omitempty"`
 	Query    string `json:"query,omitempty"`
+	talkAsk
 }
 
 // writer puts one JSON line at a time on stdout.
@@ -146,6 +154,7 @@ func (o *writer) reply(id int64, code string) {
 
 func main() {
 	dir := flag.String("dir", "", "the helper's directory for Telegram")
+	chats := flag.Bool("chat", false, "be the client behind Out!'s Telegram chats")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -164,7 +173,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := newShelf(*dir, keys, &writer{w: bufio.NewWriter(os.Stdout)})
+	s := newShelf(*dir, keys, &writer{w: bufio.NewWriter(os.Stdout)}, *chats)
 	if err := s.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "subnsub-telegram:", errCode(err))
 		os.Exit(1)
@@ -184,6 +193,8 @@ type shelf struct {
 	queue      []*transfer
 	sent       sentItems // Accessed by one sender at a time, replaced on logout.
 
+	talk *talk // With --chat only.
+
 	listing sync.Mutex // Held while the chats are read, never with mu.
 	list    []chat
 	listed  time.Time
@@ -192,9 +203,9 @@ type shelf struct {
 // The items remembered as sent, at most; past it the record starts again.
 const sentMax = 10000
 
-func newShelf(dir string, keys appKeys, out *writer) *shelf {
+func newShelf(dir string, keys appKeys, out *writer, chats bool) *shelf {
 	s := &shelf{dir: dir, out: out, disp: tg.NewUpdateDispatcher(), sent: sentItems{}}
-	s.client = telegram.NewClient(keys.ID, keys.Hash, telegram.Options{
+	options := telegram.Options{
 		SessionStorage: &session.FileStorage{Path: filepath.Join(dir, "session.json")},
 		UpdateHandler:  s.disp,
 		// What the account's list of devices shows for this session.
@@ -203,7 +214,15 @@ func newShelf(dir string, keys appKeys, out *writer) *shelf {
 			SystemVersion: runtime.GOOS + "/" + runtime.GOARCH,
 			AppVersion:    "out Shelf " + version,
 		},
-	})
+	}
+	if chats {
+		options.Device.DeviceModel, options.Device.AppVersion = "Out!", version
+		// Out! gives the Mac's own SOCKS proxy in ALL_PROXY; without one this dials as before.
+		options.Resolver = dcs.Plain(dcs.PlainOptions{Dial: proxy.Dial})
+		s.talk = newTalk(s)
+		s.talk.options(&options)
+	}
+	s.client = telegram.NewClient(keys.ID, keys.Hash, options)
 	return s
 }
 
@@ -302,8 +321,14 @@ func (s *shelf) handle(ctx context.Context, r request) {
 			return
 		}
 		s.stop(r.Item)
+		if s.talk != nil {
+			s.talk.stop(r.Item)
+		}
 		s.out.reply(r.ID, "")
 	default:
+		if s.talk != nil && s.talk.takes(ctx, r) {
+			return
+		}
 		s.out.reply(r.ID, "bad-args")
 	}
 }
@@ -321,6 +346,10 @@ func (s *shelf) status(ctx context.Context, id int64, epoch uint64) {
 		v := profile(st.User)
 		v["id"], v["ok"], v["state"] = id, true, "signed-in"
 		s.out.send(v)
+		go s.picture(ctx, st.User)
+		if s.talk != nil {
+			s.talk.start(ctx, st.User)
+		}
 	default:
 		s.out.send(map[string]any{"id": id, "ok": true, "state": "signed-out"})
 	}
@@ -587,6 +616,8 @@ func errCode(err error) string {
 		return ""
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "cancelled"
+	case tgerr.Is(err, "API_ID_INVALID", "API_ID_PUBLISHED_FLOOD", "CONNECTION_API_ID_INVALID"):
+		return "bad-app"
 	case errors.Is(err, auth.ErrPasswordInvalid), tgerr.Is(err, "PASSWORD_HASH_INVALID"):
 		return "wrong-password"
 	case tgerr.Is(err, "PHONE_NUMBER_INVALID", "PHONE_NUMBER_BANNED", "PHONE_NUMBER_UNOCCUPIED", "PHONE_NUMBER_APP_SIGNUP_FORBIDDEN"):

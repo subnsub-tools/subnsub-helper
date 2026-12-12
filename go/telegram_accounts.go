@@ -14,6 +14,7 @@ import (
 )
 
 const tgMaxAccounts = 16
+const tgAvatarMax = 12 << 10 // avatarMax in helper/telegram.
 
 var tgHashRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var tgSessionRE = regexp.MustCompile(`^session-([0-9]+|legacy)$`)
@@ -52,7 +53,8 @@ type tgProfile struct {
 	tgAccount
 	Dir      string     `json:"dir"`
 	Settings tgSettings `json:"settings"`
-	Chat     *tgPeer    `json:"chat,omitempty"` // nil: Saved Messages.
+	Chat     *tgPeer    `json:"chat,omitempty"`  // nil: Saved Messages.
+	Photo    string     `json:"photo,omitempty"` // The photo Avatar shows; none: a placeholder.
 }
 
 // The original app.json is also the atomic commit point for a switch. A
@@ -255,7 +257,10 @@ func tgSignedInLocked(m map[string]any) {
 	name, _ := m["name"].(string)
 	user, _ := m["username"].(string)
 	phone, _ := m["phone"].(string)
-	avatar, _ := m["avatar"].(string)
+	avatar, photo := tgAvatar(m["avatar"]), ""
+	if id, _ := m["photo"].(string); id != "" && id == p.Photo && p.Avatar != "" {
+		avatar, photo = p.Avatar, p.Photo // The photo itself, from an earlier run.
+	}
 	if len(name) > 256 {
 		name = ""
 	}
@@ -265,9 +270,7 @@ func tgSignedInLocked(m map[string]any) {
 	if len(phone) > 64 || !strings.ContainsAny(phone, "*\u2022\u2026") {
 		phone = ""
 	}
-	if data, err := base64.StdEncoding.DecodeString(avatar); err != nil || len(data) > 6<<10 || len(avatar) > 8<<10 {
-		avatar = ""
-	}
+	p.Photo = photo
 	p.tgAccount = tgAccount{Account: id, Name: name, Username: strings.TrimPrefix(user, "@"), Phone: phone, Avatar: avatar, Valid: true}
 	if app.save() != nil {
 		tgRun.st.Error = "failed"
@@ -278,6 +281,29 @@ func tgSignedInLocked(m map[string]any) {
 	}
 	proc.owner = id
 	tgRun.st = tgState{State: "on", Name: name, Account: id}
+}
+
+func tgAvatar(v any) string {
+	s, _ := v.(string)
+	if data, err := base64.StdEncoding.DecodeString(s); err != nil || len(data) > tgAvatarMax {
+		return ""
+	}
+	return s
+}
+
+// The client has the photo itself, after the placeholder in the sign-in.
+func tgPictureLocked(m map[string]any) {
+	app, proc := tgReadApp(), tgRun.proc
+	id, _ := m["account"].(string)
+	photo, _ := m["photo"].(string)
+	avatar := tgAvatar(m["avatar"])
+	if proc == nil || app == nil || id == "" || proc.owner != id || avatar == "" || len(photo) > 20 {
+		return
+	}
+	if p := app.profile(id); p != nil && p.Avatar != avatar {
+		p.Avatar, p.Photo = avatar, photo
+		app.save() // Optional: the next run asks again.
+	}
 }
 
 func tgSignedOutLocked() {
@@ -322,6 +348,8 @@ func tgEvent(turn int, ev string, m map[string]any) {
 			*st = tgState{State: "password", Hint: str("hint")}
 		case "signed-in":
 			tgSignedInLocked(m)
+		case "avatar":
+			tgPictureLocked(m)
 		case "signed-out":
 			tgSignedOutLocked()
 		case "login-failed":
@@ -337,7 +365,7 @@ func tgEvent(turn int, ev string, m map[string]any) {
 func tgCode(v any) string {
 	code, _ := v.(string)
 	switch code {
-	case "busy", "bad-args", "bad-phone", "bad-code", "code-expired", "no-delivery", "wrong-password", "flood", "signed-out", "cancelled", "too-large", "no-chat", "failed":
+	case "busy", "bad-args", "bad-app", "bad-phone", "bad-code", "code-expired", "no-delivery", "wrong-password", "flood", "signed-out", "cancelled", "too-large", "no-chat", "failed":
 		return code
 	}
 	return "failed"

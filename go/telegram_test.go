@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -437,6 +438,60 @@ func TestTelegramChosenChat(t *testing.T) {
 	lookup.Chat = tgSelf
 	if sent := *tgTestDo(t, lookup).Sent; len(sent) != 1 || sent[tgItemA] != 0 {
 		t.Fatalf("Saved Messages lost its receipts: %v", sent)
+	}
+}
+
+func TestTelegramPicture(t *testing.T) {
+	tgTestPrimary(t)
+	tgRun.Lock()
+	turn := tgRun.turn
+	tgRun.Unlock()
+	shown := func() string { return tgTestDo(t, tgAsk{Do: "status"}).Accounts[0].Avatar }
+	signIn := func(photo, avatar string) {
+		tgEvent(turn, "signed-in", map[string]any{"account": "123", "name": "Test", "photo": photo, "avatar": avatar})
+	}
+	big := func(n int) string { return base64.StdEncoding.EncodeToString(make([]byte, n)) }
+	signIn("7", "dGlueQ==")
+	if shown() != "dGlueQ==" {
+		t.Fatal("no placeholder")
+	}
+	for _, m := range []map[string]any{
+		{"account": "456", "photo": "7", "avatar": "c2hhcnA="},
+		{"account": "123", "photo": "7", "avatar": "?"},
+		{"account": "123", "photo": "7", "avatar": big(tgAvatarMax + 1)},
+	} {
+		tgEvent(turn, "avatar", m)
+	}
+	if shown() != "dGlueQ==" {
+		t.Fatal("another account's, a broken or a large picture was taken")
+	}
+	tgEvent(turn, "avatar", map[string]any{"account": "123", "photo": "7", "avatar": "c2hhcnA="})
+	signIn("7", "dGlueQ==")
+	if shown() != "c2hhcnA=" {
+		t.Fatal("the placeholder replaced the photo it stands for")
+	}
+	signIn("8", "dGlueTI=")
+	if shown() != "dGlueTI=" {
+		t.Fatal("a new photo is not shown")
+	}
+
+	// What does not fit in an answer is dropped, the account in use last.
+	tgRun.Lock()
+	app := tgReadApp()
+	app.Profiles[0].Avatar = big(tgAvatarMax)
+	for _, id := range []string{"21", "22", "23", "24", "25"} {
+		app.Profiles = append(app.Profiles, tgProfile{tgAccount: tgAccount{Account: id, Avatar: big(tgAvatarMax)}, Dir: "session-" + id})
+	}
+	err := app.save()
+	tgRun.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := tgDispatch(context.Background(), putAsk{Op: tgOp, tgAsk: tgAsk{Do: "status"}}, nil)
+	var answer tgState
+	if json.Unmarshal(b, &answer) != nil || len(b) >= tgReplyMax || len(answer.Accounts) != 6 ||
+		answer.Accounts[0].Avatar == "" || answer.Accounts[1].Avatar == "" || answer.Accounts[5].Avatar != "" {
+		t.Fatalf("an answer of %d bytes", len(b))
 	}
 }
 

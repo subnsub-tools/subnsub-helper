@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"image/jpeg"
 	"strconv"
 	"strings"
 	"time"
@@ -89,7 +91,12 @@ func (s *shelf) loginInput(ctx context.Context, r request) {
 	a.busy = true
 	go func() {
 		state, err := s.advance(a, r)
-		s.finishLoginStep(a, r, state, err)
+		if u := s.finishLoginStep(a, r, state, err); u != nil {
+			if s.talk != nil {
+				s.talk.start(ctx, u)
+			}
+			s.picture(ctx, u)
+		}
 	}()
 }
 
@@ -149,7 +156,7 @@ func (s *shelf) advance(a *loginAttempt, r request) (auth.State, error) {
 
 // Check identity and publish under the same lock. In particular a late
 // successful SRP check may neither clear nor sign in a newer attempt.
-func (s *shelf) finishLoginStep(a *loginAttempt, r request, state auth.State, err error) {
+func (s *shelf) finishLoginStep(a *loginAttempt, r request, state auth.State, err error) (signedIn *tg.User) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	start := r.Op == "login" || r.Op == "phone"
@@ -186,6 +193,7 @@ func (s *shelf) finishLoginStep(a *loginAttempt, r request, state auth.State, er
 			v := profile(u)
 			v["event"] = "signed-in"
 			s.out.send(v)
+			signedIn = u
 		case auth.WaitRegistration:
 			code = "bad-phone" // Existing accounts only.
 		default:
@@ -199,6 +207,7 @@ func (s *shelf) finishLoginStep(a *loginAttempt, r request, state auth.State, er
 	if !start {
 		s.out.reply(r.ID, code)
 	}
+	return
 }
 
 func (s *shelf) failLogin(code string) {
@@ -243,13 +252,69 @@ func profile(u *tg.User) map[string]any {
 		phone = "+••••" + digits[len(digits)-4:]
 	}
 	v := map[string]any{"account": strconv.FormatInt(u.ID, 10), "name": name, "username": username, "phone": phone}
-	// Telegram embeds a stripped thumbnail on the user. Do not download a
-	// full photo or make authorization depend on an extra profile RPC.
+	// Telegram embeds a placeholder of at most 40 pixels on the user. It
+	// stands in until picture has the photo, so that authorization does not
+	// depend on a download.
 	const limit = 6 * 1024
-	if photo, ok := u.Photo.(*tg.UserProfilePhoto); ok && len(photo.StrippedThumb) > 3 && len(photo.StrippedThumb) <= limit {
-		if data, err := thumbnail.Expand(photo.StrippedThumb); err == nil && base64.StdEncoding.EncodedLen(len(data)) <= limit {
-			v["avatar"] = base64.StdEncoding.EncodeToString(data)
+	if photo, ok := u.Photo.(*tg.UserProfilePhoto); ok {
+		v["photo"] = strconv.FormatInt(photo.PhotoID, 10)
+		if len(photo.StrippedThumb) > 3 && len(photo.StrippedThumb) <= limit {
+			if data, err := thumbnail.Expand(photo.StrippedThumb); err == nil && base64.StdEncoding.EncodedLen(len(data)) <= limit {
+				v["avatar"] = base64.StdEncoding.EncodeToString(data)
+			}
 		}
 	}
 	return v
+}
+
+// The small profile photo, 160 pixels square, as an event of its own once the
+// account is signed in. Without it the placeholder stays.
+func (s *shelf) picture(ctx context.Context, u *tg.User) {
+	photo, ok := u.Photo.(*tg.UserProfilePhoto)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var data []byte
+	err := retry(ctx, func() error {
+		dc, err := s.client.FileDC(ctx, photo.DCID)
+		if err != nil {
+			return err
+		}
+		got, err := tg.NewClient(dc).UploadGetFile(ctx, &tg.UploadGetFileRequest{
+			Location: &tg.InputPeerPhotoFileLocation{Peer: &tg.InputPeerSelf{}, PhotoID: photo.PhotoID},
+			Limit:    512 << 10,
+		})
+		if f, ok := got.(*tg.UploadFile); ok {
+			data = f.Bytes
+		}
+		return err
+	})
+	if err != nil {
+		return
+	}
+	if v := avatar(data); v != "" {
+		s.out.send(map[string]any{"event": "avatar", "account": strconv.FormatInt(u.ID, 10),
+			"photo": strconv.FormatInt(photo.PhotoID, 10), "avatar": v})
+	}
+}
+
+// Every account's picture travels with each answer to a Mac, so one is kept
+// under avatarMax, made again at a lower quality if need be.
+const avatarMax = 12 << 10
+
+func avatar(data []byte) string {
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return ""
+	}
+	for quality := 85; len(data) > avatarMax; quality -= 15 {
+		var b bytes.Buffer
+		if quality < 40 || jpeg.Encode(&b, img, &jpeg.Options{Quality: quality}) != nil {
+			return ""
+		}
+		data = b.Bytes()
+	}
+	return base64.StdEncoding.EncodeToString(data)
 }

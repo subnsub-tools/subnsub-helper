@@ -90,15 +90,18 @@ func tgDispatch(ctx context.Context, ask putAsk, text []byte) json.RawMessage {
 		tgState
 	}{code == "", st}
 	b, _ := json.Marshal(answer)
+	// Avatars are optional; account IDs and lookup results are not. The one
+	// in use keeps its avatar the longest.
+	for _, current := range []bool{false, true} {
+		for i := len(answer.Accounts) - 1; i >= 0 && len(b) >= tgReplyMax; i-- {
+			if a := &answer.Accounts[i]; a.Avatar != "" && (a.Account == answer.Account) == current {
+				a.Avatar = ""
+				b, _ = json.Marshal(answer)
+			}
+		}
+	}
 	if len(b) >= tgReplyMax {
-		// Avatars are optional; account IDs and lookup results are not.
-		for i := range answer.Accounts {
-			answer.Accounts[i].Avatar = ""
-		}
-		b, _ = json.Marshal(answer)
-		if len(b) >= tgReplyMax {
-			return tgRefusal("failed")
-		}
+		return tgRefusal("failed")
 	}
 	return b
 }
