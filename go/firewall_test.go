@@ -412,7 +412,12 @@ func TestFirewallVerdicts(t *testing.T) {
 }
 
 func TestFirewallProbe(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	// The request is signed with this computer's key, which is made in the
+	// config directory if there is none: a home of the test's own, on Windows
+	// too, where the directory is under USERPROFILE.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	var status int
 	var seen struct {
 		path, agent, auth string
