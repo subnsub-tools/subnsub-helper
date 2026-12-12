@@ -18,7 +18,7 @@ import (
 func testTalk(t *testing.T) (*talk, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
-	s := newShelf(t.TempDir(), appKeys{ID: 1, Hash: strings.Repeat("a", 32)}, &writer{w: bufio.NewWriter(&out)}, true)
+	s := newShelf(t.TempDir(), appKeys{ID: 1, Hash: strings.Repeat("a", 32)}, &writer{w: bufio.NewWriter(&out)}, true, false)
 	s.talk.self = 1
 	ada := &tg.User{ID: 2, AccessHash: 22, FirstName: "Ada", LastName: "L.", Status: &tg.UserStatusRecently{}}
 	team := &tg.Channel{ID: 3, AccessHash: 33, Title: "Team", Megagroup: true, Noforwards: true}
@@ -111,7 +111,7 @@ func TestTalkMessages(t *testing.T) {
 func TestTalkEvents(t *testing.T) {
 	k, out := testTalk(t)
 	say := func(p tg.PeerClass) {
-		k.s.disp.Handle(context.Background(), &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 20, PeerID: p, FromID: &tg.PeerUser{UserID: 2}, Message: "hi"}}}})
+		k.disp.Handle(context.Background(), &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 20, PeerID: p, FromID: &tg.PeerUser{UserID: 2}, Message: "hi"}}}})
 	}
 	last := func() (v struct {
 		Event   string
@@ -134,9 +134,57 @@ func TestTalkEvents(t *testing.T) {
 	if v := last(); v.Event != "reload" {
 		t.Fatalf("a chat not known: %+v", v)
 	}
-	k.s.disp.Handle(context.Background(), &tg.UpdateShort{Update: &tg.UpdateReadHistoryInbox{Peer: &tg.PeerUser{UserID: 2}, MaxID: 10, StillUnreadCount: 3}})
+	k.disp.Handle(context.Background(), &tg.UpdateShort{Update: &tg.UpdateReadHistoryInbox{Peer: &tg.PeerUser{UserID: 2}, MaxID: 10, StillUnreadCount: 3}})
 	if s := out.String(); !strings.Contains(s, `"unread":3`) || !strings.Contains(s, `"user-2"`) {
 		t.Fatalf("read elsewhere: %s", s)
+	}
+}
+
+// A text to a person comes back as any other message, for the Macs that did not say it.
+func TestTalkSaid(t *testing.T) {
+	k, out := testTalk(t)
+	q := &tg.MessagesSendMessageRequest{Message: "yes"}
+	q.SetReplyTo(&tg.InputReplyToMessage{ReplyToMsgID: 10})
+	k.quotes["user-2/10"] = talkQuote{ID: 10, Name: "Ada L.", Text: "look"}
+	k.said(context.Background(), "user-2", "yes", q, &tg.UpdateShortSentMessage{ID: 30, Date: 9})
+	if s := out.String(); !strings.Contains(s, `"event":"message"`) || !strings.Contains(s, `"id":30`) || !strings.Contains(s, `"out":true`) || !strings.Contains(s, `"Ada L."`) {
+		t.Fatal(s)
+	}
+}
+
+// Run by the helper, the client listens to no chat until it is told to.
+func TestTalkCarried(t *testing.T) {
+	var out bytes.Buffer
+	s := newShelf(t.TempDir(), appKeys{ID: 1, Hash: strings.Repeat("a", 32)}, &writer{w: bufio.NewWriter(&out)}, false, true)
+	k := s.talk
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hi := &tg.Updates{Users: []tg.UserClass{&tg.User{ID: 2, AccessHash: 22, FirstName: "Ada"}},
+		Updates: []tg.UpdateClass{&tg.UpdateNewMessage{Message: &tg.Message{ID: 20, PeerID: &tg.PeerUser{UserID: 2}, Message: "hi"}}}}
+	if k.Handle(ctx, hi); out.Len() != 0 || len(k.users) != 0 {
+		t.Fatalf("heard before anyone asked: %s", out.String())
+	}
+	s.handle(ctx, request{ID: 1, Op: "dialogs"})
+	if !strings.Contains(out.String(), `"not-ready"`) {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	k.learn([]tg.UserClass{&tg.User{ID: 2, AccessHash: 22}}, nil)
+	s.handle(ctx, request{ID: 2, Op: "talk"})
+	if !strings.Contains(out.String(), `"ok":true`) || len(k.users) != 0 || k.on() || k.gaps.Load() != nil {
+		t.Fatalf("off: %s", out.String())
+	}
+	// The one that asked left before Telegram answered.
+	k.start(ctx, &tg.User{ID: 1, Self: true}, 0)
+	if k.on() {
+		t.Fatal("on after it was turned off")
+	}
+	// Neither a client of the backups alone nor Out!'s own is turned on from outside.
+	plain := newShelf(t.TempDir(), appKeys{ID: 1, Hash: strings.Repeat("a", 32)}, s.out, true, false)
+	out.Reset()
+	plain.handle(ctx, request{ID: 3, Op: "talk", talkAsk: talkAsk{On: true}})
+	if !strings.Contains(out.String(), `"bad-args"`) {
+		t.Fatal(out.String())
 	}
 }
 

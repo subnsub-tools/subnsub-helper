@@ -19,6 +19,11 @@ import (
 // Pictures and files fetched are kept up to this much, the latest used ones.
 const cacheMost = 1 << 30
 
+// With --talk a Mac takes a copy at once.
+const carriedMost = 256 << 20
+
+const inUse = 30 * time.Minute
+
 func (t *talk) cache() string { return filepath.Join(t.s.dir, "cache") }
 
 func (t *talk) fetch(ctx context.Context, r request) (map[string]any, error) {
@@ -190,7 +195,8 @@ func (t *talk) keep(ctx context.Context, f *talkFile, r request) (string, error)
 	return path, os.Rename(tmp.Name(), path)
 }
 
-// tidy runs as this program starts: what was used longest ago goes first.
+// tidy runs as the chats begin and now and then after: what was used longest
+// ago goes first, and nothing that may be on its way to a Mac.
 func (t *talk) tidy(most int64) {
 	type kept struct {
 		path string
@@ -211,7 +217,7 @@ func (t *talk) tidy(most int64) {
 	})
 	slices.SortFunc(all, func(a, b kept) int { return a.used.Compare(b.used) })
 	for _, k := range all {
-		if sum <= most {
+		if sum <= most || time.Since(k.used) < inUse {
 			return
 		}
 		if os.Remove(k.path) == nil {

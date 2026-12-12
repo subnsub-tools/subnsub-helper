@@ -865,6 +865,8 @@ type putAsk struct {
 	At   float64 `json:"at,omitempty"`
 	// manage (manage.go): What is which, Name the name, On the switch.
 	On *bool `json:"on,omitempty"`
+	// telegram-chat-file (telegram_talk.go): the file, as the client named it.
+	Path string `json:"path,omitempty"`
 }
 
 func putAnswer(c net.Conn, v any) error {
@@ -914,7 +916,7 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "sync", "manage", tgOp, tgSendOp:
+	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
 		if !putSeen.Swap(true) {
 			// out has just begun to run here: the other Macs are to hear of
 			// this one (primary_ask.go).
@@ -967,6 +969,8 @@ func servePutLocal(c net.Conn) {
 		hostLocal(c, r, ask)
 	case tgOp, tgSendOp:
 		tgLocal(c, r, ask)
+	case tgTalkOp, tgTalkFileOp, tgTalkPutOp:
+		tgTalkLocal(c, r, ask)
 	case "history-archive":
 		harchLocal(c, r, ask)
 	case "manage":

@@ -4,10 +4,11 @@
 // to Telegram" on in its Shelf settings, the owner's primary helper
 // (helper/go/telegram.go) runs this program and hands it each item, which it
 // sends to Saved Messages, the chat with oneself, or to the one chat the owner
-// chose instead. It is a Telegram client of the owner's own — the owner's own
-// api_id and api_hash, from my.telegram.org, and the owner's own account,
-// logged in by QR or phone. It sends nowhere else. When the owner opens the
-// choice it lists the account's chats by name (chats.go); it keeps no message.
+// chose instead. It is also the client behind Out!'s Telegram chats (talk.go).
+// It is a Telegram client of the owner's own: the owner's own api_id and
+// api_hash, from my.telegram.org, and the owner's own account, logged in by
+// QR or phone. A backup goes nowhere else. When the owner opens the choice it
+// lists the account's chats by name (chats.go). It keeps no message on disk.
 //
 // It is a program of its own, which the primary helper downloads only when
 // the owner turns this on (user 2026-12-10), so the helper itself stays as
@@ -43,7 +44,7 @@
 // masked phone and, with a profile photo, photo (its ID) and avatar (base64
 // JPEG), a tiny placeholder. The photo at 160 pixels follows on its own:
 //
-//	    {"event":"avatar","account":"…","photo":"…","avatar":"…"}
+//	{"event":"avatar","account":"…","photo":"…","avatar":"…"}
 //
 // Send replies include message_id (first part for split text, 0 if Telegram
 // supplied no ID).
@@ -154,7 +155,8 @@ func (o *writer) reply(id int64, code string) {
 
 func main() {
 	dir := flag.String("dir", "", "the helper's directory for Telegram")
-	chats := flag.Bool("chat", false, "be the client behind Out!'s Telegram chats")
+	chats := flag.Bool("chat", false, "be the client behind Out!'s Telegram chats on this Mac alone")
+	carried := flag.Bool("talk", false, "serve Out!'s Telegram chats as well, for the helper that runs this")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -173,7 +175,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := newShelf(*dir, keys, &writer{w: bufio.NewWriter(os.Stdout)}, *chats)
+	s := newShelf(*dir, keys, &writer{w: bufio.NewWriter(os.Stdout)}, *chats, *carried)
 	if err := s.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "subnsub-telegram:", errCode(err))
 		os.Exit(1)
@@ -193,7 +195,7 @@ type shelf struct {
 	queue      []*transfer
 	sent       sentItems // Accessed by one sender at a time, replaced on logout.
 
-	talk *talk // With --chat only.
+	talk *talk // With --chat or --talk only.
 
 	listing sync.Mutex // Held while the chats are read, never with mu.
 	list    []chat
@@ -203,7 +205,7 @@ type shelf struct {
 // The items remembered as sent, at most; past it the record starts again.
 const sentMax = 10000
 
-func newShelf(dir string, keys appKeys, out *writer, chats bool) *shelf {
+func newShelf(dir string, keys appKeys, out *writer, chats, carried bool) *shelf {
 	s := &shelf{dir: dir, out: out, disp: tg.NewUpdateDispatcher(), sent: sentItems{}}
 	options := telegram.Options{
 		SessionStorage: &session.FileStorage{Path: filepath.Join(dir, "session.json")},
@@ -219,7 +221,9 @@ func newShelf(dir string, keys appKeys, out *writer, chats bool) *shelf {
 		options.Device.DeviceModel, options.Device.AppVersion = "Out!", version
 		// Out! gives the Mac's own SOCKS proxy in ALL_PROXY; without one this dials as before.
 		options.Resolver = dcs.Plain(dcs.PlainOptions{Dial: proxy.Dial})
-		s.talk = newTalk(s)
+	}
+	if chats || carried {
+		s.talk = newTalk(s, carried)
 		s.talk.options(&options)
 	}
 	s.client = telegram.NewClient(keys.ID, keys.Hash, options)
@@ -315,6 +319,12 @@ func (s *shelf) handle(ctx context.Context, r request) {
 		s.enqueue(ctx, r)
 	case "chats":
 		go s.chats(ctx, r)
+	case "talk":
+		if s.talk == nil || !s.talk.carried {
+			s.out.reply(r.ID, "bad-args")
+			return
+		}
+		s.talk.turn(ctx, r)
 	case "stop":
 		if r.Item == "" {
 			s.out.reply(r.ID, "bad-args")
@@ -347,8 +357,8 @@ func (s *shelf) status(ctx context.Context, id int64, epoch uint64) {
 		v["id"], v["ok"], v["state"] = id, true, "signed-in"
 		s.out.send(v)
 		go s.picture(ctx, st.User)
-		if s.talk != nil {
-			s.talk.start(ctx, st.User)
+		if s.talk != nil && !s.talk.carried {
+			s.talk.start(ctx, st.User, 0)
 		}
 	default:
 		s.out.send(map[string]any{"id": id, "ok": true, "state": "signed-out"})

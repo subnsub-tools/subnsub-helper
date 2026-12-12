@@ -1,8 +1,12 @@
 package main
 
-// Telegram chats in Out! (user 2026-12-12): with --chat this program is the
-// client behind them, on the Mac itself, signed in there and speaking to no
-// helper. Out! starts it, with the user's own api_id and api_hash in app.json.
+// Telegram chats in Out! (user 2026-12-12). With --talk, as the primary helper
+// runs it, this one client sends the backups and serves the chats of every Mac,
+// on the one sign-in: the helper (telegram_talk.go there) asks "talk" while an
+// Out! is here, and until then nothing is listened to or kept. With --chat it is
+// the client of the Mac itself, signed in there and speaking to no helper, for
+// someone without a primary helper: Out! starts it, with the user's own api_id
+// and api_hash in app.json.
 // Private chats and groups; channels, which would need Telegram's
 // sponsored messages, are left out. Messages stay in memory here and in Out!;
 // only pictures and files are kept, in --dir/cache.
@@ -10,6 +14,7 @@ package main
 // PROTOCOL, on top of main.go's. A chat is named by its ID alone (user-…,
 // group-… or channel-…); this program holds the access hashes.
 //
+//	talk    {"on":bool}                    → what "status" says of the account (--talk); off, all is forgotten
 //	dialogs {"more":bool}                  → {"dialogs":[…],"more":bool}, pages of the chats, the latest first
 //	history {"chat","before","limit"}      → {"messages":[…],"more":bool}, the newest first
 //	find    {"query"}                      → {"chats":[…],"messages":[…]}, people, groups and messages
@@ -29,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/telegram"
@@ -63,10 +69,15 @@ type talkAsk struct {
 }
 
 type talk struct {
-	s    *shelf
-	gaps *updates.Manager
+	s       *shelf
+	carried bool // By a helper, for the Macs that ask: off until one does.
+	disp    tg.UpdateDispatcher
+	gaps    atomic.Pointer[updates.Manager] // While it is on.
 
 	mu       sync.Mutex
+	wanted   uint64 // Counts the times it was turned on or off.
+	off      uint64 // The last of them that turned it off.
+	end      context.CancelFunc
 	started  bool
 	self     int64
 	users    map[int64]*tg.User
@@ -89,13 +100,10 @@ type dialogCursor struct {
 	done     bool
 }
 
-func newTalk(s *shelf) *talk {
-	t := &talk{s: s, users: map[int64]*tg.User{}, groups: map[int64]*tg.Chat{}, channels: map[int64]*tg.Channel{},
+func newTalk(s *shelf, carried bool) *talk {
+	t := &talk{s: s, carried: carried, disp: tg.NewUpdateDispatcher(), users: map[int64]*tg.User{}, groups: map[int64]*tg.Chat{}, channels: map[int64]*tg.Channel{},
 		quotes: map[string]talkQuote{}, files: map[string]talkFiles{}, jobs: map[string]context.CancelFunc{},
 		texts: make(chan func(), 256), shares: make(chan func(), 256), fetching: make(chan struct{}, 4)}
-	t.gaps = updates.New(updates.Config{Handler: s.disp, MaxChannelDifferenceConcurrency: 2,
-		OnChannelTooLong: func(id int64) { t.reload("channel-" + strconv.FormatInt(id, 10)) },
-		OnTooLong:        func() { t.reload("") }})
 	t.listen()
 	// What is said arrives in the order it was said; a long file holds up no text.
 	for _, line := range []chan func(){t.texts, t.shares} {
@@ -108,26 +116,101 @@ func newTalk(s *shelf) *talk {
 	return t
 }
 
+// Handle takes what Telegram says: to the sign-in until the chats are on.
+func (t *talk) Handle(ctx context.Context, u tg.UpdatesClass) error {
+	if gaps := t.gaps.Load(); gaps != nil {
+		return gaps.Handle(ctx, u)
+	}
+	return t.s.disp.Handle(ctx, u)
+}
+
+func (t *talk) HandleAffected(ctx context.Context, channel int64, pts, count int) error {
+	if gaps := t.gaps.Load(); gaps != nil {
+		return gaps.HandleAffected(ctx, channel, pts, count)
+	}
+	return nil
+}
+
 func (t *talk) options(o *telegram.Options) {
-	o.UpdateHandler = t.gaps
+	o.UpdateHandler = t
 	// What this client sends and reads comes back as an answer, not an update.
-	o.Middlewares = []telegram.Middleware{hook.UpdateHook(t.gaps.Handle), hook.AffectedHook(t.gaps)}
+	o.Middlewares = []telegram.Middleware{hook.UpdateHook(t.Handle), hook.AffectedHook(t)}
 	o.OnConnectionState = func(state telegram.ConnectionState) {
 		t.s.out.send(map[string]any{"event": "link", "on": state == telegram.ConnectionStateReady})
 	}
 }
 
 // Once the account is known, whether it was signed in before or is now.
-func (t *talk) start(ctx context.Context, u *tg.User) {
+// With --talk, turn says which "on" this is: one turned off since starts nothing.
+func (t *talk) start(ctx context.Context, u *tg.User, turn uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.started {
+	if t.started || t.off > turn {
 		return
 	}
 	t.started, t.self = true, u.ID
-	go t.tidy(cacheMost)
 	t.users[u.ID] = u
-	go t.gaps.Run(ctx, t.api(), u.ID, updates.AuthOptions{Forget: true})
+	gaps := updates.New(updates.Config{Handler: t.disp, MaxChannelDifferenceConcurrency: 2,
+		OnChannelTooLong: func(id int64) { t.reload("channel-" + strconv.FormatInt(id, 10)) },
+		OnTooLong:        func() { t.reload("") }})
+	t.gaps.Store(gaps)
+	ctx, t.end = context.WithCancel(ctx)
+	go gaps.Run(ctx, t.api(), u.ID, updates.AuthOptions{Forget: true})
+	most := int64(cacheMost)
+	if t.carried {
+		most = carriedMost // Each Mac keeps what it has shown.
+	}
+	go func() {
+		for {
+			t.tidy(most)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+}
+
+// turn is the helper's word that an Out! is there, or that none is any more.
+func (t *talk) turn(ctx context.Context, r request) {
+	t.mu.Lock()
+	t.wanted++
+	wanted := t.wanted
+	if !r.On {
+		t.off = wanted
+		if t.end != nil {
+			t.end()
+		}
+		t.gaps.Store(nil)
+		t.started, t.end = false, nil
+		clear(t.users)
+		clear(t.groups)
+		clear(t.channels)
+		clear(t.quotes)
+		clear(t.files)
+		t.cursors = [2]dialogCursor{}
+	}
+	t.mu.Unlock()
+	if !r.On {
+		t.s.out.reply(r.ID, "")
+		return
+	}
+	go func() {
+		st, err := t.s.client.Auth().Status(ctx)
+		if err != nil {
+			t.s.out.reply(r.ID, errCode(err))
+			return
+		}
+		if !st.Authorized || st.User == nil {
+			t.s.out.reply(r.ID, "signed-out")
+			return
+		}
+		t.start(ctx, st.User, wanted)
+		v := profile(st.User)
+		v["id"], v["ok"], v["state"] = r.ID, true, "signed-in"
+		t.s.out.send(v)
+	}()
 }
 
 func (t *talk) api() *tg.Client { return t.s.client.API() }
@@ -138,6 +221,10 @@ func (t *talk) reload(chat string) {
 
 // takes answers a request of the chats, each on its own; false for any other.
 func (t *talk) takes(ctx context.Context, r request) bool {
+	if t.carried && !t.on() {
+		t.s.out.reply(r.ID, "not-ready")
+		return true
+	}
 	var do func(context.Context, request) (map[string]any, error)
 	switch r.Op {
 	case "dialogs":
@@ -175,6 +262,12 @@ func (t *talk) takes(ctx context.Context, r request) bool {
 	}
 	go t.answer(ctx, r, do)
 	return true
+}
+
+func (t *talk) on() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.started
 }
 
 func (t *talk) answer(ctx context.Context, r request, do func(context.Context, request) (map[string]any, error)) {
@@ -655,8 +748,12 @@ func (t *talk) read(ctx context.Context, r request) (map[string]any, error) {
 	} else {
 		_, err = t.api().MessagesReadHistory(ctx, &tg.MessagesReadHistoryRequest{Peer: to, MaxID: r.Message})
 	}
-	if err == nil && r.All {
-		_, err = t.api().MessagesReadMentions(ctx, &tg.MessagesReadMentionsRequest{Peer: to})
+	if err == nil {
+		// Telegram tells the others signed in, not the one that read.
+		t.s.out.send(map[string]any{"event": "read", "chat": r.Chat.ID, "message": r.Message, "out": false})
+		if r.All {
+			_, err = t.api().MessagesReadMentions(ctx, &tg.MessagesReadMentionsRequest{Peer: to})
+		}
 	}
 	return nil, err
 }
@@ -692,7 +789,7 @@ func (t *talk) online(ctx context.Context, r request) (map[string]any, error) {
 // What happens
 
 func (t *talk) listen() {
-	d := t.s.disp
+	d := t.disp
 	d.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
 		t.learnFrom(e)
 		t.tell(ctx, "message", u.Message)

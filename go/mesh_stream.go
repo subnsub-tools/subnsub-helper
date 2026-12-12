@@ -500,12 +500,16 @@ func (h *directHandler) meshServe(w http.ResponseWriter, r *http.Request, p mesh
 // meshHijack takes the connection, answers the upgrade, and returns it with
 // what the peer sent after its request, read with it.
 func meshHijack(w http.ResponseWriter) (net.Conn, []byte, error) {
+	return hijackAs(w, meshUpgrade)
+}
+
+func hijackAs(w http.ResponseWriter, upgrade string) (net.Conn, []byte, error) {
 	conn, brw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return nil, nil, err
 	}
 	conn.SetDeadline(time.Time{})
-	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+meshUpgrade+"\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+upgrade+"\r\nConnection: Upgrade\r\n\r\n"); err != nil {
 		conn.Close()
 		return nil, nil, err
 	}

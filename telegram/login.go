@@ -92,8 +92,8 @@ func (s *shelf) loginInput(ctx context.Context, r request) {
 	go func() {
 		state, err := s.advance(a, r)
 		if u := s.finishLoginStep(a, r, state, err); u != nil {
-			if s.talk != nil {
-				s.talk.start(ctx, u)
+			if s.talk != nil && !s.talk.carried {
+				s.talk.start(ctx, u, 0)
 			}
 			s.picture(ctx, u)
 		}

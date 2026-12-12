@@ -8,7 +8,7 @@ package main
 //
 // telegram_accounts.go owns the primary's account list and login turns;
 // telegram_send.go the receipts; telegram_wire.go the member and put.sock
-// protocol. One supervised client runs, even during add: the old session
+// protocol; telegram_talk.go Out!'s chats on the same client. One supervised client runs, even during add: the old session
 // stays on disk, without a process, until cancel or a later switch.
 
 import (
@@ -360,6 +360,7 @@ type tgProc struct {
 	receipts map[string]int
 	chats    map[string]tgPeer // The chats listed so far, for the one picked.
 	lines    chan []byte
+	carried  map[int64]func(map[string]any) // Out!'s questions (telegram_talk.go), under mu.
 	mu       sync.Mutex
 	next     int64
 	wait     map[int64]chan map[string]any
@@ -367,7 +368,7 @@ type tgProc struct {
 }
 
 func tgStart(bin, dir string, turn int) (*tgProc, error) {
-	cmd := exec.Command(bin, "--dir", dir)
+	cmd := exec.Command(bin, "--dir", dir, "--talk")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -379,7 +380,7 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	p := &tgProc{cmd: cmd, in: in, dir: dir, lines: make(chan []byte, 32), wait: map[int64]chan map[string]any{}, done: make(chan struct{})}
+	p := &tgProc{cmd: cmd, in: in, dir: dir, lines: make(chan []byte, 1024), carried: map[int64]func(map[string]any){}, wait: map[int64]chan map[string]any{}, done: make(chan struct{})}
 	go func() {
 		for {
 			select {
@@ -395,7 +396,8 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 	}()
 	go func() {
 		sc := bufio.NewScanner(out)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		// A page of a chat, with the small pictures in it, is one line.
+		sc.Buffer(make([]byte, 64<<10), 16<<20)
 		for sc.Scan() {
 			var m map[string]any
 			if json.Unmarshal(sc.Bytes(), &m) != nil {
@@ -403,6 +405,7 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 			}
 			if ev, _ := m["event"].(string); ev != "" {
 				tgEvent(turn, ev, m)
+				tgTalkEvent(p, ev, sc.Bytes())
 				continue
 			}
 			id, ok := m["id"].(float64)
@@ -410,11 +413,15 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 				continue
 			}
 			p.mu.Lock()
-			ch := p.wait[int64(id)]
+			ch, answer := p.wait[int64(id)], p.carried[int64(id)]
 			delete(p.wait, int64(id))
+			delete(p.carried, int64(id))
 			p.mu.Unlock()
 			if ch != nil {
 				ch <- m
+			}
+			if answer != nil {
+				answer(m)
 			}
 		}
 		if sc.Err() != nil {
@@ -422,9 +429,12 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 		}
 		cmd.Wait()
 		p.mu.Lock()
-		waits := p.wait
-		p.wait = nil
+		waits, carried := p.wait, p.carried
+		p.wait, p.carried = nil, nil
 		p.mu.Unlock()
+		for _, answer := range carried {
+			answer(nil)
+		}
 		for _, ch := range waits {
 			close(ch)
 		}

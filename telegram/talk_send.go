@@ -57,9 +57,13 @@ func (t *talk) say(ctx context.Context, r request) (map[string]any, error) {
 		if reply := replyTo(r.Reply); reply != nil && i == 0 {
 			q.SetReplyTo(reply)
 		}
-		v, err := once(ctx, func() (tg.UpdatesClass, error) { return t.api().MessagesSendMessage(ctx, q) })
+		var got tg.UpdatesClass
+		v, err := once(ctx, func() (_ tg.UpdatesClass, err error) { got, err = t.api().MessagesSendMessage(ctx, q); return got, err })
 		if err != nil {
 			return nil, err
+		}
+		if short, ok := got.(*tg.UpdateShortSentMessage); ok {
+			t.said(ctx, r.Chat.ID, part, q, short)
 		}
 		if first == nil {
 			first = v
@@ -67,6 +71,24 @@ func (t *talk) say(ctx context.Context, r request) (map[string]any, error) {
 	}
 	first["parts"] = len(parts)
 	return first, nil
+}
+
+// said passes on a text to a person as any other message: Telegram answers with
+// its number alone, and the other Macs looking on were not told of it.
+func (t *talk) said(ctx context.Context, chat, text string, q *tg.MessagesSendMessageRequest, got *tg.UpdateShortSentMessage) {
+	_, n := splitID(chat)
+	t.mu.Lock()
+	m := &tg.Message{Out: true, ID: got.ID, FromID: &tg.PeerUser{UserID: t.self}, PeerID: &tg.PeerUser{UserID: n}, Message: text, Date: got.Date, Entities: got.Entities}
+	t.mu.Unlock()
+	if reply, ok := q.GetReplyTo(); ok {
+		if reply, ok := reply.(*tg.InputReplyToMessage); ok {
+			m.SetReplyTo(&tg.MessageReplyHeader{ReplyToMsgID: reply.ReplyToMsgID})
+		}
+	}
+	if got.Media != nil {
+		m.SetMedia(got.Media)
+	}
+	t.tell(ctx, "message", m)
 }
 
 // share sends a picture as Telegram's own apps do, made smaller by Telegram,
@@ -136,10 +158,16 @@ func (t *talk) delete(ctx context.Context, r request) (map[string]any, error) {
 	if err != nil || len(r.Messages) == 0 || len(r.Messages) > historyMost {
 		return nil, errTalkArgs
 	}
+	chat := ""
 	if c := inputChannel(to); c != nil {
+		chat = r.Chat.ID
 		_, err = t.api().ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{Channel: c, ID: r.Messages})
 	} else {
 		_, err = t.api().MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: r.All, ID: r.Messages})
+	}
+	if err == nil {
+		// Telegram tells the others signed in, not the one that asked.
+		t.s.out.send(map[string]any{"event": "deleted", "chat": chat, "messages": r.Messages})
 	}
 	return nil, err
 }

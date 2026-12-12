@@ -808,6 +808,11 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 		h.tgServe(w, r)
 		return
 	}
+	// Out!'s Telegram chats (telegram_talk.go).
+	if strings.HasPrefix(r.URL.Path, tgTalkPath) {
+		h.tgTalkServe(w, r)
+		return
+	}
 	// The copy of out's History (history_archive.go).
 	if strings.HasPrefix(r.URL.Path, harchPrefix) {
 		h.harchServe(w, r, agent)
@@ -1067,7 +1072,7 @@ var hostRoadFor = func(addr string) (hostRoad, error) {
 	if old := hostShared.cur; old != nil {
 		old.retireLocked()
 	}
-	t := &hostTunnel{addr: addr, cl: cl, hc: hc, refs: 1}
+	t := &hostTunnel{addr: addr, cl: cl, hc: hc, refs: 1, lost: make(chan struct{})}
 	hostShared.cur = t
 	return t, nil
 }
@@ -1081,11 +1086,21 @@ type hostTunnel struct {
 	stale bool
 	shut  bool
 	idle  *time.Timer
+	// Closed once the tunnel is given up, for a stream that would keep it
+	// (telegram_talk.go): the next tunnel has the same key.
+	lost chan struct{}
+}
+
+func (t *hostTunnel) staleLocked() {
+	if !t.stale && t.lost != nil {
+		close(t.lost)
+	}
+	t.stale = true
 }
 
 // retireLocked: no new use; closed once the uses it has are over.
 func (t *hostTunnel) retireLocked() {
-	t.stale = true
+	t.staleLocked()
 	if t.idle != nil {
 		t.idle.Stop()
 		t.idle = nil
@@ -1133,7 +1148,7 @@ func hostForgetRoad() {
 // silent: a request got no answer at all, so the next one starts afresh.
 func (t *hostTunnel) silent() {
 	hostShared.Lock()
-	t.stale = true
+	t.staleLocked()
 	if hostShared.cur == t {
 		hostShared.cur = nil
 	}
