@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,17 +15,46 @@ import (
 	"time"
 )
 
-// tgFake stands in for subnsub-telegram: signed in, a QR code on login, and
-// each item it is given written to $TG_FAKE_LOG.
+const (
+	tgItemA = "aaaaaaaa-0000-4000-8000-000000000000"
+	tgItemB = "bbbbbbbb-0000-4000-8000-000000000000"
+	tgCopy  = "cccccccc-0000-4000-8000-000000000000"
+)
+
+// Stand-in client: session.json holds a fake user ID. Only the initial
+// directory is signed in; a phone login authorizes another identity.
 const tgFake = `#!/bin/sh
+test "$1" = --dir && test -f "$2/app.json" || exit 1
+session="$2/session.json"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   op=$(printf '%s' "$line" | sed -n 's/.*"op":"\([a-z]*\)".*/\1/p')
+  item=$(printf '%s' "$line" | sed -n 's/.*"item":"\([^"]*\)".*/\1/p')
   case "$op" in
-    status) printf '{"id":%s,"ok":true,"state":"signed-in","name":"Test"}\n' "$id" ;;
+    status)
+      if test -s "$session"; then
+        printf '{"id":%s,"ok":true,"state":"signed-in","name":"Test","account":"%s","username":"@test","phone":"+1 *** 22"}\n' "$id" "$(cat "$session")"
+      else
+        printf '{"id":%s,"ok":true,"state":"signed-out"}\n' "$id"
+      fi ;;
     login) printf '{"id":%s,"ok":true}\n{"event":"qr","url":"tg://login?token=x","expires":5}\n' "$id" ;;
-    text|file) printf '%s\n' "$line" >> "$TG_FAKE_LOG"; printf '{"id":%s,"ok":true}\n' "$id" ;;
-    logout) printf '{"id":%s,"ok":true}\n' "$id" ;;
+    phone|resend) printf '{"event":"code","delivery":"sms","resend_at":9}\n{"id":%s,"ok":true}\n' "$id" ;;
+    code)
+      echo 456 > "$session"
+      printf '{"event":"signed-in","account":"456","name":"Second"}\n{"id":%s,"ok":true}\n' "$id" ;;
+    text|file)
+      printf '%s\n' "$line" >> "$TG_FAKE_LOG"
+      case "$line" in
+        *'"text":"hold"'*) pending=$id; held=$item; printf '{"event":"progress","item":"%s","progress":47}\n' "$item" ;;
+        *'"item":"cccc'*) printf '{"id":%s,"ok":true,"message_id":99}\n' "$id" ;;
+        *) printf '{"id":%s,"ok":true,"message_id":42}\n' "$id" ;;
+      esac ;;
+    stop)
+      if test "$item" = "$held"; then
+        printf '{"id":%s,"ok":false,"error":"cancelled"}\n' "$pending"
+      fi
+      printf '{"id":%s,"ok":true}\n' "$id" ;;
+    logout) cat "$session" >> "$TG_FAKE_LOG.logout"; printf '{"id":%s,"ok":true}\n' "$id" ;;
     *) printf '{"id":%s,"ok":false,"error":"bad-args"}\n' "$id" ;;
   esac
 done
@@ -44,21 +78,22 @@ func tgTestHome(t *testing.T) (fake, log string) {
 	}
 	log = filepath.Join(home, "sent.log")
 	t.Setenv("TG_FAKE_LOG", log)
-	if err := tgWrite(filepath.Join(tgDir(), tgAppFile), []byte(`{"api_id":12345,"api_hash":"0123456789abcdef0123456789abcdef"}`)); err != nil {
+	t.Setenv(tgBinEnv, fake)
+	if err := tgWrite(filepath.Join(tgDir(), tgAppFile), []byte(`{"api_id":12345,"api_hash":"0123456789abcdef0123456789abcdef","since":75}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tgWrite(filepath.Join(tgDir(), tgSessionFile), []byte("123\n")); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		tgLife.Lock()
+		defer tgLife.Unlock()
 		tgRun.Lock()
-		p := tgRun.proc
-		tgRun.proc = nil
-		tgRun.turn++
-		tgRun.supervised = false
+		tgDrainLocked()
 		tgRun.stopping = false
+		tgRun.lastSince = 0
 		tgRun.st = tgState{}
 		tgRun.Unlock()
-		if p != nil {
-			p.stop()
-		}
 	})
 	return fake, log
 }
@@ -84,7 +119,7 @@ func TestTelegramClientAsksAndEvents(t *testing.T) {
 	tgRun.turn++
 	turn := tgRun.turn
 	tgRun.Unlock()
-	p, err := tgStart(fake, turn)
+	p, err := tgStart(fake, tgDir(), turn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,49 +148,49 @@ func TestTelegramClientAsksAndEvents(t *testing.T) {
 }
 
 func TestTelegramSendsEachItemOnce(t *testing.T) {
-	fake, log := tgTestHome(t)
-	t.Setenv(tgBinEnv, fake)
+	_, log := tgTestHome(t)
 	ctx := context.Background()
-	if code := tgSend(ctx, "item-0001", "text", []byte("hi")); code != "not-primary" {
+	ask := putAsk{Op: tgSendOp, ID: tgItemA, tgAsk: tgAsk{Account: "123", Since: 75, Kind: "text"}}
+	if _, code := tgSend(ctx, ask, []byte("hi")); code != "not-primary" {
 		t.Fatalf("not the primary: %q", code)
 	}
 	if err := os.WriteFile(primaryPath(primarySignFile), []byte(strings.Repeat("ab", 32)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tgEnsure()
-	if st := tgWaitState(t, "on"); st.Name != "Test" {
-		t.Fatalf("signed in as %q", st.Name)
+	if st := tgWaitState(t, "on"); st.Name != "Test" || st.Account != "123" || st.Since != 75 || !st.Settings.Auto || st.Adding {
+		t.Fatalf("legacy sign-in: %+v", st)
 	}
 	for _, c := range []struct{ id, kind, text, want string }{
-		{"item-0001", "text", "hi", ""},
-		{"item-0001", "text", "hi", ""}, // sent already: not again
-		{"item-0002", "text", "", "bad-args"},
-		{"item-0003", "text", "\xff", "bad-args"},
-		{"item-0004", "photo", "x", "bad-args"},
-		{"item-0005", "file", "", "not-hosted"},
+		{tgItemA, "text", "hi", ""},
+		{tgItemA, "text", "hi", ""}, // sent already: not again
+		{tgItemB, "text", "", "bad-args"},
+		{tgItemB, "text", "\xff", "bad-args"},
+		{tgItemB, "photo", "x", "bad-args"},
+		{tgItemB, "file", "", "not-hosted"},
 	} {
-		if code := tgSend(ctx, c.id, c.kind, []byte(c.text)); code != c.want {
-			t.Errorf("%s %s %q: %q, want %q", c.id, c.kind, c.text, code, c.want)
+		ask.ID, ask.Kind = c.id, c.kind
+		if mid, code := tgSend(ctx, ask, []byte(c.text)); code != c.want || code == "" && mid != 42 {
+			t.Errorf("%s %s %q: %d %q, want %q", c.id, c.kind, c.text, mid, code, c.want)
 		}
 	}
 	b, _ := os.ReadFile(log)
 	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"text":"hi"`) {
 		t.Fatalf("the client was given %q", b)
 	}
-	if st := tgDisable(ctx); st.State != "off" {
+	if st, code := tgControl(ctx, tgAsk{Do: "disable"}); code != "" || st.State != "off" {
 		t.Fatalf("turned off: %+v", st)
 	}
 	if _, err := os.Stat(tgDir()); !os.IsNotExist(err) {
 		t.Fatalf("%s is still there: %v", tgDir(), err)
 	}
-	if code := tgSend(ctx, "item-0006", "text", []byte("hi")); code != "off" {
+	if _, code := tgSend(ctx, ask, []byte("hi")); code != "off" {
 		t.Fatalf("sent while off: %q", code)
 	}
 }
 
 func TestTelegramControlRefusals(t *testing.T) {
-	fake, _ := tgTestHome(t)
-	t.Setenv(tgBinEnv, fake)
+	tgTestHome(t)
 	if _, code := tgControl(context.Background(), tgAsk{Do: "status"}); code != "not-primary" {
 		t.Fatalf("not the primary: %q", code)
 	}
@@ -171,5 +206,293 @@ func TestTelegramControlRefusals(t *testing.T) {
 		if _, code := tgControl(context.Background(), a); code != "bad-args" {
 			t.Errorf("%+v: %q", a, code)
 		}
+	}
+}
+
+func tgTestPrimary(t *testing.T) string {
+	t.Helper()
+	_, log := tgTestHome(t)
+	if err := tgWrite(primaryPath(primarySignFile), []byte(strings.Repeat("ab", 32))); err != nil {
+		t.Fatal(err)
+	}
+	if err := tgWrite(filepath.Join(tgDir(), tgSentFile), []byte(`["`+tgItemA+`"]`)); err != nil {
+		t.Fatal(err)
+	}
+	tgEnsure()
+	tgWaitState(t, "on")
+	return log
+}
+
+func tgTestDo(t *testing.T, a tgAsk) tgState {
+	t.Helper()
+	st, code := tgControl(context.Background(), a)
+	if code != "" {
+		t.Fatalf("%s: %s", a.Do, code)
+	}
+	return st
+}
+
+func tgTestLogin(t *testing.T) tgState {
+	t.Helper()
+	if !tgWaitState(t, "signed-out").Adding {
+		t.Fatal("login methods unavailable")
+	}
+	tgTestDo(t, tgAsk{Do: "login"})
+	tgWaitState(t, "qr")
+	tgTestDo(t, tgAsk{Do: "login"})
+	st := tgTestDo(t, tgAsk{Do: "phone", Phone: "+123"})
+	if st.State != "code" || st.Delivery != "sms" || st.ResendAt != 9 || !st.Adding {
+		t.Fatalf("code: %+v", st)
+	}
+	tgTestDo(t, tgAsk{Do: "resend"})
+	tgTestDo(t, tgAsk{Do: "code", Code: "456"})
+	return tgWaitState(t, "on")
+}
+
+func TestTelegramAccountTurnsAndReceipts(t *testing.T) {
+	log := tgTestPrimary(t)
+	ctx := context.Background()
+	lookup := tgAsk{Do: "lookup", Account: "123", Items: []string{tgItemA, tgItemB}}
+	st := tgTestDo(t, lookup)
+	if st.Sent == nil || len(*st.Sent) != 1 || (*st.Sent)[tgItemA] != 0 || st.Accounts[0].Username != "test" {
+		t.Fatalf("legacy receipts: %+v", st)
+	}
+	old := putAsk{ID: tgItemB, tgAsk: tgAsk{Account: st.Account, Since: st.Since, Kind: "text", Manual: true}}
+	if !tgTestDo(t, tgAsk{Do: "add"}).Adding {
+		t.Fatal("pending directory missing while starting")
+	}
+	tgWaitState(t, "signed-out")
+	tgTestDo(t, tgAsk{Do: "login"})
+	tgWaitState(t, "qr")
+	tgRun.Lock()
+	turn := tgRun.turn
+	tgRun.Unlock()
+	tgEvent(turn, "requesting-code", nil)
+	if st := tgSnapshot(); st.State != "requesting-code" || st.QR != "" || st.Expires != 0 {
+		t.Fatalf("stale QR during phone sign-in: %+v", st)
+	}
+	if _, code := tgControl(ctx, tgAsk{Do: "phone", Phone: "+123"}); code != "busy" {
+		t.Fatalf("second code request while waiting: %s", code)
+	}
+	tgTestDo(t, tgAsk{Do: "cancel"})
+	tgEvent(turn, "signed-in", map[string]any{"account": "999"})
+	if st = tgWaitState(t, "on"); st.Account != "123" || st.Since != 75 || st.Adding || len(st.Accounts) != 1 {
+		t.Fatalf("cancel: %+v", st)
+	}
+	tgTestDo(t, tgAsk{Do: "add"})
+	if _, code := tgSend(ctx, old, []byte("stale")); code != "stale" {
+		t.Fatalf("send during add: %s", code)
+	}
+	st = tgTestLogin(t)
+	if st.Account != "456" || st.Adding || st.Settings.Auto || st.Since <= 75 || len(st.Accounts) != 2 {
+		t.Fatalf("new login: %+v", st)
+	}
+	if _, code := tgSend(ctx, old, []byte("stale")); code != "stale" {
+		t.Fatalf("old account accepted: %s", code)
+	}
+	ask := putAsk{ID: tgItemA, tgAsk: tgAsk{Account: st.Account, Since: st.Since, Kind: "text"}}
+	if _, code := tgSend(ctx, ask, []byte("auto")); code != "stale" {
+		t.Fatalf("new account accepted automatic: %s", code)
+	}
+	ask.Manual = true
+	if mid, code := tgSend(ctx, ask, []byte("first")); code != "" || mid != 42 {
+		t.Fatalf("new account inherited legacy receipt: %d, %s", mid, code)
+	}
+	ask.ResendID = tgCopy
+	for range 2 {
+		if mid, code := tgSend(ctx, ask, []byte("again")); code != "" || mid != 99 {
+			t.Fatalf("intentional copy: %d, %s", mid, code)
+		}
+	}
+	tgTestDo(t, tgAsk{Do: "switch", Account: "123"})
+	if first := tgWaitState(t, "on"); first.Account != "123" || first.Since <= st.Since || !first.Settings.Auto {
+		t.Fatalf("switch: %+v", first)
+	}
+	if _, code := tgSend(ctx, old, []byte("stale")); code != "stale" {
+		t.Fatalf("old generation accepted: %s", code)
+	}
+	tgTestDo(t, tgAsk{Do: "switch", Account: "456"})
+	ask.Since = tgWaitState(t, "on").Since
+	if mid, code := tgSend(ctx, ask, []byte("retry")); code != "" || mid != 99 {
+		t.Fatalf("resend not durable: %d, %s", mid, code)
+	}
+	lookup.Account = "456"
+	st = tgTestDo(t, lookup)
+	if (*st.Sent)[tgItemA] != 42 {
+		t.Fatal("resend replaced original receipt")
+	}
+	b, _ := os.ReadFile(log)
+	if strings.Count(string(b), "\n") != 2 {
+		t.Fatalf("sent %q", b)
+	}
+	settings := st.Settings
+	settings.Paused, settings.Limit, settings.Excluded = true, 100, []string{"Mac_123"}
+	configure := tgAsk{Do: "settings", Account: "456", Settings: &settings}
+	tgTestDo(t, configure)
+	if _, code := tgSend(ctx, ask, []byte("paused")); code != "stale" {
+		t.Fatalf("manual while paused: %s", code)
+	}
+	settings.Paused = false
+	if resumed := tgTestDo(t, configure); resumed.Since <= st.Since {
+		t.Fatal("resume did not change generation")
+	} else {
+		settings.Auto = true
+		enabled := tgTestDo(t, configure)
+		if enabled.Since <= resumed.Since {
+			t.Fatal("reenabling did not change generation")
+		}
+		settings.Screenshots = false
+		filtered := tgTestDo(t, configure)
+		settings.Screenshots = true
+		if tgTestDo(t, configure).Since <= filtered.Since {
+			t.Fatal("enabling screenshots would collect old captures")
+		}
+	}
+	st = tgTestDo(t, tgAsk{Do: "enable", AppID: 54321, AppHash: strings.Repeat("a", 32)})
+	if st.AppID != 54321 || !st.Adding || st.Account != "" || len(st.Accounts) != 2 || st.Accounts[0].Valid || st.Accounts[1].Valid {
+		t.Fatalf("replacement: %+v", st)
+	}
+	b, _ = os.ReadFile(log + ".logout")
+	if !strings.Contains(string(b), "123\n") || !strings.Contains(string(b), "456\n") {
+		t.Fatal("not all sessions revoked")
+	}
+	st = tgTestLogin(t)
+	if !st.Settings.Auto || st.Settings.Limit != 100 || len(st.Settings.Excluded) != 1 || (*tgTestDo(t, lookup).Sent)[tgItemA] != 42 {
+		t.Fatalf("credentials lost settings or receipts: %+v", st)
+	}
+	st = tgTestDo(t, tgAsk{Do: "logout", Account: "456"})
+	if st.Account != "" || st.Accounts[1].Valid || st.Adding {
+		t.Fatalf("logout: %+v", st)
+	}
+	st = tgTestDo(t, tgAsk{Do: "remove", Account: "456"})
+	if len(st.Accounts) != 1 || st.Accounts[0].Account != "123" {
+		t.Fatalf("remove: %+v", st)
+	}
+}
+
+func TestTelegramReauthRequiresSelectedAccount(t *testing.T) {
+	tgTestPrimary(t)
+	tgRun.Lock()
+	tgSignedOutLocked()
+	tgRun.Unlock()
+	st := tgTestDo(t, tgAsk{Do: "status"})
+	if st.State != "signed-out" || st.Account != "123" || st.Accounts[0].Valid {
+		t.Fatalf("expired account lost: %+v", st)
+	}
+	tgTestDo(t, tgAsk{Do: "add", Account: "123"})
+	tgWaitState(t, "signed-out")
+	tgTestDo(t, tgAsk{Do: "phone", Phone: "+123"})
+	// The fake phone belongs to 456, not the selected profile.
+	st = tgTestDo(t, tgAsk{Do: "code", Code: "456"})
+	if st.State != "failed" || st.Error != "wrong-account" || st.Account != "123" || len(st.Accounts) != 1 {
+		t.Fatalf("wrong reauthentication identity: %+v", st)
+	}
+	tgTestDo(t, tgAsk{Do: "cancel"})
+	st = tgWaitState(t, "signed-out")
+	if st.Adding || st.Account != "123" || st.Accounts[0].Valid {
+		t.Fatalf("cancel resumed a revoked session: %+v", st)
+	}
+}
+
+func TestTelegramProgressStopAndIdentity(t *testing.T) {
+	tgTestPrimary(t)
+	ctx := context.Background()
+	ask := putAsk{ID: tgItemB, tgAsk: tgAsk{Account: "123", Since: 75, Kind: "text", Manual: true, ResendID: tgCopy}}
+	done := make(chan string, 1)
+	go func() { _, code := tgSend(ctx, ask, []byte("hold")); done <- code }()
+	deadline := time.Now().Add(5 * time.Second)
+	for tgSnapshot().Progress[tgItemB] != 47 {
+		if time.Now().After(deadline) {
+			t.Fatal("no progress for original item")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, code := tgSend(ctx, ask, []byte("second")); code != "busy" {
+		t.Fatalf("duplicate in flight: %q", code)
+	}
+	tgTestDo(t, tgAsk{Do: "stop", Account: "123", Item: tgItemB})
+	select {
+	case code := <-done:
+		if code != "cancelled" || len(tgSnapshot().Progress) != 0 {
+			t.Fatalf("stop: %s", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop missed intentional resend")
+	}
+	tgRun.Lock()
+	turn := tgRun.turn
+	tgRun.Unlock()
+	tgEvent(turn, "signed-in", map[string]any{"account": "999"})
+	if _, code := tgSend(ctx, ask, []byte("bad identity")); code != "stale" {
+		t.Fatalf("session mismatch: %q", code)
+	}
+}
+
+func TestTelegramV2BothHops(t *testing.T) {
+	tgTestPrimary(t)
+	defer putSeen.Store(putSeen.Swap(true))
+	socket := func(line string) map[string]any {
+		c, s := net.Pipe()
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		go servePutLocal(s)
+		if _, err := c.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		b, err := bufio.NewReader(c).ReadBytes('\n')
+		var m map[string]any
+		if err != nil || json.Unmarshal(b, &m) != nil || len(b) > tgReplyMax || strings.Contains(string(b), "api_hash") {
+			t.Fatal("invalid socket reply")
+		}
+		return m
+	}
+	for _, line := range []string{`{"op":"telegram","do":"disable"}`, `{"op":"telegram-send","kind":"file"}`} {
+		if m := socket(line); m["ok"] != false || m["error"] != "unknown-op" {
+			t.Fatalf("legacy request: %v", m)
+		}
+	}
+	if m := socket(`{"op":"telegram-v2","do":"status"}`); m["ok"] != true || m["adding"] != false || m["account"] != "123" {
+		t.Fatalf("status: %v", m)
+	}
+	for _, args := range []string{`"account":"123"`, `"since":75`, `"account":"123","since":74`} {
+		m := socket(`{"op":"telegram-send-v2","id":"` + tgItemB + `","kind":"file",` + args + `}`)
+		if m["ok"] != false || m["error"] != "stale" {
+			t.Fatalf("accepted missing or stale binding: %v", m)
+		}
+	}
+	items := make([]string, 100)
+	for i := range items {
+		items[i] = tgItemA
+	}
+	line, _ := json.Marshal(putAsk{Op: tgOp, tgAsk: tgAsk{Do: "lookup", Account: "123", Items: items}})
+	if m := socket(string(line)); m["ok"] != true || m["sent"] == nil {
+		t.Fatalf("lookup: %v", m)
+	}
+	if _, code := tgLookup(tgAsk{Account: "123", Items: append(items, tgItemA)}); code != "bad-args" {
+		t.Fatal("oversize lookup accepted")
+	}
+	h := newDirectHandler()
+	for _, path := range []string{"/v1/host/telegram", "/v1/host/telegram/send"} {
+		w := httptest.NewRecorder()
+		h.hostServe(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"do":"disable"}`)), "member")
+		if w.Code == 200 {
+			t.Fatal("accepted old tunnel op")
+		}
+	}
+	t.Setenv("MON_HOST", "1")
+	file := hostItem{ID: tgItemB, Token: strings.Repeat("a", 32), Name: "sample", Size: 2, From: "other"}
+	if os.MkdirAll(hostDir(), 0o700) != nil || tgWrite(filepath.Join(hostDir(), file.Token), []byte("hi")) != nil || hostSaveLocked([]hostItem{file}) != nil {
+		t.Fatal("host setup")
+	}
+	body := `{"op":"telegram-send-v2","id":"` + tgItemB + `","kind":"file","account":"123","since":75}` + "\n"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tgSendPath, strings.NewReader(body)))
+	if w.Code == 200 {
+		t.Fatal("public endpoint")
+	}
+	w = httptest.NewRecorder()
+	h.hostServe(w, httptest.NewRequest(http.MethodPost, tgSendPath, strings.NewReader(body)), "member")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"message_id":42`) {
+		t.Fatalf("hosted send: %s", w.Body.String())
 	}
 }

@@ -1,13 +1,12 @@
 // subnsub-telegram — the Shelf's way into Telegram's Saved Messages.
 //
-// out, the Mac app, keeps a Shelf of files, images and text. With "Save to
-// Telegram" on in its Shelf settings, the owner's primary helper
+// out, the Mac app, keeps a Shelf of files, images and text. With "Back Up
+// to Telegram" on in its Shelf settings, the owner's primary helper
 // (helper/go/telegram.go) runs this program and hands it each item, which it
 // sends to the chat with oneself: Telegram's Saved Messages. It is a Telegram
 // client of the owner's own — the owner's own api_id and api_hash, from
-// my.telegram.org, and the owner's own account, logged in by scanning a QR
-// code with Telegram on their phone. It sends to Saved Messages and asks
-// nothing else of the account: it reads no chat, no contact, no other dialog.
+// my.telegram.org, and the owner's own account, logged in by QR or phone.
+// It sends only to Saved Messages and reads no chat, contact or other dialog.
 //
 // It is a program of its own, which the primary helper downloads only when
 // the owner turns this on (user 2026-12-10), so the helper itself stays as
@@ -16,7 +15,7 @@
 // PROTOCOL: one JSON object per line on stdin, one per line on stdout. Each
 // request carries an id its answer repeats; events carry none.
 //
-//	{"id":1,"op":"status"}                    → {"id":1,"ok":true,"state":"signed-out|qr|password|signed-in","name":"…"}
+//	{"id":1,"op":"status"}                    → {"id":1,"ok":true,"state":"signed-out|qr|code|password|signed-in","name":"…"}
 //	{"id":2,"op":"login"}                     → {"id":2,"ok":true}, then events:
 //	    {"event":"qr","url":"tg://login?token=…","expires":<unix seconds>}  (again whenever it is renewed)
 //	    {"event":"password","hint":"…"}       the account has a cloud password
@@ -27,15 +26,24 @@
 //	{"id":5,"op":"logout"}                    → the session ended at Telegram, its file removed
 //	{"id":6,"op":"text","text":"…","item":"…"}           → sent as messages of at most 4096 characters each
 //	{"id":7,"op":"file","path":"…","name":"…","item":"…"} → sent as a file under that name, never compressed
+//	{"id":8,"op":"phone","phone":"…"}         → starts phone login instead of QR
+//	    {"event":"code","delivery":"app|sms|email|call|other","resend_at":<unix seconds, 0 if unavailable>}
+//	{"id":9,"op":"code","code":"…"}           → submit the phone or email code
+//	{"id":10,"op":"resend"}                   → another code event if Telegram allows it
+//	{"id":11,"op":"stop","item":"…"}          → cancel a pending text or file
+//	    {"event":"progress","item":"…","progress":0..100} during file upload
+//
+// Both signed-in responses carry account (decimal string), name, username,
+// masked phone and optionally avatar (base64 JPEG). Send replies include
+// message_id (first part for split text, 0 if Telegram supplied no ID).
 //
 // "item" is the Shelf item's id: one asked for again while it is being sent
 // waits for that send, and one sent already (or the parts of a text sent
 // already) is not sent again, for as long as this program runs. The helper
 // keeps the record across runs.
 //
-// A refusal is {"id":N,"ok":false,"error":"<code>"}: signed-out, busy,
-// no-login, wrong-password, flood, cancelled, bad-args, failed. stdin closing
-// (the helper is gone) ends the program.
+// A refusal is {"id":N,"ok":false,"error":"<code>"}; only fixed codes
+// cross the pipe, never RPC errors. stdin closing ends the program.
 //
 // FILES, in --dir (the helper's, 0700): app.json, {"api_id","api_hash"},
 // written by the helper; session.json, this program's, 0600 — the login. The
@@ -54,6 +62,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -63,8 +72,8 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
-	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/telegram/message"
+	"github.com/gotd/td/telegram/message/unpack"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -75,7 +84,7 @@ import (
 var version = "dev"
 
 const (
-	// A QR code not scanned in this long is given up.
+	// Bound the whole QR or phone login, including any 2FA wait.
 	loginWait = 10 * time.Minute
 	// The most UTF-16 code units Telegram takes in one message.
 	messageMax = 4096
@@ -96,6 +105,8 @@ type request struct {
 	Text     string `json:"text,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Name     string `json:"name,omitempty"`
+	Phone    string `json:"phone,omitempty"`
+	Code     string `json:"code,omitempty"`
 	Password string `json:"password,omitempty"`
 	Item     string `json:"item,omitempty"`
 }
@@ -115,6 +126,14 @@ func (o *writer) send(v map[string]any) {
 	defer o.mu.Unlock()
 	o.w.Write(append(b, '\n'))
 	o.w.Flush()
+}
+
+func (o *writer) reply(id int64, code string) {
+	v := map[string]any{"id": id, "ok": code == ""}
+	if code != "" {
+		v["error"] = code
+	}
+	o.send(v)
 }
 
 func main() {
@@ -139,38 +158,30 @@ func main() {
 	defer stop()
 	s := newShelf(*dir, keys, &writer{w: bufio.NewWriter(os.Stdout)})
 	if err := s.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, "subnsub-telegram:", err)
+		fmt.Fprintln(os.Stderr, "subnsub-telegram:", errCode(err))
 		os.Exit(1)
 	}
 }
 
 type shelf struct {
 	dir    string
-	keys   appKeys
 	out    *writer
 	client *telegram.Client
 	disp   tg.UpdateDispatcher
 
-	mu sync.Mutex
-	// The QR login under way, and whether it waits for the cloud password.
-	login    context.CancelFunc
-	password bool
-	// Moved on by every login started or ended: a login that ended does
-	// not speak for the one after it.
-	attempt int
-	// One item at a time: Saved Messages keeps the order the Shelf had, and
-	// Telegram's limits are met by one sender.
-	sending sync.Mutex
-	// Per Shelf item, how many of its messages are in Saved Messages (a
-	// file is one), under sending.
-	sent map[string]int
+	mu         sync.Mutex
+	login      *loginAttempt
+	epoch      uint64 // Invalidates status reads begun before login/cancel/logout.
+	loggingOut bool
+	queue      []*transfer
+	sent       sentItems // Accessed by one sender at a time, replaced on logout.
 }
 
 // The items remembered as sent, at most; past it the record starts again.
 const sentMax = 10000
 
 func newShelf(dir string, keys appKeys, out *writer) *shelf {
-	s := &shelf{dir: dir, keys: keys, out: out, disp: tg.NewUpdateDispatcher(), sent: map[string]int{}}
+	s := &shelf{dir: dir, out: out, disp: tg.NewUpdateDispatcher(), sent: sentItems{}}
 	s.client = telegram.NewClient(keys.ID, keys.Hash, telegram.Options{
 		SessionStorage: &session.FileStorage{Path: filepath.Join(dir, "session.json")},
 		UpdateHandler:  s.disp,
@@ -215,268 +226,276 @@ func (s *shelf) run(ctx context.Context) error {
 					// The helper is gone.
 					return nil
 				}
-				go s.handle(ctx, r)
+				s.handle(ctx, r)
 			}
 		}
 	})
 }
 
+// Admit requests in input order so cancel/stop cannot overtake the request
+// they refer to. Only the RPCs run asynchronously. Never hold mu across one.
 func (s *shelf) handle(ctx context.Context, r request) {
-	reply := func(v map[string]any) {
-		v["id"] = r.ID
-		s.out.send(v)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loggingOut {
+		s.out.reply(r.ID, "busy")
+		return
 	}
-	fail := func(code string) { reply(map[string]any{"ok": false, "error": code}) }
 	switch r.Op {
 	case "status":
-		st, err := s.client.Auth().Status(ctx)
-		if err != nil {
-			fail(errCode(err))
+		if a := s.login; a != nil {
+			s.out.send(map[string]any{"id": r.ID, "ok": true, "state": a.wait})
 			return
 		}
-		if st.Authorized && st.User != nil {
-			reply(map[string]any{"ok": true, "state": "signed-in", "name": userName(st.User)})
-			return
-		}
-		reply(map[string]any{"ok": true, "state": s.loginState()})
-	case "login":
-		if !s.startLogin(ctx) {
-			fail("busy")
-			return
-		}
-		reply(map[string]any{"ok": true})
-	case "password":
-		s.mu.Lock()
-		waiting := s.password
-		s.mu.Unlock()
-		if !waiting {
-			fail("no-login")
-			return
-		}
-		if r.Password == "" {
-			fail("bad-args")
-			return
-		}
-		_, err := s.client.Auth().Password(ctx, r.Password)
-		if err != nil {
-			if errors.Is(err, auth.ErrPasswordInvalid) || tgerr.Is(err, "PASSWORD_HASH_INVALID") {
-				fail("wrong-password")
-				return
-			}
-			fail(errCode(err))
-			return
-		}
-		s.mu.Lock()
-		s.password = false
-		s.mu.Unlock()
-		s.signedIn(ctx)
-		reply(map[string]any{"ok": true})
+		go s.status(ctx, r.ID, s.epoch)
+	case "login", "phone", "code", "resend", "password":
+		s.loginInput(ctx, r)
 	case "cancel":
 		s.endLogin()
-		reply(map[string]any{"ok": true})
+		s.out.reply(r.ID, "")
 	case "logout":
 		s.endLogin()
-		// Ended at Telegram too, so the session is gone from the account's
-		// devices, not only from this disk. One Telegram no longer knows is
-		// ended already.
-		if _, err := s.client.API().AuthLogOut(ctx); err != nil && !auth.IsUnauthorized(err) {
-			fail(errCode(err))
+		s.loggingOut = true
+		s.stop("")
+		go func() {
+			// gotd logs out all used DCs and stops persisting the session.
+			_, err := s.client.LogOut(ctx)
+			if err == nil {
+				if e := os.Remove(filepath.Join(s.dir, "session.json")); e != nil && !errors.Is(e, os.ErrNotExist) {
+					err = e
+				}
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.sent = sentItems{}
+			s.loggingOut = false
+			s.out.reply(r.ID, errCode(err))
+		}()
+	case "text", "file":
+		if (r.Op == "text" && strings.TrimSpace(r.Text) == "") || (r.Op == "file" && (r.Path == "" || r.Name == "")) {
+			s.out.reply(r.ID, "bad-args")
 			return
 		}
-		os.Remove(filepath.Join(s.dir, "session.json"))
-		reply(map[string]any{"ok": true})
-	case "text":
-		if strings.TrimSpace(r.Text) == "" {
-			fail("bad-args")
+		s.enqueue(ctx, r)
+	case "stop":
+		if r.Item == "" {
+			s.out.reply(r.ID, "bad-args")
 			return
 		}
-		s.sending.Lock()
-		err := s.sendText(ctx, r.Item, r.Text)
-		s.sending.Unlock()
-		if err != nil {
-			fail(errCode(err))
-			return
-		}
-		reply(map[string]any{"ok": true})
-	case "file":
-		if r.Path == "" || r.Name == "" {
-			fail("bad-args")
-			return
-		}
-		s.sending.Lock()
-		err := s.sendFile(ctx, r.Item, r.Path, r.Name)
-		s.sending.Unlock()
-		if err != nil {
-			fail(errCode(err))
-			return
-		}
-		reply(map[string]any{"ok": true})
+		s.stop(r.Item)
+		s.out.reply(r.ID, "")
 	default:
-		fail("bad-args")
+		s.out.reply(r.ID, "bad-args")
 	}
 }
 
-func (s *shelf) loginState() string {
+func (s *shelf) status(ctx context.Context, id int64, epoch uint64) {
+	st, err := s.client.Auth().Status(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case s.password:
-		return "password"
-	case s.login != nil:
-		return "qr"
+	case epoch != s.epoch:
+		s.out.reply(id, "cancelled")
+	case err != nil:
+		s.out.reply(id, errCode(err))
+	case st.Authorized && st.User != nil:
+		v := profile(st.User)
+		v["id"], v["ok"], v["state"] = id, true, "signed-in"
+		s.out.send(v)
+	default:
+		s.out.send(map[string]any{"id": id, "ok": true, "state": "signed-out"})
 	}
-	return "signed-out"
 }
 
-// startLogin shows QR codes until one is scanned, the login is cancelled or
-// loginWait passes. False while one is under way already.
-func (s *shelf) startLogin(ctx context.Context) bool {
-	s.mu.Lock()
-	if s.login != nil || s.password {
-		s.mu.Unlock()
-		return false
-	}
-	lctx, cancel := context.WithTimeout(ctx, loginWait)
-	s.login = cancel
-	s.attempt++
-	attempt := s.attempt
-	s.mu.Unlock()
-	current := func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.attempt == attempt
-	}
-	go func() {
-		defer cancel()
-		qr := qrlogin.NewQR(s.client.API(), s.keys.ID, s.keys.Hash, qrlogin.Options{Migrate: s.client.MigrateTo})
-		_, err := qr.Auth(lctx, qrlogin.OnLoginToken(s.disp), func(_ context.Context, t qrlogin.Token) error {
-			if current() {
-				s.out.send(map[string]any{"event": "qr", "url": t.URL(), "expires": t.Expires().Unix()})
-			}
-			return nil
-		})
-		s.mu.Lock()
-		if s.attempt != attempt {
-			// Ended (endLogin) or followed by another: that one speaks.
-			s.mu.Unlock()
+type transfer struct {
+	r      request
+	ids    []int64
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// queue[0] is the only active sender. Duplicates share its result (including
+// a cancellation); a queued item can be stopped without waiting for it.
+func (s *shelf) enqueue(ctx context.Context, r request) {
+	for _, job := range s.queue {
+		if r.Item != "" && job.r.Item == r.Item && job.ctx.Err() == nil {
+			job.ids = append(job.ids, r.ID)
 			return
 		}
-		s.login = nil
-		if err != nil && tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
-			s.password = true
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	job := &transfer{r: r, ids: []int64{r.ID}, ctx: ctx, cancel: cancel}
+	s.queue = append(s.queue, job)
+	if len(s.queue) == 1 {
+		go s.send(job, s.sent)
+	}
+}
+
+// An empty item is internal: logout stops everything in this session.
+func (s *shelf) stop(item string) {
+	for i := len(s.queue) - 1; i >= 0; i-- {
+		job := s.queue[i]
+		if item != "" && job.r.Item != item {
+			continue
 		}
-		waiting := s.password
-		s.mu.Unlock()
-		switch {
-		case err == nil:
-			s.signedIn(ctx)
-		case waiting:
-			hint := ""
-			if p, perr := s.client.API().AccountGetPassword(ctx); perr == nil {
-				hint = p.Hint
+		job.cancel()
+		if i != 0 {
+			s.queue = slices.Delete(s.queue, i, i+1)
+			for _, id := range job.ids {
+				s.out.reply(id, "cancelled")
 			}
-			s.out.send(map[string]any{"event": "password", "hint": hint})
-		case lctx.Err() != nil:
-			s.out.send(map[string]any{"event": "login-failed", "error": "cancelled"})
-		default:
-			s.out.send(map[string]any{"event": "login-failed", "error": errCode(err)})
 		}
-	}()
-	return true
+	}
 }
 
-// endLogin gives up a login under way, the QR codes and the wait for the
-// password alike.
-func (s *shelf) endLogin() {
+type receipt struct {
+	parts     int
+	messageID int // Link to the beginning of a split text, even after retry.
+}
+
+type sentItems map[string]receipt
+
+func (sent sentItems) note(item string, rec receipt) {
+	if item == "" || rec.parts == 0 {
+		return
+	}
+	if _, exists := sent[item]; !exists && len(sent) >= sentMax {
+		clear(sent)
+	}
+	sent[item] = rec
+}
+
+func (s *shelf) send(job *transfer, sent sentItems) {
+	r, ctx := job.r, job.ctx
+	rec := sent[r.Item]
+	err := ctx.Err()
+	if err == nil {
+		if r.Op == "text" {
+			err = s.sendText(ctx, r.Text, &rec)
+		} else if rec.parts == 0 {
+			rec, err = s.sendFile(ctx, r)
+		}
+		sent.note(r.Item, rec)
+	}
 	s.mu.Lock()
-	cancel := s.login
-	s.login = nil
-	s.password = false
-	s.attempt++
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	defer s.mu.Unlock()
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	job.cancel()
+	for _, id := range job.ids {
+		if err != nil {
+			s.out.reply(id, errCode(err))
+		} else {
+			s.out.send(map[string]any{"id": id, "ok": true, "message_id": rec.messageID})
+		}
+	}
+	s.queue = slices.Delete(s.queue, 0, 1)
+	if len(s.queue) != 0 {
+		go s.send(s.queue[0], s.sent)
 	}
 }
 
-func (s *shelf) signedIn(ctx context.Context) {
-	name := ""
-	if u, err := s.client.Self(ctx); err == nil {
-		name = userName(u)
+// Prefer Telegram's explicit random_id mapping. Short sent messages and
+// updateNewMessage are also common. An unrecognized successful response
+// must not cause another send just because no deep link was available.
+func messageID(updates tg.UpdatesClass) int {
+	var list []tg.UpdateClass
+	switch v := updates.(type) {
+	case *tg.Updates:
+		list = v.Updates
+	case *tg.UpdatesCombined:
+		list = v.Updates
+	case *tg.UpdateShort:
+		list = []tg.UpdateClass{v.Update}
 	}
-	s.out.send(map[string]any{"event": "signed-in", "name": name})
+	for _, u := range list {
+		if m, ok := u.(*tg.UpdateMessageID); ok {
+			return m.ID
+		}
+	}
+	id, _ := unpack.MessageID(updates, nil)
+	return id
 }
 
-func userName(u *tg.User) string {
-	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
-	if name == "" && u.Username != "" {
-		name = "@" + u.Username
-	}
-	return name
-}
-
-// sendText sends the parts of a text not sent already. Under sending.
-func (s *shelf) sendText(ctx context.Context, item, text string) error {
-	sender := message.NewSender(s.client.API())
+// sendText sends only the parts not acknowledged yet.
+func (s *shelf) sendText(ctx context.Context, text string, rec *receipt) error {
 	parts := pieces(text, messageMax)
-	for i := s.sentOf(item); i < len(parts); i++ {
-		err := retry(ctx, func() error {
-			_, err := sender.Self().Text(ctx, parts[i])
+	sender := message.NewSender(s.client.API())
+	for i := rec.parts; i < len(parts); i++ {
+		var updates tg.UpdatesClass
+		err := retry(ctx, func() (err error) {
+			updates, err = sender.Self().Text(ctx, parts[i])
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		s.note(item, i+1)
+		if rec.messageID == 0 {
+			rec.messageID = messageID(updates)
+		}
+		rec.parts++
 	}
 	return nil
 }
 
-func (s *shelf) sentOf(item string) int {
-	if item == "" {
-		return 0
-	}
-	return s.sent[item]
+type uploadProgress struct {
+	item string
+	out  *writer
+	mu   sync.Mutex // gotd confirms file parts concurrently and out of order.
+	last int
+	at   time.Time
 }
 
-func (s *shelf) note(item string, n int) {
-	if item == "" {
+func (p *uploadProgress) report(percent int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.at.IsZero() && (percent <= p.last || (percent < 100 && time.Since(p.at) < 250*time.Millisecond)) {
 		return
 	}
-	if len(s.sent) >= sentMax {
-		s.sent = map[string]int{}
-	}
-	s.sent[item] = n
+	p.last, p.at = percent, time.Now()
+	p.out.send(map[string]any{"event": "progress", "item": p.item, "progress": percent})
 }
 
-// sendFile sends the file at path as a document called name: a picture keeps
-// every pixel, as the Shelf has it.
-func (s *shelf) sendFile(ctx context.Context, item, path, name string) error {
-	if s.sentOf(item) > 0 {
-		return nil
+func (p *uploadProgress) Chunk(ctx context.Context, state uploader.ProgressState) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	up := uploader.NewUploader(s.client.API())
+	if state.Total > 0 && state.Uploaded > 0 {
+		// Keep 100 for the message acknowledgment, not just the last part.
+		p.report(min(99, int(100*state.Uploaded/state.Total)))
+	}
+	return nil
+}
+
+// Send as a document: a picture keeps every pixel, as the Shelf has it.
+func (s *shelf) sendFile(ctx context.Context, r request) (receipt, error) {
+	progress := &uploadProgress{item: r.Item, out: s.out}
+	progress.report(0)
+	up := uploader.NewUploader(s.client.API()).WithProgress(progress)
 	var file tg.InputFileClass
 	err := retry(ctx, func() (err error) {
-		file, err = up.FromPath(ctx, path)
+		file, err = up.FromPath(ctx, r.Path)
 		return err
 	})
 	if err != nil {
-		return err
+		return receipt{}, err
 	}
-	kind := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	kind := mime.TypeByExtension(strings.ToLower(filepath.Ext(r.Name)))
 	if kind == "" {
 		kind = "application/octet-stream"
 	}
 	sender := message.NewSender(s.client.API()).WithUploader(up)
-	err = retry(ctx, func() error {
-		_, err := sender.Self().Media(ctx, message.UploadedDocument(file).Filename(name).MIME(kind).ForceFile(true))
+	var updates tg.UpdatesClass
+	err = retry(ctx, func() (err error) {
+		updates, err = sender.Self().Media(ctx, message.UploadedDocument(file).Filename(r.Name).MIME(kind).ForceFile(true))
 		return err
 	})
-	if err == nil {
-		s.note(item, 1)
+	if err != nil {
+		return receipt{}, err
 	}
-	return err
+	progress.report(100)
+	return receipt{parts: 1, messageID: messageID(updates)}, nil
 }
 
 // pieces cuts text into parts of at most max UTF-16 code units, at the last
@@ -523,9 +542,12 @@ func pieces(text string, max int) []string {
 func retry(ctx context.Context, do func() error) error {
 	var err error
 	for i := 0; i < tries; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err = do()
 		d, flood := tgerr.AsFloodWait(err)
-		if !flood || d > floodMax {
+		if i == tries-1 || !flood || d > floodMax {
 			return err
 		}
 		select {
@@ -544,16 +566,22 @@ func errCode(err error) string {
 		return ""
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "cancelled"
+	case errors.Is(err, auth.ErrPasswordInvalid), tgerr.Is(err, "PASSWORD_HASH_INVALID"):
+		return "wrong-password"
+	case tgerr.Is(err, "PHONE_NUMBER_INVALID", "PHONE_NUMBER_BANNED", "PHONE_NUMBER_UNOCCUPIED", "PHONE_NUMBER_APP_SIGNUP_FORBIDDEN"):
+		return "bad-phone"
+	case tgerr.Is(err, "PHONE_CODE_INVALID", "PHONE_CODE_EMPTY", "EMAIL_CODE_INVALID", "CODE_INVALID"):
+		return "bad-code"
+	case tgerr.Is(err, "PHONE_CODE_EXPIRED", "PHONE_CODE_HASH_EMPTY", "EMAIL_CODE_EXPIRED", "CODE_EXPIRED", "EMAIL_VERIFY_EXPIRED"):
+		return "code-expired"
+	case errors.Is(err, auth.ErrCannotResend), tgerr.Is(err, "SEND_CODE_UNAVAILABLE", "SMS_CODE_CREATE_FAILED", "EMAIL_INSTALL_MISSING"):
+		return "no-delivery"
+	case tgerr.Is(err, "FILE_TOO_BIG", "FILE_PARTS_INVALID", "FILE_PART_TOO_BIG"):
+		return "too-large"
+	case tgerr.IsCode(err, 420), tgerr.Is(err, "PHONE_NUMBER_FLOOD", "PHONE_PASSWORD_FLOOD", "PEER_FLOOD", "FLOOD_WAIT", "FLOOD_PREMIUM_WAIT"):
+		return "flood"
 	case auth.IsUnauthorized(err):
 		return "signed-out"
-	}
-	if _, flood := tgerr.AsFloodWait(err); flood {
-		return "flood"
-	}
-	if e, ok := tgerr.As(err); ok && e.Type != "" {
-		// Telegram's own code (FILE_PARTS_INVALID, PEER_FLOOD, …), for the
-		// helper's log: it carries nothing of the account.
-		return "failed:" + e.Type
 	}
 	return "failed"
 }

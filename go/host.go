@@ -34,10 +34,10 @@ package main
 //
 //	POST /v1/host/sync
 //
-// and to the two that save the Shelf to Telegram (telegram.go):
+// and to the two that back up the Shelf to Telegram (telegram_wire.go):
 //
-//	POST /v1/host/telegram
-//	POST /v1/host/telegram/send?id=&kind=
+//	POST /v1/host/telegram-v2
+//	POST /v1/host/telegram-v2/send
 //
 // Any of the owner's Macs may ask for, put or take down any item: an item on
 // the Shelf is the same item on all of them.
