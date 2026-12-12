@@ -165,10 +165,25 @@ func TestHistoryArchiveSharesLinkedFile(t *testing.T) {
 	wrong := archive(harchA, 1, other)
 	part := archive(harchB, 1, data)
 	path := link()
+	// Android's shell user, unlike root on the very same disk, cannot
+	// create hard links. Check both copies survive independently there.
+	probe := filepath.Join(hostDir(), "link-probe")
+	err := os.Link(part, probe)
+	canShare := err == nil
+	if canShare {
+		if err := os.Remove(probe); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		t.Logf("checking separate copies: %v", err)
+	}
 	harchForget()
 	hostShareRound(t.Context(), nil)
-	if same(path, wrong) || !same(path, part) || harchListNow(t).Used != 2*size {
-		t.Fatal("expected one physical file for the matching pair and both logical archive parts")
+	if same(path, wrong) || same(path, part) != canShare || harchListNow(t).Used != 2*size {
+		t.Fatalf("wrong file identity or archive usage after restart (hard links: %v)", canShare)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("the link no longer serves the uploaded file")
 	}
 	if !hostDrop(hostIDA) {
 		t.Fatal("drop")
@@ -185,8 +200,8 @@ func TestHistoryArchiveSharesLinkedFile(t *testing.T) {
 	path = link()
 	part = archive(harchC, 1, data)
 	hostShareRound(t.Context(), map[int64]bool{size: true})
-	if !same(path, part) {
-		t.Fatal("file arriving after link was not shared")
+	if same(path, part) != canShare {
+		t.Fatalf("wrong file identity when History arrives last (hard links: %v)", canShare)
 	}
 	archive(harchC, 2, other)
 	hostShareRound(t.Context(), nil)
@@ -195,8 +210,8 @@ func TestHistoryArchiveSharesLinkedFile(t *testing.T) {
 	}
 	archive(harchC, 3, data)
 	hostShareRound(t.Context(), nil)
-	if !same(path, part) || harchClear("copies", 4) != "" {
-		t.Fatal("clearing the shared part")
+	if same(path, part) != canShare || harchClear("copies", 4) != "" {
+		t.Fatal("restoring and clearing the matching part")
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) || len(hostParts(t)) != 0 {
 		t.Fatal("clearing History lost the linked file or left temporary files")
