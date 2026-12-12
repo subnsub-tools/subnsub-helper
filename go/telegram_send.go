@@ -20,6 +20,16 @@ import (
 type tgReceipt struct {
 	Item      string `json:"item"`
 	MessageID int    `json:"message_id"`
+	Chat      string `json:"chat,omitempty"` // None: Saved Messages.
+}
+
+// Each chat has receipts of its own: an item kept in Saved Messages has not
+// been sent to a group, and one waiting for the first never goes to the other.
+func tgKey(chat, item string) string {
+	if chat == "" || chat == tgSelf {
+		return item
+	}
+	return chat + "/" + item
 }
 
 func tgSentPath(account string) string {
@@ -50,10 +60,10 @@ func tgImportSent(account string) error {
 
 func (r tgReceipt) record(sent map[string]int) {
 	id, _, _ := strings.Cut(r.Item, ":")
-	if _, exists := sent[id]; !exists {
-		sent[id] = r.MessageID
+	if _, exists := sent[tgKey(r.Chat, id)]; !exists {
+		sent[tgKey(r.Chat, id)] = r.MessageID
 	}
-	sent[r.Item] = r.MessageID
+	sent[tgKey(r.Chat, r.Item)] = r.MessageID
 }
 
 // A malformed or unreadable ledger is NOT an empty ledger. Keep the cache
@@ -111,6 +121,10 @@ func tgLookup(a tgAsk) (map[string]int, string) {
 	if tgRun.stopping || app == nil || a.Account == "" || a.Account != app.Active {
 		return nil, "stale"
 	}
+	chat := app.profile(a.Account).chat().ID
+	if a.Chat != "" && a.Chat != chat {
+		return nil, "stale"
+	}
 	sent, err := tgSentLocked(a.Account)
 	if err != nil {
 		return nil, "failed"
@@ -120,7 +134,7 @@ func tgLookup(a tgAsk) (map[string]int, string) {
 		if !sessLooksUUID(id) {
 			return nil, "bad-args"
 		}
-		if mid, ok := sent[strings.ToLower(id)]; ok {
+		if mid, ok := sent[tgKey(chat, strings.ToLower(id))]; ok {
 			result[id] = mid
 		}
 	}
@@ -179,6 +193,9 @@ func tgConfigure(a tgAsk) string {
 			f.stop()
 		}
 		return ""
+	}
+	if a.Do == "chat" {
+		return tgChoose(app, a)
 	}
 	s := a.Settings
 	if s == nil || s.Limit < 0 || s.Limit > 2048 || len(s.Excluded) > putMaxPeers {
@@ -239,6 +256,15 @@ func tgSend(ctx context.Context, ask putAsk, text []byte) (int, string) {
 	if settings.Paused || !ask.Manual && !settings.Auto {
 		return 0, "stale"
 	}
+	chat := profile.chat().ID
+	if ask.Chat == "" && chat != tgSelf {
+		// An Out! or a helper on the way from before the choice: it would
+		// say Saved Messages. Nothing goes to a chat it does not name.
+		return 0, "unknown-op"
+	}
+	if ask.Chat != "" && ask.Chat != chat {
+		return 0, "stale"
+	}
 	p := tgRun.proc
 	if p == nil || tgRun.st.State == "starting" {
 		return 0, "not-ready"
@@ -261,10 +287,15 @@ func tgSend(ctx context.Context, ask putAsk, text []byte) (int, string) {
 	if err != nil {
 		return 0, "failed"
 	}
-	if mid, ok := sent[key]; ok {
+	if mid, ok := sent[tgKey(chat, key)]; ok {
 		return mid, ""
 	}
 	req := map[string]any{"op": ask.Kind, "item": item}
+	receipt := tgReceipt{Item: key}
+	if chat != tgSelf {
+		req["chat"] = map[string]any{"id": chat, "hash": profile.Chat.Hash}
+		receipt.Chat = chat
+	}
 	switch ask.Kind {
 	case "text":
 		if len(text) == 0 || len(text) > tgTextMax || !utf8.Valid(text) {
@@ -321,7 +352,7 @@ func tgSend(ctx context.Context, ask putAsk, text []byte) (int, string) {
 		return 0, code
 	}
 	mid, _ := m["message_id"].(float64)
-	receipt := tgReceipt{Item: key, MessageID: int(mid)}
+	receipt.MessageID = int(mid)
 	if receipt.append(f.account) != nil {
 		p.receipts = nil
 		return 0, "failed"

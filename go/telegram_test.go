@@ -54,6 +54,7 @@ while IFS= read -r line; do
         printf '{"id":%s,"ok":false,"error":"cancelled"}\n' "$pending"
       fi
       printf '{"id":%s,"ok":true}\n' "$id" ;;
+    chats) printf '{"id":%s,"ok":true,"chats":[{"id":"channel-5","name":"Team","kind":"group","hash":"-9007199254740993"},{"id":"group-x"}]}\n' "$id" ;;
     logout) cat "$session" >> "$TG_FAKE_LOG.logout"; printf '{"id":%s,"ok":true}\n' "$id" ;;
     *) printf '{"id":%s,"ok":false,"error":"bad-args"}\n' "$id" ;;
   esac
@@ -367,6 +368,75 @@ func TestTelegramAccountTurnsAndReceipts(t *testing.T) {
 	st = tgTestDo(t, tgAsk{Do: "remove", Account: "456"})
 	if len(st.Accounts) != 1 || st.Accounts[0].Account != "123" {
 		t.Fatalf("remove: %+v", st)
+	}
+}
+
+func TestTelegramChosenChat(t *testing.T) {
+	log := tgTestPrimary(t)
+	ctx := context.Background()
+	st := tgTestDo(t, tgAsk{Do: "status"})
+	if st.Chat == nil || st.Chat.ID != tgSelf {
+		t.Fatalf("default chat: %+v", st.Chat)
+	}
+	choose := tgAsk{Do: "chat", Account: "123", Chat: "channel-5"}
+	if _, code := tgControl(ctx, choose); code != "stale" {
+		t.Fatalf("a chat never listed: %s", code)
+	}
+	listed := tgTestDo(t, tgAsk{Do: "chats", Account: "123", Query: "te"})
+	if b, _ := json.Marshal(listed); listed.Chats == nil || len(*listed.Chats) != 1 || strings.Contains(string(b), "hash") {
+		t.Fatalf("chats: %s", b)
+	}
+	if _, code := tgControl(ctx, tgAsk{Do: "chat", Account: "123"}); code != "unknown-op" {
+		t.Fatalf("no chat named: %s", code)
+	}
+	team := tgTestDo(t, choose)
+	if team.Chat.ID != "channel-5" || team.Chat.Name != "Team" || team.Since <= st.Since {
+		t.Fatalf("chosen: %+v", team)
+	}
+	ask := putAsk{ID: tgItemA, tgAsk: tgAsk{Account: "123", Since: team.Since, Kind: "text", Manual: true}}
+	if _, code := tgSend(ctx, ask, []byte("old out")); code != "unknown-op" {
+		t.Fatalf("sent to a chat the Mac did not name: %s", code)
+	}
+	ask.Chat = tgSelf
+	if _, code := tgSend(ctx, ask, []byte("wrong chat")); code != "stale" {
+		t.Fatalf("wrong chat: %s", code)
+	}
+	// tgItemA has a receipt in Saved Messages; the new chat starts empty.
+	lookup := tgAsk{Do: "lookup", Account: "123", Items: []string{tgItemA}}
+	if sent := *tgTestDo(t, lookup).Sent; len(sent) != 0 {
+		t.Fatalf("receipts of another chat: %v", sent)
+	}
+	ask.Chat = "channel-5"
+	for range 2 {
+		if mid, code := tgSend(ctx, ask, []byte("team")); code != "" || mid != 42 {
+			t.Fatalf("chosen chat: %d %s", mid, code)
+		}
+	}
+	b, _ := os.ReadFile(log)
+	if strings.Count(string(b), "\n") != 1 || !strings.Contains(string(b), `"chat":{"hash":"-9007199254740993","id":"channel-5"}`) {
+		t.Fatalf("the client was given %q", b)
+	}
+	if sent := *tgTestDo(t, lookup).Sent; sent[tgItemA] != 42 {
+		t.Fatalf("receipt: %v", sent)
+	}
+	// Read again from disk, and back to the first chat's own receipts.
+	tgRun.Lock()
+	tgRun.proc.receipts = nil
+	tgRun.Unlock()
+	if sent := *tgTestDo(t, lookup).Sent; sent[tgItemA] != 42 {
+		t.Fatalf("receipt on disk: %v", sent)
+	}
+	choose.Chat = tgSelf
+	if back := tgTestDo(t, choose); back.Chat.ID != tgSelf || back.Since <= team.Since {
+		t.Fatalf("back: %+v", back)
+	}
+	lookup.Chat = "channel-5"
+	if _, code := tgControl(ctx, lookup); code != "stale" {
+		t.Fatalf("lookup for a chat no longer chosen: %s", code)
+	}
+	lookup.Chat = tgSelf
+	if sent := *tgTestDo(t, lookup).Sent; len(sent) != 1 || sent[tgItemA] != 0 {
+		t.Fatalf("Saved Messages lost its receipts: %v", sent)
 	}
 }
 

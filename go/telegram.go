@@ -1,6 +1,7 @@
 package main
 
-// The Shelf saved to Telegram's Saved Messages by the primary helper. The
+// The Shelf saved to Telegram by the primary helper: to Saved Messages, or to
+// the chat the owner chose for the account (telegram_chats.go). The
 // Telegram client is a separate program (helper/telegram), published in this
 // helper's release and fetched only on demand. Its credentials and session
 // never go on a command line. MON_TELEGRAM_BIN selects a test client.
@@ -357,6 +358,7 @@ type tgProc struct {
 	authBusy bool
 	owner    string
 	receipts map[string]int
+	chats    map[string]tgPeer // The chats listed so far, for the one picked.
 	lines    chan []byte
 	mu       sync.Mutex
 	next     int64

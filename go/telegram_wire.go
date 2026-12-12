@@ -41,6 +41,8 @@ type tgState struct {
 	Since    int64           `json:"since"`
 	Progress map[string]int  `json:"progress"`
 	Sent     *map[string]int `json:"sent,omitempty"`
+	Chat     *tgChat         `json:"chat,omitempty"`
+	Chats    *[]tgChat       `json:"chats,omitempty"`
 }
 
 type tgAsk struct {
@@ -58,6 +60,8 @@ type tgAsk struct {
 	Since    int64       `json:"since,omitempty"`
 	Manual   bool        `json:"manual,omitempty"`
 	ResendID string      `json:"resend_id,omitempty"`
+	Chat     string      `json:"chat,omitempty"` // tgSelf or a chat's ID, as listed.
+	Query    string      `json:"query,omitempty"`
 }
 
 func tgRefusal(code string) json.RawMessage {

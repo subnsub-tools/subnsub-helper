@@ -1,12 +1,13 @@
-// subnsub-telegram — the Shelf's way into Telegram's Saved Messages.
+// subnsub-telegram — the Shelf's way into Telegram.
 //
 // out, the Mac app, keeps a Shelf of files, images and text. With "Back Up
 // to Telegram" on in its Shelf settings, the owner's primary helper
 // (helper/go/telegram.go) runs this program and hands it each item, which it
-// sends to the chat with oneself: Telegram's Saved Messages. It is a Telegram
-// client of the owner's own — the owner's own api_id and api_hash, from
-// my.telegram.org, and the owner's own account, logged in by QR or phone.
-// It sends only to Saved Messages and reads no chat, contact or other dialog.
+// sends to Saved Messages, the chat with oneself, or to the one chat the owner
+// chose instead. It is a Telegram client of the owner's own — the owner's own
+// api_id and api_hash, from my.telegram.org, and the owner's own account,
+// logged in by QR or phone. It sends nowhere else. When the owner opens the
+// choice it lists the account's chats by name (chats.go); it keeps no message.
 //
 // It is a program of its own, which the primary helper downloads only when
 // the owner turns this on (user 2026-12-10), so the helper itself stays as
@@ -32,6 +33,11 @@
 //	{"id":10,"op":"resend"}                   → another code event if Telegram allows it
 //	{"id":11,"op":"stop","item":"…"}          → cancel a pending text or file
 //	    {"event":"progress","item":"…","progress":0..100} during file upload
+//	{"id":12,"op":"chats","query":"…"}        → {"id":12,"ok":true,"chats":[{"id","name","username","kind","hash"}]}
+//	    the chats this account can send to whose name matches, the latest first
+//
+// "text" and "file" take "chat":{"id":"…","hash":"…"}, as listed, and go to
+// Saved Messages without it.
 //
 // Both signed-in responses carry account (decimal string), name, username,
 // masked phone and optionally avatar (base64 JPEG). Send replies include
@@ -109,6 +115,8 @@ type request struct {
 	Code     string `json:"code,omitempty"`
 	Password string `json:"password,omitempty"`
 	Item     string `json:"item,omitempty"`
+	Chat     *chat  `json:"chat,omitempty"`
+	Query    string `json:"query,omitempty"`
 }
 
 // writer puts one JSON line at a time on stdout.
@@ -175,6 +183,10 @@ type shelf struct {
 	loggingOut bool
 	queue      []*transfer
 	sent       sentItems // Accessed by one sender at a time, replaced on logout.
+
+	listing sync.Mutex // Held while the chats are read, never with mu.
+	list    []chat
+	listed  time.Time
 }
 
 // The items remembered as sent, at most; past it the record starts again.
@@ -265,6 +277,7 @@ func (s *shelf) handle(ctx context.Context, r request) {
 					err = e
 				}
 			}
+			s.forgetChats()
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.sent = sentItems{}
@@ -276,7 +289,13 @@ func (s *shelf) handle(ctx context.Context, r request) {
 			s.out.reply(r.ID, "bad-args")
 			return
 		}
+		if _, ok := r.Chat.peer(); !ok {
+			s.out.reply(r.ID, "bad-args")
+			return
+		}
 		s.enqueue(ctx, r)
+	case "chats":
+		go s.chats(ctx, r)
 	case "stop":
 		if r.Item == "" {
 			s.out.reply(r.ID, "bad-args")
@@ -318,7 +337,7 @@ type transfer struct {
 // a cancellation); a queued item can be stopped without waiting for it.
 func (s *shelf) enqueue(ctx context.Context, r request) {
 	for _, job := range s.queue {
-		if r.Item != "" && job.r.Item == r.Item && job.ctx.Err() == nil {
+		if r.Item != "" && job.r.key() == r.key() && job.ctx.Err() == nil {
 			job.ids = append(job.ids, r.ID)
 			return
 		}
@@ -367,15 +386,15 @@ func (sent sentItems) note(item string, rec receipt) {
 
 func (s *shelf) send(job *transfer, sent sentItems) {
 	r, ctx := job.r, job.ctx
-	rec := sent[r.Item]
+	rec := sent[r.key()]
 	err := ctx.Err()
 	if err == nil {
 		if r.Op == "text" {
-			err = s.sendText(ctx, r.Text, &rec)
+			err = s.sendText(ctx, r, &rec)
 		} else if rec.parts == 0 {
 			rec, err = s.sendFile(ctx, r)
 		}
-		sent.note(r.Item, rec)
+		sent.note(r.key(), rec)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,13 +438,14 @@ func messageID(updates tg.UpdatesClass) int {
 }
 
 // sendText sends only the parts not acknowledged yet.
-func (s *shelf) sendText(ctx context.Context, text string, rec *receipt) error {
-	parts := pieces(text, messageMax)
+func (s *shelf) sendText(ctx context.Context, r request, rec *receipt) error {
+	to, _ := r.Chat.peer()
+	parts := pieces(r.Text, messageMax)
 	sender := message.NewSender(s.client.API())
 	for i := rec.parts; i < len(parts); i++ {
 		var updates tg.UpdatesClass
 		err := retry(ctx, func() (err error) {
-			updates, err = sender.Self().Text(ctx, parts[i])
+			updates, err = sender.To(to).Text(ctx, parts[i])
 			return err
 		})
 		if err != nil {
@@ -485,10 +505,11 @@ func (s *shelf) sendFile(ctx context.Context, r request) (receipt, error) {
 	if kind == "" {
 		kind = "application/octet-stream"
 	}
+	to, _ := r.Chat.peer()
 	sender := message.NewSender(s.client.API()).WithUploader(up)
 	var updates tg.UpdatesClass
 	err = retry(ctx, func() (err error) {
-		updates, err = sender.Self().Media(ctx, message.UploadedDocument(file).Filename(r.Name).MIME(kind).ForceFile(true))
+		updates, err = sender.To(to).Media(ctx, message.UploadedDocument(file).Filename(r.Name).MIME(kind).ForceFile(true))
 		return err
 	})
 	if err != nil {
@@ -576,6 +597,11 @@ func errCode(err error) string {
 		return "code-expired"
 	case errors.Is(err, auth.ErrCannotResend), tgerr.Is(err, "SEND_CODE_UNAVAILABLE", "SMS_CODE_CREATE_FAILED", "EMAIL_INSTALL_MISSING"):
 		return "no-delivery"
+	case tgerr.Is(err, "CHAT_WRITE_FORBIDDEN", "CHAT_ADMIN_REQUIRED", "CHAT_RESTRICTED", "CHAT_GUEST_SEND_FORBIDDEN", "CHAT_ID_INVALID",
+		"CHAT_SEND_PLAIN_FORBIDDEN", "CHAT_SEND_MEDIA_FORBIDDEN", "CHAT_SEND_DOCS_FORBIDDEN", "CHANNEL_PRIVATE", "CHANNEL_INVALID",
+		"PEER_ID_INVALID", "USER_ID_INVALID", "INPUT_USER_DEACTIVATED", "USER_IS_BLOCKED", "YOU_BLOCKED_USER", "USER_BANNED_IN_CHANNEL",
+		"PRIVACY_PREMIUM_REQUIRED", "ALLOW_PAYMENT_REQUIRED", "TOPIC_CLOSED"):
+		return "no-chat"
 	case tgerr.Is(err, "FILE_TOO_BIG", "FILE_PARTS_INVALID", "FILE_PART_TOO_BIG"):
 		return "too-large"
 	case tgerr.IsCode(err, 420), tgerr.Is(err, "PHONE_NUMBER_FLOOD", "PHONE_PASSWORD_FLOOD", "PEER_FLOOD", "FLOOD_WAIT", "FLOOD_PREMIUM_WAIT"):

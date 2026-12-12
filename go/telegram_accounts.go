@@ -52,6 +52,7 @@ type tgProfile struct {
 	tgAccount
 	Dir      string     `json:"dir"`
 	Settings tgSettings `json:"settings"`
+	Chat     *tgPeer    `json:"chat,omitempty"` // nil: Saved Messages.
 }
 
 // The original app.json is also the atomic commit point for a switch. A
@@ -195,7 +196,8 @@ func tgSnapshot() tgState {
 	for _, p := range app.Profiles {
 		st.Accounts = append(st.Accounts, p.tgAccount)
 		if p.Account == app.Active {
-			st.Settings = p.Settings
+			chat := p.chat()
+			st.Settings, st.Chat = p.Settings, &chat
 		}
 	}
 	for id, f := range tgRun.sending {
@@ -335,7 +337,7 @@ func tgEvent(turn int, ev string, m map[string]any) {
 func tgCode(v any) string {
 	code, _ := v.(string)
 	switch code {
-	case "busy", "bad-args", "bad-phone", "bad-code", "code-expired", "no-delivery", "wrong-password", "flood", "signed-out", "cancelled", "too-large", "failed":
+	case "busy", "bad-args", "bad-phone", "bad-code", "code-expired", "no-delivery", "wrong-password", "flood", "signed-out", "cancelled", "too-large", "no-chat", "failed":
 		return code
 	}
 	return "failed"
@@ -347,6 +349,7 @@ func tgControl(ctx context.Context, a tgAsk) (tgState, string) {
 	}
 	var code, warning string
 	var sent map[string]int
+	var chats []tgChat
 	switch a.Do {
 	case "status":
 		tgEnsure()
@@ -354,7 +357,9 @@ func tgControl(ctx context.Context, a tgAsk) (tgState, string) {
 		warning, code = tgChange(ctx, a, false)
 	case "lookup":
 		sent, code = tgLookup(a)
-	case "settings", "stop":
+	case "chats":
+		chats, code = tgChats(ctx, a)
+	case "settings", "stop", "chat":
 		code = tgConfigure(a)
 	case "login", "phone", "code", "resend", "password":
 		code = tgLogin(ctx, a)
@@ -370,6 +375,9 @@ func tgControl(ctx context.Context, a tgAsk) (tgState, string) {
 			return st, "stale"
 		}
 		st.Sent = &sent
+	}
+	if chats != nil {
+		st.Chats = &chats
 	}
 	return st, code
 }

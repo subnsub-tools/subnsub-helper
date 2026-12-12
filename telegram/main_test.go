@@ -109,6 +109,7 @@ func TestSafeErrors(t *testing.T) {
 		tgerr.New(400, "CODE_INVALID"):             "bad-code",
 		tgerr.New(400, "PHONE_CODE_EXPIRED"):       "code-expired",
 		tgerr.New(400, "FILE_TOO_BIG"):             "too-large",
+		tgerr.New(403, "CHAT_WRITE_FORBIDDEN"):     "no-chat",
 		auth.ErrCannotResend:                       "no-delivery",
 		auth.ErrPasswordInvalid:                    "wrong-password",
 		tgerr.New(420, "FLOOD_WAIT_123"):           "flood",
