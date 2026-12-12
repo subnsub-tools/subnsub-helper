@@ -451,6 +451,7 @@ func hostAcceptAs(id, name string, size int64, from string, body io.Reader, tick
 	if !moving {
 		hostDroppedMarkLocked(id, false)
 	}
+	hostShareKick(size)
 	return it, ""
 }
 

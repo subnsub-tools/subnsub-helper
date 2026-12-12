@@ -562,6 +562,7 @@ func runDirect(ctx context.Context) {
 		// And what this machine hosted while it was the primary goes to
 		// the one after it (host_move.go).
 		go runHostMove(pctx)
+		go runHostShare(pctx)
 		serveDirect(ctx, tc)
 		pcancel()
 		setDirectProbe(nil)

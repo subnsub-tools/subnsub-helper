@@ -604,7 +604,10 @@ func harchPutEntry(id string, raw []byte, from string, moved bool) ([]int, strin
 	// An empty file has nothing to send: it is kept as it is listed.
 	for n, p := range m.Parts {
 		if p.Size == 0 && !p.Have {
-			if f, err := os.OpenFile(harchPartFile(harchState.dir, id, n), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600); err == nil {
+			// A stale name may still share a hosted file. Never truncate it.
+			path := harchPartFile(harchState.dir, id, n)
+			os.Remove(path)
+			if f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
 				f.Close()
 				m.Parts[n].Have = true
 			}
@@ -816,6 +819,9 @@ func harchPutPart(id string, n int, size int64, body io.Reader, tick func()) str
 		m.Parts[n].Have = false
 		harchState.total -= size
 		return "failed"
+	}
+	if m.Parts[n].Kind == "file" {
+		hostShareKick(size)
 	}
 	return ""
 }

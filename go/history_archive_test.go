@@ -121,6 +121,88 @@ func harchForget() {
 	harchState.Unlock()
 }
 
+func TestHistoryArchiveSharesLinkedFile(t *testing.T) {
+	f := newPrimaryFixture(t)
+	hostReset(t)
+	f.primaryOn(t)
+	data := bytes.Repeat([]byte("z"), (64<<10)+3)
+	size := int64(len(data))
+	archive := func(id string, stamp float64, b []byte) string {
+		t.Helper()
+		parts := []harchPart{{Name: "report", Size: size, Kind: "file", Stamp: stamp}}
+		if _, code := harchPutRecord(t, id, harchRecord("copy", stamp, 1, false, "report", parts)); code != "" {
+			t.Fatal(code)
+		}
+		if code := harchPutBytes(t, id, 0, b); code != "" {
+			t.Fatal(code)
+		}
+		return harchPartFile(harchDir(), id, 0)
+	}
+	link := func() string {
+		t.Helper()
+		it, code := hostAccept(hostIDA, "report", size, "mac", bytes.NewReader(data), nil)
+		if code != "" {
+			t.Fatal(code)
+		}
+		return filepath.Join(hostDir(), it.Token)
+	}
+	same := func(x, y string) bool {
+		t.Helper()
+		a, err := os.Stat(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.Stat(y)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return os.SameFile(a, b)
+	}
+	// A link made after History kept the file. The same name, size and
+	// first block are not enough, even after restarting with both on disk.
+	other := bytes.Clone(data)
+	other[len(other)-1] = 'x'
+	wrong := archive(harchA, 1, other)
+	part := archive(harchB, 1, data)
+	path := link()
+	harchForget()
+	hostShareRound(t.Context(), nil)
+	if same(path, wrong) || !same(path, part) || harchListNow(t).Used != 2*size {
+		t.Fatal("expected one physical file for the matching pair and both logical archive parts")
+	}
+	if !hostDrop(hostIDA) {
+		t.Fatal("drop")
+	}
+	harchForget()
+	if a, got := harchDo(t, http.MethodGet, harchPartPath, url.Values{"id": {harchB}, "n": {"0"}}, nil); a.code != "" || !bytes.Equal(got, data) {
+		t.Fatal("dropping the link lost History's file")
+	}
+	if code := harchRemove([]string{harchB}); code != "" {
+		t.Fatal(code)
+	}
+	// The link arrives first. Changing or clearing History must never
+	// change the bytes at the URL, even with the very same part name.
+	path = link()
+	part = archive(harchC, 1, data)
+	hostShareRound(t.Context(), map[int64]bool{size: true})
+	if !same(path, part) {
+		t.Fatal("file arriving after link was not shared")
+	}
+	archive(harchC, 2, other)
+	hostShareRound(t.Context(), nil)
+	if same(path, part) {
+		t.Fatal("file changed in place still shared")
+	}
+	archive(harchC, 3, data)
+	hostShareRound(t.Context(), nil)
+	if !same(path, part) || harchClear("copies", 4) != "" {
+		t.Fatal("clearing the shared part")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) || len(hostParts(t)) != 0 {
+		t.Fatal("clearing History lost the linked file or left temporary files")
+	}
+}
+
 // The store: only a primary keeps anything; a record's parts are asked for
 // until they are kept; an older version of a record does not replace a newer
 // one; a record changed elsewhere keeps its parts; what is removed or cleared
