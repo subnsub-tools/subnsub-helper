@@ -168,13 +168,21 @@ func noteHandover() {
 	}
 }
 
+// sameInstalled says whether the file at the service's path is still the one
+// the update put there: the same file, and the same size and time. A file
+// system hands a removed file's number to the next file it makes, so a file
+// written there since can look like the same file by its number alone.
+func sameInstalled(now, installed os.FileInfo) bool {
+	return os.SameFile(now, installed) && now.Size() == installed.Size() && now.ModTime().Equal(installed.ModTime())
+}
+
 // restorePrevious puts the kept copy back under the service's name, unless
 // the file there is no longer the one the update put there. The copy stays.
 // A second name for the same file where the file system has those: its
 // signature has been read and is good, and nothing is written.
 func restorePrevious(self, prev string, installed os.FileInfo) error {
 	now, err := os.Stat(self)
-	if err != nil || !os.SameFile(now, installed) {
+	if err != nil || !sameInstalled(now, installed) {
 		return os.ErrInvalid
 	}
 	tmp := self + ".back"
