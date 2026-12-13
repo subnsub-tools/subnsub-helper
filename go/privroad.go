@@ -316,6 +316,8 @@ func runPrivRoads(ctx context.Context) {
 	tailnetHandlerInit()
 	live := map[string]*privListener{}
 	ports := map[string]int{}
+	warned := map[string]string{} // the last failure said for each road
+	fails := 0                    // checks in a row with a road that did not open
 	defer func() {
 		privRoads.Store(nil)
 		for _, l := range live {
@@ -331,14 +333,33 @@ func runPrivRoads(ctx context.Context) {
 				warnf("%s: off %s", l.net, l.ip)
 			}
 		}
+		for k := range warned {
+			if _, ok := want[k]; !ok {
+				delete(warned, k)
+			}
+		}
+		failed := false
 		for k, w := range want {
 			if live[k] != nil {
 				continue
 			}
-			if l := privListen(w.net, w.ip, ports[k]); l != nil {
-				live[k] = l
-				ports[k] = l.port
+			l, err := privListen(w.net, w.ip, ports[k])
+			if err != nil {
+				failed = true
+				if warned[k] != err.Error() {
+					warnf("%s: could not listen on %s: %v", w.net, w.ip, err)
+					warned[k] = err.Error()
+				}
+				continue
 			}
+			delete(warned, k)
+			live[k] = l
+			ports[k] = l.port
+		}
+		if failed {
+			fails++
+		} else {
+			fails = 0
 		}
 		roads := make([]transport.PrivateRoad, 0, len(live))
 		for _, l := range live {
@@ -361,15 +382,32 @@ func runPrivRoads(ctx context.Context) {
 		} else {
 			privRoads.Store(&roads)
 		}
-		if !sleepCtx(ctx, tailnetPoll) {
+		if !sleepCtx(ctx, privWait(fails)) {
 			return
 		}
 	}
 }
 
+// privRetry: how soon a road that did not open is tried again, before the
+// minute's check takes over. A network's program can report an address
+// before the system lets anything listen on it: Windows holds a new address
+// back while it checks that no other machine has it ("The requested address
+// is not valid in its context"), which kept a ZeroTier road shut until the
+// next minute.
+var privRetry = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second}
+
+// privWait is the pause after a check, the fails-th in a row with a road
+// that did not open.
+func privWait(fails int) time.Duration {
+	if fails <= 0 || fails > len(privRetry) {
+		return tailnetPoll
+	}
+	return privRetry[fails-1]
+}
+
 // privListen opens one road's port: the tailnet's, else the one it had,
 // else any, since the hello says which.
-func privListen(name string, ip netip.Addr, had int) *privListener {
+func privListen(name string, ip netip.Addr, had int) (*privListener, error) {
 	tries := []int{tailnetPort, 0}
 	if had != 0 && had != tailnetPort {
 		tries = []int{had, tailnetPort, 0}
@@ -382,8 +420,7 @@ func privListen(name string, ip netip.Addr, had int) *privListener {
 		}
 	}
 	if err != nil {
-		warnf("%s: could not listen on %s: %v", name, ip, err)
-		return nil
+		return nil, err
 	}
 	srv := &http.Server{
 		Handler:           tailnetServe,
@@ -398,7 +435,7 @@ func privListen(name string, ip netip.Addr, had int) *privListener {
 	go srv.Serve(ln)
 	port := ln.Addr().(*net.TCPAddr).Port
 	warnf("%s: answering on %s:%d", name, ip, port)
-	return &privListener{net: name, ip: ip, port: port, srv: srv}
+	return &privListener{net: name, ip: ip, port: port, srv: srv}, nil
 }
 
 // roadPath answers GET /v1/roadpath on another network's road: the way to

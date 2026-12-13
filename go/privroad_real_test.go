@@ -39,9 +39,9 @@ func TestPrivRealRoads(t *testing.T) {
 		t.Fatal("no road found")
 	}
 	for _, w := range want {
-		l := privListen(w.net, w.ip, 0)
-		if l == nil {
-			t.Fatalf("%s %s: no listener", w.net, w.ip)
+		l, err := privListen(w.net, w.ip, 0)
+		if err != nil {
+			t.Fatalf("%s %s: no listener: %v", w.net, w.ip, err)
 		}
 		t.Cleanup(func() { l.srv.Close() })
 		url := "http://" + net.JoinHostPort(w.ip.String(), strconv.Itoa(l.port))

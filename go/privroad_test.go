@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"subnsubmonitor/transport"
 
@@ -519,5 +520,30 @@ func TestRoadPathRefused(t *testing.T) {
 	privIsMine = func(netip.Addr) bool { return true }
 	if c, p := call(&f.peer, netEasyTier); c != 200 || p != (privPath{Net: netEasyTier, Why: "local"}) {
 		t.Errorf("local: %d %+v", c, p)
+	}
+}
+
+// A road that does not open is tried again after 2, 5, 10 and 20 seconds,
+// then at the minute's check; a check where every road opened waits the
+// minute.
+func TestPrivWait(t *testing.T) {
+	want := []time.Duration{tailnetPoll, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, tailnetPoll, tailnetPoll}
+	for fails, w := range want {
+		if got := privWait(fails); got != w {
+			t.Errorf("privWait(%d) = %v, want %v", fails, got, w)
+		}
+	}
+}
+
+// An address this machine does not have cannot be listened on: privListen
+// says why and opens nothing, which is what the loop retries on.
+func TestPrivListenRefused(t *testing.T) {
+	l, err := privListen("zerotier", netip.MustParseAddr("192.0.2.1"), 0)
+	if err == nil {
+		l.srv.Close()
+		t.Fatal("listened on 192.0.2.1, an address no machine has")
+	}
+	if l != nil {
+		t.Fatal("a listener came back with the error")
 	}
 }
