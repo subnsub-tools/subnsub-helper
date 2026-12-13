@@ -87,6 +87,15 @@ for target in linux/amd64 linux/arm64 linux/arm \
     # from Linux has.
     CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOARM="$goarm" \
       "$go" build -trimpath -buildvcs=false -ldflags="-s -w" -o "$bin" .
+    # macOS reads the Info.plist of a program outside an app bundle from the
+    # program itself, and the helper's (macos-info.plist) holds the reason
+    # macOS gives when it asks whether the helper may connect to devices on
+    # the local network. The Go linker cannot embed one: tools/infoplist
+    # does, before the binary is signed.
+    if [ "$os" = darwin ]; then
+        # GOOS and the rest empty: the tool runs here, whatever they say.
+        GOOS= GOARCH= GOARM= "$go" run ./tools/infoplist macos-info.plist "$bin" >/dev/null
+    fi
     printf '%-24s %6s KiB\n' "$target" "$(( $(wc -c < "$bin") / 1024 ))"
     # The Telegram client the primary helper downloads when the owner turns
     # on saving the Shelf to Telegram (telegram.go): a module of its own, so

@@ -81,6 +81,15 @@ have=$(openssl pkey -in "$work/key.pem" -pubout -outform DER 2>/dev/null | sha25
 [ -n "$have" ] && [ "$have" = "$want" ] || {
     echo "MACOS_SIGNING_KEY is not the key of $cert" >&2; exit 1; }
 root=$(openssl x509 -in "$cert" -outform DER | openssl dgst -sha1 -r | cut -d' ' -f1)
+# build.sh embeds macos-info.plist in the helper (tools/infoplist), and the
+# signature has to cover it: macOS takes the reason it gives when it asks
+# whether the helper may use the local network from there.
+plist_sum=$(sha256 "$here/macos-info.plist" | cut -d' ' -f1)
+case "$plist_sum" in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) [ ${#plist_sum} -eq 64 ] || plist_sum="" ;;
+  *) plist_sum="" ;;
+esac
+[ -n "$plist_sum" ] || { echo "cannot read $here/macos-info.plist" >&2; exit 1; }
 
 rc=${RCODESIGN:-}
 if [ -z "$rc" ]; then
@@ -119,6 +128,10 @@ for t in $targets $tg_targets; do
         grep -F 'designated' "$work/info" >&2 || true
         exit 1
     }
+    if [ "$id" = "$identifier" ] && ! grep -qF "Info (1): $plist_sum" "$work/info"; then
+        echo "$t: signed without macos-info.plist in it (not built by build.sh?)" >&2
+        exit 1
+    fi
     chmod 0755 "$work/$t"
     cat "$work/$t" > "$dist/$t"
     echo "signed $t: identifier \"$id\" and certificate root = H\"$root\""
