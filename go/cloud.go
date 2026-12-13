@@ -120,6 +120,18 @@ type cloudQuery struct {
 	Acct   string `json:"acct,omitempty"`
 	Ref    string `json:"ref,omitempty"`
 	Action string `json:"action,omitempty"`
+	// Svc and Region: which of a provider's services, and where, for those
+	// that have more than one (AWS: ec2, ls; Alibaba Cloud: ecs, sas).
+	Svc    string `json:"svc,omitempty"`
+	Region string `json:"region,omitempty"`
+	// What the readings of a whole account are asked with: where (Known:
+	// the regions the card found before), bill (Not: what it is not to
+	// count) and list (What, over Regions, From the From-th thing on).
+	Known   []string `json:"known,omitempty"`
+	Not     []string `json:"not,omitempty"`
+	What    string   `json:"what,omitempty"`
+	Regions []string `json:"regions,omitempty"`
+	From    int      `json:"from,omitempty"`
 	// Changes: what a change does, a set at a time, in order. The Firewalls
 	// card applies all it has staged with one press, and one passkey
 	// answers for all of them.
@@ -129,6 +141,8 @@ type cloudQuery struct {
 // cloudChange: rules added to one set of a key's account, others taken from it.
 type cloudChange struct {
 	Acct   string            `json:"acct"`
+	Svc    string            `json:"svc,omitempty"`
+	Region string            `json:"region,omitempty"`
 	Set    string            `json:"set"`
 	Kind   string            `json:"kind"`
 	Add    []json.RawMessage `json:"add,omitempty"`
@@ -159,17 +173,22 @@ type cloudProvider struct {
 	Name string
 	// Max: the keys of it kept here.
 	Max int
+	// PerMinute: readings of one account a minute, cloudPerMinute where 0.
+	// A card that reads region by region and service by service asks more.
+	PerMinute int
 	// Check: the fields as they must be (each trimmed, checked for shape,
 	// the secret parsed), the account they name (a key of the same account
 	// replaces the one kept), or why not.
 	Check func(f map[string]string) (clean map[string]string, account string, why string)
 	// Public: the fields the page is told, the secret never among them.
 	Public []string
-	// Read answers summary, firewall and detail.
+	// Read answers summary, firewall and detail, and where those have
+	// them, where, bill and list.
 	Read func(ctx context.Context, k cloudKey, q cloudQuery) any
-	// Change: one set's rules; Power: an instance's action.
+	// Change: one set's rules; Power: an instance's action (q's Ref and
+	// Action, and its Svc and Region where the provider has them).
 	Change func(ctx context.Context, k cloudKey, c cloudChange) map[string]any
-	Power  func(ctx context.Context, k cloudKey, ref, action string) map[string]any
+	Power  func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any
 }
 
 // cloudProviders: every provider this helper asks. One added here is
@@ -307,9 +326,8 @@ var cloudPace = struct {
 	at map[string][]time.Time
 }{at: map[string][]time.Time{}}
 
-// cloudTooOften: this account has been read cloudPerMinute times in the
-// last minute.
-func cloudTooOften(acct string, now time.Time) bool {
+// cloudTooOften: this account has been read most times in the last minute.
+func cloudTooOften(acct string, most int, now time.Time) bool {
 	cloudPace.Lock()
 	defer cloudPace.Unlock()
 	for k, ts := range cloudPace.at {
@@ -325,7 +343,7 @@ func cloudTooOften(acct string, now time.Time) bool {
 			cloudPace.at[k] = keep
 		}
 	}
-	if len(cloudPace.at[acct]) >= cloudPerMinute {
+	if len(cloudPace.at[acct]) >= most {
 		return true
 	}
 	cloudPace.at[acct] = append(cloudPace.at[acct], now)
@@ -398,7 +416,12 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 	if q.Op == "keys" {
 		return cloudKeysView()
 	}
-	if q.ID != "" || (q.Op != "summary" && q.Op != "firewall" && q.Op != "detail") {
+	switch q.Op {
+	case "summary", "firewall", "detail", "where", "bill", "list":
+	default:
+		return cloudFail("bad-request")
+	}
+	if q.ID != "" || len(q.Changes) > 0 {
 		return cloudFail("bad-request")
 	}
 	prov := cloudProviders[q.P]
@@ -409,7 +432,11 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 	if !ok {
 		return cloudFail("no-key")
 	}
-	if cloudTooOften(q.P+"/"+q.Acct, now) {
+	most := prov.PerMinute
+	if most <= 0 {
+		most = cloudPerMinute
+	}
+	if cloudTooOften(q.P+"/"+q.Acct, most, now) {
 		return cloudFail("too-often")
 	}
 	if !cloudSlot(ctx) {
@@ -547,13 +574,17 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 	if prov == nil {
 		return cloudFail("bad-request")
 	}
+	// what readings alone are asked with
+	if len(q.Known) > 0 || len(q.Not) > 0 || q.What != "" || len(q.Regions) > 0 || q.From != 0 {
+		return cloudFail("bad-request")
+	}
 	switch q.Op {
 	case "power":
 		if q.Acct == "" || q.Ref == "" || q.Action == "" || len(q.Changes) > 0 {
 			return cloudFail("bad-request")
 		}
 	case "change":
-		if len(q.Changes) == 0 || len(q.Changes) > cloudChangesMax || q.Acct != "" || q.Ref != "" || q.Action != "" {
+		if len(q.Changes) == 0 || len(q.Changes) > cloudChangesMax || q.Acct != "" || q.Ref != "" || q.Action != "" || q.Svc != "" || q.Region != "" {
 			return cloudFail("bad-request")
 		}
 	default:
@@ -594,7 +625,7 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 	cx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if q.Op == "power" {
-		return prov.Power(cx, keys[q.Acct], q.Ref, q.Action)
+		return prov.Power(cx, keys[q.Acct], q)
 	}
 	// One set after another, as the card staged them. A set that refused
 	// part of its changes is not sent the rest: what follows for it is
@@ -603,7 +634,8 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 	failed := map[string]bool{}
 	all := true
 	for i, ch := range q.Changes {
-		if failed[ch.Acct+"\n"+ch.Set] {
+		set := ch.Acct + "\n" + ch.Svc + "\n" + ch.Region + "\n" + ch.Set
+		if failed[set] {
 			results[i] = map[string]any{"ok": false, "error": "skipped"}
 			all = false
 			continue
@@ -613,7 +645,7 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 			r = cloudFail("refused")
 		}
 		if v, _ := r["ok"].(bool); !v {
-			failed[ch.Acct+"\n"+ch.Set] = true
+			failed[set] = true
 			all = false
 		}
 		results[i] = r

@@ -100,14 +100,20 @@ func init() {
 			if s == nil {
 				return cloudFail("bad-key-file")
 			}
+			if c.Svc != "" || c.Region != "" {
+				return cloudFail("bad-request")
+			}
 			return ociChange(ctx, s, c.Set, c.Kind, c.Add, c.Remove)
 		},
-		Power: func(ctx context.Context, k cloudKey, ref, action string) map[string]any {
+		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
 			s := ociSignerOf(k)
 			if s == nil {
 				return cloudFail("bad-key-file")
 			}
-			return ociPower(ctx, s, ref, action)
+			if q.Svc != "" || q.Region != "" {
+				return cloudFail("bad-request")
+			}
+			return ociPower(ctx, s, q.Ref, q.Action)
 		},
 	}
 }
@@ -412,7 +418,7 @@ func ociJSON(v any) ([]byte, error) {
 
 func ociRound(v float64, places int) float64 {
 	p := math.Pow(10, float64(places))
-	return math.Round(v*p) / p
+	return jsRound(v*p) / p
 }
 
 // ── reading ──
