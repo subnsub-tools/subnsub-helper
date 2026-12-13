@@ -27,6 +27,7 @@ while IFS= read -r line; do
   case "$op" in
     status|talk) printf '{"id":%s,"ok":true,"state":"signed-in","name":"Test","account":"%s"}\n' "$id" "$account" ;;
     dialogs) printf '{"event":"avatar","account":"9"}\n{"event":"message","chat":{"id":"user-2"}}\n{"id":%s,"ok":true,"dialogs":[],"more":false}\n' "$id" ;;
+    find) printf '{"event":"avatar","account":"%s","photo":"7","avatar":"c2hhcnA="}\n{"id":%s,"ok":true,"chats":[],"messages":[]}\n' "$account" "$id" ;;
     fetch)
       mkdir -p "$2/cache/d1"
       if test "$account" = 123; then printf 'a picture'; else printf 'other pic'; fi > "$2/cache/d1/a.jpg"
@@ -118,13 +119,29 @@ func tgTalkAll(t *testing.T, log string) {
 	if m := two.read(); m["event"] != "message" {
 		t.Fatal(m)
 	}
+	other.say(`{"id":6,"op":"find","query":"x"}`)
+	if m := other.read(); m["event"] != "avatar" || m["account"] != "456" || m["avatar"] != "c2hhcnA=" {
+		t.Fatal("chat account avatar event missing", m)
+	}
+	if m := other.read(); m["id"] != 6.0 || m["ok"] != true {
+		t.Fatal(m)
+	}
 	two.say(`{"id":7,"op":"status"}`)
 	if m := two.read(); m["id"] != 7.0 || m["state"] != "signed-in" || m["account"] != "123" {
 		t.Fatal(m)
 	}
 	other.say(`{"id":7,"op":"status"}`)
-	if m := other.read(); m["id"] != 7.0 || m["account"] != "456" {
-		t.Fatal("unrelated event or wrong account", m)
+	if m := other.read(); m["id"] != 7.0 || m["account"] != "456" || m["avatar"] != "c2hhcnA=" {
+		t.Fatal("unrelated event, wrong account or unpersisted avatar", m)
+	}
+	var savedAvatar string
+	for _, a := range tgSnapshot().Accounts {
+		if a.Account == "456" {
+			savedAvatar = a.Avatar
+		}
+	}
+	if savedAvatar != "c2hhcnA=" {
+		t.Fatalf("chat account avatar not persisted in snapshot: %q", savedAvatar)
 	}
 	// What is not the chats' is refused, as is a file of the primary's own.
 	for i, line := range []string{`{"id":1,"op":"logout"}`, `{"id":2,"op":"talk","on":false}`, `{"id":3,"op":"text","text":"x"}`,

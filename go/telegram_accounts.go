@@ -294,16 +294,50 @@ func tgAvatar(v any) string {
 
 // The client has the photo itself, after the placeholder in the sign-in.
 func tgPictureLocked(m map[string]any) {
-	app, proc := tgReadApp(), tgRun.proc
+	tgPictureForLocked(tgRun.proc, m)
+}
+
+func tgPictureForLocked(proc *tgProc, m map[string]any) []byte {
+	app := tgReadApp()
 	id, _ := m["account"].(string)
 	photo, _ := m["photo"].(string)
 	avatar := tgAvatar(m["avatar"])
-	if proc == nil || app == nil || id == "" || proc.owner != id || avatar == "" || len(photo) > 20 {
-		return
+	if proc == nil || app == nil || !tgAccountOK(id) || avatar == "" || len(photo) > 20 {
+		return nil
 	}
-	if p := app.profile(id); p != nil && p.Avatar != avatar {
+	p := app.profile(id)
+	if p == nil || !p.Valid {
+		return nil
+	}
+	switch {
+	case proc == tgRun.proc:
+		if proc.owner != id {
+			return nil
+		}
+	case tgRun.talk[id] == proc:
+		if p.Dir != filepath.Base(proc.dir) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	if p.Avatar != avatar || p.Photo != photo {
 		p.Avatar, p.Photo = avatar, photo
 		app.save() // Optional: the next run asks again.
+	}
+	line, _ := json.Marshal(map[string]any{"event": "avatar", "account": id, "photo": photo, "avatar": avatar})
+	return line
+}
+
+func tgAvatarEvent(proc *tgProc, turn int, m map[string]any) {
+	tgRun.Lock()
+	var line []byte
+	if !tgRun.stopping && (turn < 0 || turn == tgRun.turn && proc == tgRun.proc) {
+		line = tgPictureForLocked(proc, m)
+	}
+	tgRun.Unlock()
+	if line != nil {
+		tgTalkBroadcast(proc, line)
 	}
 }
 

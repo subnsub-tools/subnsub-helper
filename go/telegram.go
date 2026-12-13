@@ -426,6 +426,10 @@ func tgStart(bin, dir string, turn int) (*tgProc, error) {
 				continue
 			}
 			if ev, _ := m["event"].(string); ev != "" {
+				if ev == "avatar" {
+					tgAvatarEvent(p, turn, m)
+					continue
+				}
 				if turn >= 0 {
 					tgEvent(turn, ev, m)
 				} else if ev == "signed-out" {

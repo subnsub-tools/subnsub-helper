@@ -19,18 +19,23 @@ package main
 //	history {"chat","before","limit"}      → {"messages":[…],"more":bool}, the newest first
 //	find    {"query"}                      → {"chats":[…],"messages":[…]}, people, groups and messages
 //	findin  {"chat","query","before"}      → {"messages":[…],"more":bool}
+//	members {"chat","query"}               → {"members":[…]}, group participants matching query
 //	say     {"chat","text","reply","item"} → {"message_id","date"}; item is Telegram's random_id, so
 //	share   {"chat","path","name","text","reply","item","photo","w","h","seconds"}   none is sent twice
 //	edit    {"chat","message","text"}      delete {"chat","messages":[…],"all":bool}
+//	react   {"chat","message","emoji"}     forward {"chat","to","message","item"}
 //	read    {"chat","message"}             heard {"chat","message"}
+//	unread  {"chat","on":bool}             pin {"chat","on":bool}
+//	mute    {"chat","on":bool}             archive {"chat","on":bool}
 //	typing  {"chat"}                       online {"on":bool}
 //	fetch   {"chat","message","big":bool}  → {"path"}; big is the file itself, with progress events
 //	face    {"chat"}                       → {"path"}, the chat's picture
 //
-//	events: message, edited, deleted, read, typing, presence, reactions, muted, link, reload
+//	events: avatar, message, edited, deleted, read, typing, presence, reactions, muted, link, reload
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,20 +57,29 @@ const (
 
 // talkAsk is what only the chats ask for (request).
 type talkAsk struct {
-	Message  int    `json:"message,omitempty"`
-	Messages []int  `json:"messages,omitempty"`
-	Before   int    `json:"before,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
-	Reply    int    `json:"reply,omitempty"`
-	More     bool   `json:"more,omitempty"`
-	All      bool   `json:"all,omitempty"`
-	On       bool   `json:"on,omitempty"`
-	Big      bool   `json:"big,omitempty"`
-	Photo    bool   `json:"photo,omitempty"`
-	W        int    `json:"w,omitempty"`
-	H        int    `json:"h,omitempty"`
-	Seconds  int    `json:"seconds,omitempty"`
-	Thumb    string `json:"thumb,omitempty"`
+	Message  int           `json:"message,omitempty"`
+	Messages []int         `json:"messages,omitempty"`
+	Before   int           `json:"before,omitempty"`
+	Limit    int           `json:"limit,omitempty"`
+	Reply    int           `json:"reply,omitempty"`
+	More     bool          `json:"more,omitempty"`
+	All      bool          `json:"all,omitempty"`
+	On       bool          `json:"on,omitempty"`
+	Big      bool          `json:"big,omitempty"`
+	Photo    bool          `json:"photo,omitempty"`
+	W        int           `json:"w,omitempty"`
+	H        int           `json:"h,omitempty"`
+	Seconds  int           `json:"seconds,omitempty"`
+	Thumb    string        `json:"thumb,omitempty"`
+	To       string        `json:"to,omitempty"`
+	Emoji    string        `json:"emoji,omitempty"`
+	Mentions []talkMention `json:"mentions,omitempty"`
+}
+
+type talkMention struct {
+	User   string `json:"user"`
+	At     int    `json:"at"`
+	Length int    `json:"length"`
 }
 
 type talk struct {
@@ -210,6 +224,7 @@ func (t *talk) turn(ctx context.Context, r request) {
 		v := profile(st.User)
 		v["id"], v["ok"], v["state"] = r.ID, true, "signed-in"
 		t.s.out.send(v)
+		go t.s.picture(ctx, st.User)
 	}()
 }
 
@@ -235,12 +250,24 @@ func (t *talk) takes(ctx context.Context, r request) bool {
 		do = t.find
 	case "findin":
 		do = t.findIn
+	case "members":
+		do = t.members
 	case "edit":
 		do = t.edit
 	case "delete":
 		do = t.delete
+	case "react":
+		do = t.react
 	case "read":
 		do = t.read
+	case "unread":
+		do = t.unread
+	case "pin":
+		do = t.pin
+	case "mute":
+		do = t.mute
+	case "archive":
+		do = t.archive
 	case "heard":
 		do = t.heard
 	case "typing":
@@ -253,6 +280,9 @@ func (t *talk) takes(ctx context.Context, r request) bool {
 		do = t.face
 	case "say":
 		t.texts <- t.sending(ctx, r, t.say)
+		return true
+	case "forward":
+		t.texts <- t.sending(ctx, r, t.forward)
 		return true
 	case "share":
 		t.shares <- t.sending(ctx, r, t.share)
@@ -680,6 +710,64 @@ func (t *talk) page(ctx context.Context, got tg.MessagesMessagesClass, limit int
 	return map[string]any{"messages": t.messages(ctx, page.GetMessages(), true), "more": len(page.GetMessages()) >= limit}
 }
 
+func (t *talk) members(ctx context.Context, r request) (map[string]any, error) {
+	if r.Chat == nil {
+		return nil, errTalkArgs
+	}
+	to, err := t.target(r)
+	if err != nil {
+		return nil, errTalkArgs
+	}
+	const limit = 25
+	query := strings.TrimSpace(r.Query)
+	lower := strings.ToLower(query)
+	var users []tg.UserClass
+	if ch := inputChannel(to); ch != nil {
+		got, err := t.api().ChannelsGetParticipants(ctx, &tg.ChannelsGetParticipantsRequest{
+			Channel: ch,
+			Filter:  &tg.ChannelParticipantsSearch{Q: query},
+			Limit:   limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if p, ok := got.(*tg.ChannelsChannelParticipants); ok {
+			t.learn(p.Users, p.Chats)
+			users = p.Users
+		}
+	} else if kind, n := splitID(r.Chat.ID); kind == "group" {
+		got, err := t.api().MessagesGetFullChat(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		t.learn(got.Users, got.Chats)
+		users = got.Users
+	} else {
+		return nil, errTalkArgs
+	}
+	list := []talkChat{}
+	seen := map[int64]bool{}
+	for _, raw := range users {
+		u, ok := raw.(*tg.User)
+		if !ok || u.Deleted || seen[u.ID] {
+			continue
+		}
+		seen[u.ID] = true
+		c, ok := t.chat("user-" + strconv.FormatInt(u.ID, 10))
+		if !ok || c.Kind == "saved" || c.Kind == "service" || c.Name == "" {
+			continue
+		}
+		if lower != "" && !strings.Contains(strings.ToLower(c.Name), lower) && !strings.Contains(strings.ToLower(c.Username), lower) {
+			continue
+		}
+		list = append(list, c)
+		if len(list) >= limit {
+			break
+		}
+	}
+	return map[string]any{"members": list}, nil
+}
+
 func (t *talk) findIn(ctx context.Context, r request) (map[string]any, error) {
 	to, err := t.target(r)
 	query := strings.TrimSpace(r.Query)
@@ -783,6 +871,76 @@ func (t *talk) typing(ctx context.Context, r request) (map[string]any, error) {
 
 func (t *talk) online(ctx context.Context, r request) (map[string]any, error) {
 	_, err := t.api().AccountUpdateStatus(ctx, !r.On)
+	return nil, err
+}
+
+func (t *talk) unread(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	if err != nil {
+		return nil, errTalkArgs
+	}
+	_, err = t.api().MessagesMarkDialogUnread(ctx, &tg.MessagesMarkDialogUnreadRequest{
+		Unread: r.On,
+		Peer:   &tg.InputDialogPeer{Peer: to},
+	})
+	if err == nil {
+		t.reload("")
+	}
+	return nil, err
+}
+
+func (t *talk) pin(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	if err != nil {
+		return nil, errTalkArgs
+	}
+	_, err = t.api().MessagesToggleDialogPin(ctx, &tg.MessagesToggleDialogPinRequest{
+		Pinned: r.On,
+		Peer:   &tg.InputDialogPeer{Peer: to},
+	})
+	if err == nil {
+		t.reload("")
+	}
+	return nil, err
+}
+
+func (t *talk) mute(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	if err != nil {
+		return nil, errTalkArgs
+	}
+	var settings tg.InputPeerNotifySettings
+	if r.On {
+		settings.SetMuteUntil(math.MaxInt32)
+	} else {
+		settings.SetMuteUntil(0)
+	}
+	_, err = t.api().AccountUpdateNotifySettings(ctx, &tg.AccountUpdateNotifySettingsRequest{
+		Peer:     &tg.InputNotifyPeer{Peer: to},
+		Settings: settings,
+	})
+	if err == nil {
+		t.s.out.send(map[string]any{"event": "muted", "chat": r.Chat.ID, "on": r.On})
+	}
+	return nil, err
+}
+
+func (t *talk) archive(ctx context.Context, r request) (map[string]any, error) {
+	to, err := t.target(r)
+	t.mu.Lock()
+	self := t.self
+	t.mu.Unlock()
+	if err != nil || r.Chat.ID == "user-"+strconv.FormatInt(self, 10) || r.Chat.ID == "user-"+strconv.FormatInt(serviceUser, 10) {
+		return nil, errTalkArgs
+	}
+	folder := 0
+	if r.On {
+		folder = 1
+	}
+	_, err = t.api().FoldersEditPeerFolders(ctx, []tg.InputFolderPeer{{Peer: to, FolderID: folder}})
+	if err == nil {
+		t.reload("")
+	}
 	return nil, err
 }
 

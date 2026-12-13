@@ -274,6 +274,13 @@ func (s *shelf) picture(ctx context.Context, u *tg.User) {
 	if !ok {
 		return
 	}
+	s.picMu.Lock()
+	defer s.picMu.Unlock()
+	if s.picUser == u.ID && s.picID == photo.PhotoID && s.picData != "" {
+		s.out.send(map[string]any{"event": "avatar", "account": strconv.FormatInt(u.ID, 10),
+			"photo": strconv.FormatInt(photo.PhotoID, 10), "avatar": s.picData})
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	var data []byte
@@ -295,6 +302,7 @@ func (s *shelf) picture(ctx context.Context, u *tg.User) {
 		return
 	}
 	if v := avatar(data); v != "" {
+		s.picUser, s.picID, s.picData = u.ID, photo.PhotoID, v
 		s.out.send(map[string]any{"event": "avatar", "account": strconv.FormatInt(u.ID, 10),
 			"photo": strconv.FormatInt(photo.PhotoID, 10), "avatar": v})
 	}

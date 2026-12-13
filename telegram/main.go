@@ -197,6 +197,11 @@ type shelf struct {
 
 	talk *talk // With --chat or --talk only.
 
+	picMu   sync.Mutex
+	picUser int64
+	picID   int64
+	picData string
+
 	listing sync.Mutex // Held while the chats are read, never with mu.
 	list    []chat
 	listed  time.Time
@@ -301,6 +306,9 @@ func (s *shelf) handle(ctx context.Context, r request) {
 				}
 			}
 			s.forgetChats()
+			s.picMu.Lock()
+			s.picUser, s.picID, s.picData = 0, 0, ""
+			s.picMu.Unlock()
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.sent = sentItems{}

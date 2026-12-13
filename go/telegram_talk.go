@@ -83,8 +83,9 @@ var tgTalkToken = regexp.MustCompile(`^out-[0-9a-f]{32}$`)
 // What an Out! may ask. Everything else the client can do (signing in or out,
 // the backups' own sends) has its place in telegram_wire.go.
 var tgTalkOps = map[string]bool{
-	"status": true, "dialogs": true, "history": true, "find": true, "findin": true, "say": true, "share": true,
-	"edit": true, "delete": true, "read": true, "heard": true, "typing": true, "online": true, "fetch": true, "face": true, "stop": true,
+	"status": true, "dialogs": true, "history": true, "find": true, "findin": true, "members": true, "say": true, "share": true, "forward": true,
+	"edit": true, "delete": true, "react": true, "read": true, "unread": true, "pin": true, "mute": true, "archive": true,
+	"heard": true, "typing": true, "online": true, "fetch": true, "face": true, "stop": true,
 }
 
 // What happens in the chats, as opposed to a sign-in under way.
@@ -332,6 +333,10 @@ func tgTalkEvent(p *tgProc, ev string, line []byte) {
 	if !tgTalkEvents[ev] {
 		return
 	}
+	tgTalkBroadcast(p, line)
+}
+
+func tgTalkBroadcast(p *tgProc, line []byte) {
 	tgTalks.Lock()
 	defer tgTalks.Unlock()
 	var b []byte
@@ -496,7 +501,9 @@ func (k *tgTalker) portrait(m map[string]any) {
 	defer tgRun.Unlock()
 	if app := tgReadApp(); app != nil {
 		if p := app.profile(k.p.owner); p != nil && p.Avatar != "" && m["account"] == p.Account {
-			m["avatar"] = p.Avatar
+			if photo, _ := m["photo"].(string); photo == "" || p.Photo == "" || photo == p.Photo {
+				m["avatar"] = p.Avatar
+			}
 		}
 	}
 }
