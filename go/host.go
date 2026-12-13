@@ -94,11 +94,12 @@ const (
 	hostMaxItems  = 400
 	hostNameMax   = 200
 	// A transfer that has moved nothing for this long is over.
-	hostIdle     = time.Minute
-	hostDialWait = 25 * time.Second
-	hostHavePath = "/v1/host/have"
-	hostPutPath  = "/v1/host/put"
-	hostDropPath = "/v1/host/drop"
+	hostIdle        = time.Minute
+	hostDialWait    = 25 * time.Second
+	hostHavePath    = "/v1/host/have"
+	hostReservePath = "/v1/host/reserve"
+	hostPutPath     = "/v1/host/put"
+	hostDropPath    = "/v1/host/drop"
 )
 
 var (
@@ -148,9 +149,123 @@ var hostState struct {
 	// The puts still arriving, by item: a drop marks them, so that bytes
 	// which land after it are not kept.
 	arriving map[string][]*hostPut
+	// Tokens reserved ahead of an arriving put so out can copy the link at
+	// once while the bytes follow in the background.
+	reserved map[string]*hostReservation
 }
 
 type hostPut struct{ dropped bool }
+
+type hostReservation struct {
+	id      string
+	token   string
+	name    string
+	size    int64
+	expires time.Time
+	ready   chan struct{}
+	closed  bool
+}
+
+func (r *hostReservation) finishLocked() {
+	if !r.closed {
+		r.closed = true
+		close(r.ready)
+	}
+}
+
+func hostSweepReservationsLocked(now time.Time) {
+	for id, r := range hostState.reserved {
+		if now.After(r.expires) && len(hostState.arriving[id]) == 0 {
+			r.finishLocked()
+			delete(hostState.reserved, id)
+		}
+	}
+}
+
+// hostReserve allocates an item's token before its bytes travel so out can put
+// the link on the clipboard immediately while uploading in the background.
+func hostReserve(id, name string, size int64) (hostItem, string) {
+	if hostOff() {
+		return hostItem{}, "off"
+	}
+	if !primaryIsPrimary() {
+		return hostItem{}, "not-primary"
+	}
+	dir := hostDir()
+	if dir == "" || !hostIDRE.MatchString(id) || size <= 0 {
+		return hostItem{}, "bad-args"
+	}
+	if it, ok := hostFind(id); ok {
+		return it, ""
+	}
+	most := hostMaxBytes()
+	if size > most {
+		return hostItem{}, "full"
+	}
+	now := time.Now()
+	clean := hostName(name)
+	hostState.Lock()
+	defer hostState.Unlock()
+	hostSweepLocked()
+	hostSweepReservationsLocked(now)
+	if r, ok := hostState.reserved[id]; ok {
+		if r.size == size {
+			r.name = clean
+			r.expires = now.Add(2 * time.Minute)
+			return hostItem{ID: id, Token: r.token, Name: clean, Size: size}, ""
+		}
+		r.finishLocked()
+		delete(hostState.reserved, id)
+	}
+	list := hostLoadLocked()
+	var used int64
+	for _, it := range list {
+		used += it.Size
+	}
+	var resBytes int64
+	var resN int
+	for rid, r := range hostState.reserved {
+		if len(hostState.arriving[rid]) == 0 {
+			resBytes += r.size
+			resN++
+		}
+	}
+	if len(list)+hostState.pendingN+resN >= hostMaxItems || size > most-used-hostState.pending-resBytes {
+		return hostItem{}, "full"
+	}
+	var tb [16]byte
+	if _, err := rand.Read(tb[:]); err != nil {
+		return hostItem{}, "failed"
+	}
+	token := hex.EncodeToString(tb[:])
+	if hostState.reserved == nil {
+		hostState.reserved = map[string]*hostReservation{}
+	}
+	hostState.reserved[id] = &hostReservation{
+		id:      id,
+		token:   token,
+		name:    clean,
+		size:    size,
+		expires: now.Add(2 * time.Minute),
+		ready:   make(chan struct{}),
+	}
+	return hostItem{ID: id, Token: token, Name: clean, Size: size}, ""
+}
+
+func hostPendingToken(token string) <-chan struct{} {
+	if !hostTokenRE.MatchString(token) || hostOff() {
+		return nil
+	}
+	hostState.Lock()
+	defer hostState.Unlock()
+	hostSweepReservationsLocked(time.Now())
+	for _, r := range hostState.reserved {
+		if hmac.Equal([]byte(r.token), []byte(token)) {
+			return r.ready
+		}
+	}
+	return nil
+}
 
 func hostDir() string {
 	dir := configDir()
@@ -347,9 +462,14 @@ func hostAcceptAs(id, name string, size int64, from string, body io.Reader, tick
 	}
 	hostState.Lock()
 	hostSweepLocked()
+	hostSweepReservationsLocked(time.Now())
 	if moving && hostWasDroppedLocked(id) {
 		hostState.Unlock()
 		return hostItem{}, "dropped"
+	}
+	var reservedToken string
+	if r := hostState.reserved[id]; r != nil && r.size == size {
+		reservedToken = r.token
 	}
 	list := hostLoadLocked()
 	var used int64
@@ -383,6 +503,10 @@ func hostAcceptAs(id, name string, size int64, from string, body io.Reader, tick
 		}
 		if len(left) == 0 {
 			delete(hostState.arriving, id)
+			if r := hostState.reserved[id]; r != nil {
+				r.finishLocked()
+				delete(hostState.reserved, id)
+			}
 		} else {
 			hostState.arriving[id] = left
 		}
@@ -391,11 +515,19 @@ func hostAcceptAs(id, name string, size int64, from string, body io.Reader, tick
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return hostItem{}, "failed"
 	}
-	var tb [16]byte
-	if _, err := rand.Read(tb[:]); err != nil {
-		return hostItem{}, "failed"
+	token := reservedToken
+	if token != "" {
+		if _, err := os.Stat(filepath.Join(dir, ".part-"+token)); err == nil {
+			token = ""
+		}
 	}
-	token := hex.EncodeToString(tb[:])
+	if token == "" {
+		var tb [16]byte
+		if _, err := rand.Read(tb[:]); err != nil {
+			return hostItem{}, "failed"
+		}
+		token = hex.EncodeToString(tb[:])
+	}
 	part := filepath.Join(dir, ".part-"+token)
 	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -496,6 +628,10 @@ func hostDrop(id string) bool {
 	for _, p := range hostState.arriving[id] {
 		p.dropped = true
 	}
+	if r := hostState.reserved[id]; r != nil {
+		r.finishLocked()
+		delete(hostState.reserved, id)
+	}
 	// Whether here or not: a machine that was the primary may still be
 	// bringing it (host_move.go).
 	if primaryIsPrimary() {
@@ -543,6 +679,10 @@ func hostClear() {
 			p.dropped = true
 		}
 	}
+	for _, r := range hostState.reserved {
+		r.finishLocked()
+	}
+	hostState.reserved = nil
 	if dir := hostDir(); dir != "" {
 		if err := os.RemoveAll(dir); err != nil {
 			warnf("host: could not remove %s: %v", dir, err)
@@ -608,6 +748,16 @@ func hostedServe(w http.ResponseWriter, r *http.Request) {
 	}
 	token, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/s/"), "/")
 	it, ok := hostByToken(token)
+	if !ok {
+		if wait := hostPendingToken(token); wait != nil {
+			select {
+			case <-wait:
+				it, ok = hostByToken(token)
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
 	if !ok {
 		// Moved to the primary that came after this one (host_move.go). Not
 		// a permanent redirect: it may move again, and a browser keeps those.
@@ -852,6 +1002,36 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 			return
 		}
 		answer(map[string]string{"url": link})
+	case r.Method == http.MethodPost && r.URL.Path == hostReservePath:
+		size, err := strconv.ParseInt(q.Get("size"), 10, 64)
+		if err != nil || size <= 0 {
+			h.refuse(w, http.StatusBadRequest, "bad-args")
+			return
+		}
+		if _, ok := hostBase(); !ok {
+			h.refuse(w, http.StatusConflict, "no-tailnet")
+			return
+		}
+		it, code := hostReserve(id, q.Get("name"), size)
+		if code != "" {
+			status := http.StatusInternalServerError
+			switch code {
+			case "full":
+				status = http.StatusInsufficientStorage
+			case "bad-args":
+				status = http.StatusBadRequest
+			case "off", "not-primary":
+				status = http.StatusForbidden
+			}
+			h.refuse(w, status, code)
+			return
+		}
+		link, ok := hostURL(it)
+		if !ok {
+			h.refuse(w, http.StatusConflict, "no-tailnet")
+			return
+		}
+		answer(map[string]string{"url": link})
 	case r.Method == http.MethodPost && r.URL.Path == hostDropPath:
 		if !hostDrop(id) {
 			h.refuse(w, http.StatusInternalServerError, "failed")
@@ -1024,6 +1204,7 @@ func hostAvailable() bool {
 // an error means the primary did not answer.
 type hostRoad interface {
 	have(ctx context.Context, id string) (link, code string, err error)
+	reserve(ctx context.Context, id, name string, size int64) (link, code string, err error)
 	put(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
 	// move is put for an item this machine hosted as the primary (host_move.go).
 	move(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
@@ -1197,6 +1378,13 @@ func (t *hostTunnel) have(ctx context.Context, id string) (string, string, error
 	return t.do(ctx, http.MethodGet, hostHavePath, url.Values{"id": {id}}, nil, 0)
 }
 
+func (t *hostTunnel) reserve(ctx context.Context, id, name string, size int64) (string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, hostDialWait)
+	defer cancel()
+	q := url.Values{"id": {id}, "name": {name}, "size": {strconv.FormatInt(size, 10)}}
+	return t.do(ctx, http.MethodPost, hostReservePath, q, nil, 0)
+}
+
 func (t *hostTunnel) put(ctx context.Context, id, name string, size int64, body io.Reader) (string, string, error) {
 	q := url.Values{"id": {id}, "name": {name}, "size": {strconv.FormatInt(size, 10)}}
 	return t.do(ctx, http.MethodPost, hostPutPath, q, body, size)
@@ -1283,7 +1471,13 @@ func hostLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 				fail("not-hosted")
 				return
 			}
-			if putAnswer(c, map[string]any{"ok": true, "send": true}) != nil {
+			first := map[string]any{"ok": true, "send": true}
+			if resIt, rcode := hostReserve(id, name, ask.Size); rcode == "" {
+				if early, ok := hostURL(resIt); ok && early != "" {
+					first["url"] = early
+				}
+			}
+			if putAnswer(c, first) != nil {
 				return
 			}
 			var code string
@@ -1347,7 +1541,11 @@ func hostLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		fail("not-hosted")
 		return
 	}
-	if putAnswer(c, map[string]any{"ok": true, "send": true}) != nil {
+	first := map[string]any{"ok": true, "send": true}
+	if early, rcode, rerr := road.reserve(ctx, id, name, ask.Size); rerr == nil && rcode == "" && early != "" {
+		first["url"] = early
+	}
+	if putAnswer(c, first) != nil {
 		return
 	}
 	// No deadline over the whole transfer, which may be long; one over its

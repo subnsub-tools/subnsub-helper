@@ -42,6 +42,10 @@ func hostReset(t *testing.T) {
 		hostState.Lock()
 		hostState.pending, hostState.pendingN, hostState.swept = 0, 0, false
 		hostState.arriving = nil
+		for _, r := range hostState.reserved {
+			r.finishLocked()
+		}
+		hostState.reserved = nil
 		hostState.Unlock()
 		tailnetRoad.Store(nil)
 		tailnetSure.Store(false)
@@ -649,6 +653,18 @@ func (r *fakeHostRoad) have(ctx context.Context, id string) (string, string, err
 		return "", "not-hosted", nil
 	}
 	return r.link(id), "", nil
+}
+
+func (r *fakeHostRoad) reserve(ctx context.Context, id, name string, size int64) (string, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.down {
+		return "", "", io.ErrUnexpectedEOF
+	}
+	if r.refuse != "" {
+		return "", r.refuse, nil
+	}
+	return "http://primary.test:8126/s/" + id + "/" + name, "", nil
 }
 
 func (r *fakeHostRoad) put(ctx context.Context, id, name string, size int64, body io.Reader) (string, string, error) {

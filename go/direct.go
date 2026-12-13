@@ -718,6 +718,8 @@ func newDirectHandler() *directHandler {
 	// (firewall.go): reads, and the check from outside a page asks for.
 	h.mux.HandleFunc("/v1/firewall", h.firewallView)
 	h.mux.HandleFunc("/v1/firewall/check", h.firewallCheckStart)
+	// The cloud cards' readings (cloud.go), made here with a key kept here.
+	h.mux.HandleFunc("/v1/cloud", h.cloudRead)
 	// The way the browser's machine and this one reach each other on the
 	// tailnet, and the round trip (tsping.go): the tailnet road alone.
 	h.mux.HandleFunc("/v1/tsping", h.tailnetPing)
@@ -736,7 +738,7 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/command", "/v1/pty/in", "/v1/pty/resize", "/v1/pty/close", "/v1/files/put",
 		"/v1/screen/in", "/v1/screen/beat", "/v1/screen/close",
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done", "/v1/speed/up",
-		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath, tgPath, tgSendPath, "/v1/firewall/check":
+		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath, tgPath, tgSendPath, "/v1/firewall/check", "/v1/cloud":
 		if r.Method != http.MethodPost {
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 			return
@@ -965,6 +967,12 @@ func directCapsFor(r *http.Request) []string {
 				if firewallSupported() {
 					caps = append(caps, transport.CapFirewall)
 				}
+				// The cloud cards' keys and their providers (cloud.go):
+				// where a key is pinned, since a key is handed over and a
+				// change made by a signed command.
+				if loadTrust().sealed {
+					caps = append(caps, transport.CapCloud)
+				}
 				// The machine's screen (screen.go): the console's grant, to a
 				// browser on the list and not a portable copy, where a key is
 				// pinned. On a Mac, only where out is installed.
@@ -1088,7 +1096,13 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 	}
 	// The id is the signature's anchor and the replay guard's key; a command
 	// with none is not one that can be judged. Bounded like the relay bounds it.
-	if f.ID == "" || len(f.ID) > 40 || len(cmd.Cmd) > 2000 || len(cmd.Target) > 80 {
+	// A cloud command (cloud.go) carries a provider's key or a change with
+	// its approval, and is given the room for one.
+	cmdMax := 2000
+	if cmd.Kind == "cloud" || cmd.Kind == "cloud-key" {
+		cmdMax = cloudCmdMax
+	}
+	if f.ID == "" || len(f.ID) > 40 || len(cmd.Cmd) > cmdMax || len(cmd.Target) > 80 {
 		h.refuse(w, http.StatusBadRequest, "bad-frame")
 		return
 	}
@@ -1217,6 +1231,17 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 				} else {
 					res = consoleResult{ID: c.ID, Kind: "screen", Code: 0, Out: tok}
 				}
+			}
+		} else if c.Kind == "cloud" || c.Kind == "cloud-key" {
+			// The cloud cards' keys and changes (cloud.go): this road's
+			// alone, and not a portable copy's. A provider is asked over
+			// the internet and changes nothing on this machine, so the gate
+			// goes once the command is verified, as a terminal's does.
+			releaseCmd()
+			if clone != nil {
+				res = consoleResult{ID: c.ID, Kind: c.Kind, Code: -1, Error: "not-allowed"}
+			} else {
+				res = runCloudCommand(r.Context(), c)
 			}
 		} else if c.Kind == "files" {
 			// The Files tab (files.go): this road's alone, and bound to the

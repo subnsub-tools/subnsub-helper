@@ -28,6 +28,7 @@ This repository contains the Go helper (`go/`), the installation scripts (`insta
   - [Files](#files)
   - [Speed](#speed)
   - [Logins](#logins)
+  - [Cloud keys](#cloud-keys)
   - [Helper network](#helper-network)
   - [Pairing](#pairing)
 - [Supported providers](#supported-providers)
@@ -304,6 +305,16 @@ From helper 2026.12.13.2, a machine reports its firewall and the ports it listen
   - Windows: one PowerShell command reading `Get-NetFirewallProfile`, `Get-NetConnectionProfile` and the default route's adapter.
 - **`firewall-read on` (Linux, with sudo):** lets the helper of an account that is not root show the rules. Run it at the machine, from an SSH or local terminal: the helper's own Terminal and SSH run with no new privileges, so sudo does not work there. It sets up a fixed script owned by root (`/usr/local/libexec/subnsub-helper/firewall-read`) that reads ufw's status, firewalld's zones, the nftables and iptables rules and `ss`'s listening sockets, changes nothing, and takes no input but the account's number; a folder owned by root (`/var/lib/subnsub-helper/firewall/<uid>`) whose one file only that account may read; and a systemd path unit, with the template service it starts, that runs the script when that account's helper writes `firewall/ask` in its config directory, which it does when a page looks. Root runs its own script, never this helper's binary, which the account may replace. Without systemd the script runs once, and `firewall-read on` reads again. `firewall-read off` removes all of it, `firewall-read` alone says which is set, and `--user NAME` names another account.
 - **The check from the internet (`POST /v1/firewall/check`):** only when a page asks. The helper sends the relay's `/probe`, with the machine's token and its signature, the numbers of its TCP ports that listen beyond loopback and the tailnet: 40 at most, and never 25. The relay connects back to the address that request came from, and to no other, on those ports and no others, waits up to 3 seconds for each, and says which answered. It refuses an address that is not public, and allows one check every 15 seconds and 12 an hour per machine, and 60 an hour per account. The helper checks once over IPv4 and, where the machine has a global IPv6 address, once over IPv6; it does not check when the default route leaves through a tunnel, where the relay would be trying the tunnel's far end. The last result is kept in `firewall-check.json`, without the address.
+
+### Cloud keys
+
+From helper 2026.12.13.4, the dashboard's cloud cards keep their provider keys on the account's main helper, and every request to a provider is made by that helper (`cloud.go`, `cloud_oci.go`). Oracle Cloud is the first provider served this way. The page shows what the helper answers; it never holds a key, and no part of a key goes to the relay or to the site. It answers the browsers on `allowed-clients`, over the tunnel or the tailnet road, never through the relay, and only where a dashboard signing key is pinned. The hello reports `cloud`.
+
+- **Handing a key over (`cloud-key`):** a signed command carries the key once (`{"op":"add","p","name","f"}`), and the helper answers with an id. From then on the page names the key by that id and reads back only its public names (for Oracle Cloud: the tenancy, user, fingerprint and region), never the secret. A key for an account the helper already has replaces it. `{"op":"rm","id"}` forgets one. At most 6 Oracle Cloud keys, and 64 in all, are kept, in `cloud-keys.json` (mode `0600`).
+- **Reading (`POST /v1/cloud`):** `{"op":"keys"}` lists what is kept; `summary`, `firewall` and `detail` ask one key's account for its usage and instances, its security lists and network security groups with their ingress rules, or one instance. At most four requests to providers run at once, and one account is read at most 30 times a minute.
+- **Changing (`cloud`):** a signed command whose `q` is the request: rules added to or taken from firewalls (`change`, at most 24 sets, applied in order; a set that refused one change is not sent the rest), or an instance started, stopped or restarted, gently or at once (`power`). `q` holds the command's id, which may be used once. A change that adds any rule, and every power action, also needs the owner's passkey, asked on `approve.subnsub.com` over SHA-256 of the line `subnsub-cloud-ok-v1` and the hash of `q`, so one approval answers one request. Only a passkey pinned at this machine counts, not one a browser's key added from afar. Taking a rule away needs no passkey. A security list is written back only as read (`if-match` on its ETag), and never from an answer that was cut short or did not list its rules.
+- **Where requests go:** each provider's own API hosts, built from what the key names (an Oracle Cloud region is checked before it is put in a host name: `<service>.<region>.oraclecloud.com` or `<service>.<region>.oci.oraclecloud.com`), never across a redirect. A provider's error text is not passed on, only which kind of refusal it was.
+- **Both commands** come by the tunnel alone (refused as `tunnel-only` through the relay's mailbox) and are never a portable copy's or a delegated key's.
 
 ### Helper network
 
@@ -838,6 +849,7 @@ All state lives in `~/.config/subnsub-helper/` (mode `0700`; `%USERPROFILE%\.con
 | `probes.json`, `probes.key`, `probes-state.json` | Service probe definitions, target HMAC key, and rolling uptime buckets |
 | `metrics.d/`, `metrics.sock` | Custom metric definitions and the local Unix domain push socket |
 | `firewall/ask`, `firewall-check.json` | The file whose change asks `firewall-read`'s job to read the rules again (Linux), and the last check from the internet, without the address |
+| `cloud-keys.json` | On the main helper: the cloud cards’ provider keys and their names (mode `0600`) |
 | `serve.json` | The folders this helper serves on the tailnet: tailnet port, folder and local port |
 | `put-peers`, `put-seed`, `put.sock` | The owner's other Macs for out, the seed of the keys this Mac dials them from, and out's local socket (macOS) |
 | `mesh-peers`, `mesh-seed`, `mesh-carry`, `mesh.sock` | The owner's other computers this machine reaches and what each may ask here, the seed of the keys it dials them from and of its identity, the `carry` switch, and the local socket `nc` uses |

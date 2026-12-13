@@ -100,6 +100,11 @@ const (
 	// request over the direct roads only, never streamed and never sent to
 	// the relay.
 	TypeFirewall = "firewall"
+	// TypeCloud is a cloud provider's answer, asked by this machine with a
+	// key kept on it (cloud.go): the Dashboard's cloud cards' readings, in
+	// the shape the site's endpoints gave them. Served on request over the
+	// direct roads only, never streamed and never sent to the relay.
+	TypeCloud = "cloud"
 )
 
 // Limits are the byte ceilings per frame type, applied to the SERIALISED
@@ -121,6 +126,7 @@ var Limits = map[string]int{
 	TypeTailnet:  960 << 10,
 	TypeLogins:   256 << 10,
 	TypeFirewall: 256 << 10,
+	TypeCloud:    960 << 10,
 }
 
 // Capabilities a peer may announce or be granted. Each one is authorised on
@@ -203,6 +209,10 @@ const (
 	// (helper firewall.go), for the Security tab. Named to an allowlisted
 	// browser where the system's firewall is read.
 	CapFirewall = "firewall"
+	// CapCloud: the cloud cards' keys are kept on this machine and their
+	// providers asked from it (cloud.go): readings on /v1/cloud, changes
+	// and keys by the cloud and cloud-key commands.
+	CapCloud = "cloud"
 	// CapServe: the Demos tab may read the web pages this machine serves on
 	// its tailnet (Tailscale's serve config), serve a folder of its own on a
 	// port there, and stop one (helper serve.go) — the console's grant, as
