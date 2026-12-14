@@ -47,6 +47,7 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
   subnsub-helper sessions recent        list the newest coding-agent sessions here
   subnsub-helper sessions open --id ID  print one session's messages, a page at a time
   subnsub-helper sessions sync [on|off] show or set whether sessions go to the account archive
+  subnsub-helper approvals list         the permission questions agents started from the Dashboard have open
   subnsub-helper trust [KEY]            list, or add, a dashboard key allowed to command this machine
   subnsub-helper untrust KEY            stop accepting commands signed by that key
   subnsub-helper passkey [add|remove]   list, add or remove a passkey that may vouch for a browser's key
@@ -737,6 +738,11 @@ func main() {
 		warnf("       subnsub-helper sessions sync [on|off] [--dry-run] [--json]")
 		warnf("(reads the coding-agent sessions on this machine; the dashboard's fleet search runs the same verbs)")
 		os.Exit(2)
+
+	case "approvals":
+		// A coding agent's permission questions, answered from the
+		// Dashboard's Agents tab (approvals.go).
+		os.Exit(runApprovalsCLI(args[1:]))
 
 	case "temps":
 		// Nothing but the rows: on macOS the collector runs this and parses

@@ -765,6 +765,7 @@ subnsub-helper sessions search TEXT   Search local coding-agent session transcri
 subnsub-helper sessions recent        List recent coding-agent sessions on this machine
 subnsub-helper sessions open --id ID  Print messages from a session transcript (paginated)
 subnsub-helper sessions sync [on|off] Show or set transcript archiving (--dry-run to preview)
+subnsub-helper approvals list         List the permission questions open from agents the Dashboard started
 subnsub-helper trust [KEY]            List or add a trusted Ed25519 command-signing public key
 subnsub-helper untrust KEY            Remove a trusted command-signing public key
 subnsub-helper passkey [add LINE]     List or pin a passkey public key that may vouch for a browser's key
