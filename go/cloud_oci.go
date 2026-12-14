@@ -1191,8 +1191,9 @@ func ociTally(add, rm []string, out map[string]any) map[string]any {
 }
 
 // ociRefused: a refusal once part of a change was written: its kind, and
-// what became of each rule as far as it went (as functions/_lib/cloudep.js
-// told it: the counts above zero, and did).
+// what became of each rule as far as it went (as the site's
+// functions/_lib/cloudep.js told it until 2026-12-14: the counts above zero,
+// and did).
 func ociRefused(code string, add, rm []string) map[string]any {
 	o := map[string]any{"ok": false, "error": code}
 	t := ociTally(add, rm, map[string]any{})

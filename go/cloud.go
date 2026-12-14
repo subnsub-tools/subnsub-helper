@@ -23,8 +23,8 @@ package main
                           or detail. A browser on this machine's list may ask,
                           where a dashboard key is pinned; the answer is the
                           provider's, in the shape the site's endpoints gave
-                          (functions/_lib/cloudep.js), so the cards draw it
-                          as they did.
+                          (functions/_lib/cloudep.js, until 2026-12-14), so
+                          the cards draw it as they did.
      command cloud-key    { op: add, p, name, f } a key kept (one of the same
                           account replaces it), { op: rm, id } one forgotten.
      command cloud        { q, ok? }: a change, q the request (written into
@@ -445,7 +445,7 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 	defer func() { <-cloudSlots }()
 	c, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	return prov.Read(c, k, q)
+	return cloudPlainZero(prov.Read(c, k, q))
 }
 
 // ── the commands ───────────────────────────────────────────────────────
@@ -625,7 +625,7 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 	cx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if q.Op == "power" {
-		return prov.Power(cx, keys[q.Acct], q)
+		return cloudPlainZero(prov.Power(cx, keys[q.Acct], q))
 	}
 	// One set after another, as the card staged them. A set that refused
 	// part of its changes is not sent the rest: what follows for it is
@@ -648,7 +648,7 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 			failed[set] = true
 			all = false
 		}
-		results[i] = r
+		results[i] = cloudPlainZero(r).(map[string]any)
 	}
 	return map[string]any{"ok": all, "results": results}
 }

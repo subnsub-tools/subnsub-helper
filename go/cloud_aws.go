@@ -178,7 +178,7 @@ func awsRead(ctx context.Context, k cloudKey, q cloudQuery) any {
 	return cloudTold(out)
 }
 
-// ── what the site's endpoint did to every answer (functions/_lib/cloudep.js) ──
+// ── what the site's endpoints did to every answer (functions/_lib/cloudep.js, until 2026-12-14) ──
 
 var (
 	cloudOwnerRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
