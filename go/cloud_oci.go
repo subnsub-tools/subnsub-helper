@@ -224,6 +224,9 @@ func ociHost(service, region string) string {
 // as JSON; a POST or PUT with nothing sends an empty body, signed as one.
 func (s *ociSigner) call(ctx context.Context, method, service, pathQuery string, body any, extra map[string]string) ociRes {
 	atomic.AddInt32(&s.n, 1)
+	if service == "telemetry" && !cloudFreeTake("oci", 1) {
+		return ociRes{Fail: &ociFail{Error: "free-used"}}
+	}
 	if !ociRegionRe.MatchString(s.region) {
 		return ociRes{Fail: &ociFail{Error: "bad-request"}}
 	}

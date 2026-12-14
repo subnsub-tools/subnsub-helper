@@ -387,6 +387,9 @@ func (s *azS) take() bool {
 // read with refused there is a permission missing. ifMatch: a write's etag,
 // whose failed precondition (412) is a change made elsewhere.
 func (s *azS) call(method, u string, body any, side bool, ifMatch string) azR {
+	if strings.Contains(u, "/providers/Microsoft.Insights/metrics?") && !cloudFreeTake("az", 1) {
+		return azR{fail: cloudFreeOut()}
+	}
 	head := map[string]string{"authorization": "Bearer " + s.token, "accept": "application/json"}
 	if ifMatch != "" {
 		head["if-match"] = ifMatch

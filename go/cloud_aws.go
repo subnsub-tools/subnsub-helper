@@ -11,18 +11,17 @@ package main
 // The key is an IAM user's long-term one (AKIA…). Each request is signed
 // with its secret (Signature Version 4) and sent to AWS's own hosts alone
 // (ec2, monitoring, sts, rds, elasticloadbalancing, acm and
-// lightsail.<region>.amazonaws.com, ce.us-east-1, s3.us-east-1,
-// route53domains.us-east-1, route53 and cloudfront.amazonaws.com), the
+// lightsail.<region>.amazonaws.com, route53domains.us-east-1, route53 and cloudfront.amazonaws.com), the
 // region checked for its shape first, never across a redirect. AWS's own
 // error text is not passed on, only which kind of refusal it was; nor is the
 // account's number, only a mark made of it (awsWhose).
 //
+// Nothing asked here is charged for. What the account has cost is not read:
+// Cost Explorer takes USD 0.01 for each request. CloudWatch's requests come
+// out of a free allowance, and are counted (cloud_free.go).
+//
 // What is asked of the key, with no region (q.op):
 //   where   the regions one service (svc: ec2 or ls) has instances in
-//   bill    what the account has cost, this month and last (Cost Explorer,
-//           which charges USD 0.01 a request: the card asks with its switch
-//           on, and an account is read at most every 12 hours, whoever asks:
-//           cloud_awsbill.go)
 //   list    what else the account has, a kind at a time (cloud_awslist.go)
 // and of one service in one region (svc, region): summary, firewall,
 // detail, a change of one set's rules, an action asked of an instance
@@ -148,8 +147,6 @@ func awsRead(ctx context.Context, k cloudKey, q cloudQuery) any {
 	switch q.Op {
 	case "where":
 		out = awsWhere(ctx, key, q.Svc, q.Known, now)
-	case "bill":
-		out = awsBill(ctx, k, q.Not, now)
 	case "list":
 		out = awsList(ctx, key, q.What, q.Regions, q.From, now)
 	case "summary", "firewall", "detail":
@@ -324,7 +321,6 @@ func jsRound(v float64) float64 {
 
 func cloudR1(v float64) float64 { return jsRound(v*10) / 10 }
 func cloudR2(v float64) float64 { return jsRound(v*100) / 100 }
-func cloudR4(v float64) float64 { return jsRound(v*10000) / 10000 }
 
 // cloudPct: RFC 3986, as a query string is written and signed.
 func cloudPct(s string) string {
@@ -717,11 +713,11 @@ func (x *awsX) post(host, region, service string, headers map[string]string, bod
 		return awsResp{fail: cloudFail("unreachable")}
 	}
 	if n, e := strconv.ParseInt(res.Header.Get("content-length"), 10, 64); e == nil && n > awsBodyMax {
-		return awsResp{status: res.StatusCode, fail: cloudFail("refused")}
+		return awsResp{fail: cloudFail("refused")}
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, awsBodyMax+1))
 	if err != nil {
-		return awsResp{status: res.StatusCode, fail: cloudFail("unreachable")}
+		return awsResp{fail: cloudFail("unreachable")}
 	}
 	t := string(raw)
 	if len(raw) > awsBodyMax {
@@ -747,6 +743,9 @@ type awsQ struct {
 // answer's <Action>Response element, or the refusal (code: AWS's own name for
 // it, for telling one instance's refusals apart; it goes no further).
 func (x *awsX) query(api, action string, params map[string]string) awsQ {
+	if api == "monitoring" && !cloudFreeTake("aws", 1) {
+		return awsQ{fail: cloudFreeOut()}
+	}
 	a := awsAPI[api]
 	names := make([]string, 0, len(params))
 	for k := range params {
@@ -794,13 +793,10 @@ func awsDecode(s string) map[string]any {
 	return m
 }
 
-// took: AWS took the request and answered it, whether or not the answer could
-// be read; what it charges for, it has charged for.
 type awsJ struct {
 	data map[string]any
 	fail map[string]any
 	typ  string
-	took bool
 }
 
 // json: one call of an AWS JSON 1.1 API (target: its x-amz-target). The
@@ -810,16 +806,15 @@ func (x *awsX) json(host, region, service, target string, payload any) awsJ {
 	b, _ := ociJSON(payload)
 	body := string(b)
 	r := x.post(host, region, service, map[string]string{"content-type": "application/x-amz-json-1.1", "x-amz-target": target}, &body, "/", nil)
-	took := r.status >= 200 && r.status < 300
 	if r.fail != nil {
-		return awsJ{fail: r.fail, took: took}
+		return awsJ{fail: r.fail}
 	}
 	j := awsDecode(r.body)
-	if took {
+	if r.status >= 200 && r.status < 300 {
 		if j == nil {
-			return awsJ{fail: cloudFail("refused"), took: true}
+			return awsJ{fail: cloudFail("refused")}
 		}
-		return awsJ{data: j, took: true}
+		return awsJ{data: j}
 	}
 	t, _ := j["__type"].(string)
 	if t == "" {
@@ -832,15 +827,10 @@ func (x *awsX) json(host, region, service, target string, payload any) awsJ {
 	return awsJ{fail: cloudFail(awsRefusal(t, r.status))}
 }
 
-// rest: one GET of a REST API that answers in XML (S3's, Route 53's,
-// CloudFront's), which signs for us-east-1: the answer's element, named root.
-// S3 takes no request without the SHA-256 of its body among the headers.
+// rest: one GET of a REST API that answers in XML (Route 53's, CloudFront's),
+// which signs for us-east-1: the answer's element, named root.
 func (x *awsX) rest(host, service, path string, q map[string]string, root string) awsQ {
-	var h map[string]string
-	if service == "s3" {
-		h = map[string]string{"x-amz-content-sha256": sha256Hex("")}
-	}
-	r := x.post(host, "us-east-1", service, h, nil, path, q)
+	r := x.post(host, "us-east-1", service, nil, nil, path, q)
 	if r.fail != nil {
 		return awsQ{fail: r.fail}
 	}
@@ -1237,229 +1227,6 @@ func awsWhere(ctx context.Context, k awsKey, svc string, known []string, now tim
 		}
 	}
 	return map[string]any{"ok": true, "svc": svc, "captured_at": now.Unix(), "owner": owner, "regions": regions, "missed": missed, "open": open}
-}
-
-// ── the bill ──
-
-// a service as Cost Explorer names it, as people call it: the long names
-// cut to the short ones AWS uses elsewhere, and "Amazon" and "AWS" left off
-var awsShort = map[string]string{
-	"Amazon Elastic Compute Cloud - Compute": "EC2", "Amazon Elastic Compute Cloud": "EC2", "Amazon Simple Storage Service": "S3", "Amazon Relational Database Service": "RDS",
-	"Amazon Virtual Private Cloud": "VPC", "Amazon Elastic Load Balancing": "Load balancing", "AWS Key Management Service": "KMS", "Amazon Elastic File System": "EFS",
-	"Amazon Elastic Container Service": "ECS", "Amazon Elastic Container Service for Kubernetes": "EKS", "Amazon EC2 Container Registry (ECR)": "ECR",
-	"Amazon Simple Notification Service": "SNS", "Amazon Simple Queue Service": "SQS", "Amazon Simple Email Service": "SES", "AmazonCloudWatch": "CloudWatch",
-}
-var awsBrandRe = regexp.MustCompile(`^(?:Amazon|AWS)[ -]+`)
-var awsCurRe = regexp.MustCompile(`^[A-Z]{3}$`)
-
-func awsService(s string) string {
-	n := cloudCut(s, 80)
-	out, ok := awsShort[n]
-	if !ok {
-		out = n
-		if loc := awsBrandRe.FindStringIndex(n); loc != nil && loc[1] < len(n) && n[loc[1]] != ' ' && n[loc[1]] != '\t' {
-			out = n[loc[1]:]
-		}
-	}
-	if r := []rune(out); len(r) > 60 {
-		out = string(r[:60])
-	}
-	if out == "" {
-		return "—"
-	}
-	return out
-}
-
-type awsCost struct{ amount, last, same float64 }
-
-// What the account has cost since the first of last month, by service:
-// Cost Explorer's GetCostAndUsage, UnblendedCost, grouped by SERVICE, a day at
-// a time (on ce.us-east-1.amazonaws.com). The months are UTC's; the end is
-// exclusive, so tomorrow's date takes today in. An account with more than
-// three pages of days is read again a month at a time, without the days;
-// with pages left unread even so, it is refused rather than shown short.
-// paid: the requests AWS took, each of which it charges for.
-func awsCosts(x *awsX) (bill, refusal map[string]any, paid int) {
-	d := x.now.UTC()
-	y, m, today := d.Year(), d.Month(), d.Day()
-	first := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
-	before := time.Date(y, m-1, 1, 0, 0, 0, 0, time.UTC)
-	end := time.Date(y, m, today+1, 0, 0, 0, 0, time.UTC)
-	ask := map[string]any{
-		"TimePeriod": map[string]any{"Start": before.Format("2006-01-02"), "End": end.Format("2006-01-02")}, "Granularity": "DAILY",
-		"Metrics": []any{"UnblendedCost"}, "GroupBy": []any{map[string]any{"Type": "DIMENSION", "Key": "SERVICE"}},
-	}
-	pastDays := int(math.Round(first.Sub(before).Hours() / 24))
-	var (
-		by    map[string]*awsCost
-		order []string
-		days  []float64
-		past  []float64
-		cur   string
-	)
-	clear := func() {
-		by, order, days, past, cur = map[string]*awsCost{}, nil, make([]float64, today), make([]float64, pastDays), ""
-	}
-	take := func(from time.Time, name string, v float64, unit string) {
-		if from.Before(before) {
-			return
-		}
-		o := by[name]
-		if o == nil {
-			o = &awsCost{}
-			by[name] = o
-			order = append(order, name)
-		}
-		base := before
-		if !from.Before(first) {
-			base = first
-		}
-		at := int(math.Floor(from.Sub(base).Hours() / 24))
-		if cur == "" && unit != "" {
-			cur = unit
-		}
-		if !from.Before(first) {
-			o.amount += v
-			if at < len(days) {
-				days[at] += v
-			}
-		} else {
-			o.last += v
-			if at < today {
-				o.same += v
-			}
-			if at < len(past) {
-				past[at] += v
-			}
-		}
-	}
-	read := func(ask map[string]any, pages int) (bool, map[string]any) {
-		token := ""
-		for page := 0; page < pages; page++ {
-			a := ask
-			if token != "" {
-				a = map[string]any{}
-				for k, v := range ask {
-					a[k] = v
-				}
-				a["NextPageToken"] = token
-			}
-			r := x.json("ce.us-east-1.amazonaws.com", "us-east-1", "ce", "AWSInsightsIndexService.GetCostAndUsage", a)
-			if r.fail != nil && r.fail["error"] == "rate-limited" {
-				cloudPause(x.ctx, x.wait)
-				r = x.json("ce.us-east-1.amazonaws.com", "us-east-1", "ce", "AWSInsightsIndexService.GetCostAndUsage", a)
-			}
-			if r.took {
-				paid++
-			}
-			if r.fail != nil {
-				return false, r.fail
-			}
-			for _, t := range jArr(r.data["ResultsByTime"]) {
-				start := jStr(jObj(jObj(t)["TimePeriod"])["Start"])
-				from, err := time.Parse("2006-01-02", start)
-				if err != nil {
-					continue
-				}
-				for _, g := range jArr(jObj(t)["Groups"]) {
-					u := jObj(jObj(jObj(g)["Metrics"])["UnblendedCost"])
-					if u == nil {
-						continue
-					}
-					keys := jArr(jObj(g)["Keys"])
-					name := ""
-					if len(keys) > 0 {
-						name = jStr(keys[0])
-					}
-					unit := jStr(u["Unit"])
-					if !awsCurRe.MatchString(unit) {
-						unit = ""
-					}
-					take(from, awsService(name), jFin(u["Amount"]), unit)
-				}
-			}
-			token = jStr(r.data["NextPageToken"])
-			if len(token) > 8192 {
-				token = ""
-			}
-			if token == "" {
-				return false, nil
-			}
-		}
-		return true, nil
-	}
-	clear()
-	daily := true
-	more, fail := read(ask, 3)
-	if fail == nil && more {
-		clear()
-		daily = false
-		monthly := map[string]any{}
-		for k, v := range ask {
-			monthly[k] = v
-		}
-		monthly["Granularity"] = "MONTHLY"
-		more, fail = read(monthly, 2)
-	}
-	if fail != nil {
-		return nil, fail, paid
-	}
-	if more {
-		return nil, cloudFail("refused"), paid
-	}
-	sum := func(f func(*awsCost) float64) float64 {
-		t := 0.0
-		for _, n := range order {
-			t += f(by[n])
-		}
-		return t
-	}
-	if cur == "" {
-		cur = "USD"
-	}
-	bill = map[string]any{"amount": cloudR2(sum(func(o *awsCost) float64 { return o.amount })), "currency": cur, "last": cloudR2(sum(func(o *awsCost) float64 { return o.last }))}
-	if daily {
-		bill["same"] = cloudR2(sum(func(o *awsCost) float64 { return o.same }))
-	} else {
-		bill["same"] = nil
-	}
-	type line struct {
-		name string
-		o    *awsCost
-		r    float64
-	}
-	lines := []line{}
-	for _, n := range order {
-		if r := cloudR2(by[n].amount); r > 0 {
-			lines = append(lines, line{n, by[n], r})
-		}
-	}
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].r > lines[j].r })
-	top := []any{}
-	for i, l := range lines {
-		if i >= 14 {
-			break
-		}
-		t := map[string]any{"name": l.name, "amount": l.r, "last": cloudR2(l.o.last)}
-		if daily {
-			t["same"] = cloudR2(l.o.same)
-		} else {
-			t["same"] = nil
-		}
-		top = append(top, t)
-	}
-	bill["top"] = top
-	if daily {
-		dd, pp := make([]float64, len(days)), make([]float64, len(past))
-		for i, v := range days {
-			dd[i] = cloudR4(v)
-		}
-		for i, v := range past {
-			pp[i] = cloudR4(v)
-		}
-		bill["days"], bill["before"] = dd, pp
-	}
-	return bill, nil, paid
 }
 
 // awsBytes is a body for the tests to compare: JSON as the site wrote it.

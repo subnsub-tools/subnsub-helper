@@ -130,8 +130,9 @@ type cloudQuery struct {
 	Svc    string `json:"svc,omitempty"`
 	Region string `json:"region,omitempty"`
 	// What the readings of a whole account are asked with: where (Known:
-	// the regions the card found before), bill (Not: what it is not to
-	// count) and list (What, over Regions, From the From-th thing on).
+	// the regions the card found before) and list (What, over Regions, From
+	// the From-th thing on). Not: what a page from before 2026.12.14.9 asks
+	// for AWS's bill with, which is refused.
 	Known   []string `json:"known,omitempty"`
 	Not     []string `json:"not,omitempty"`
 	What    string   `json:"what,omitempty"`
@@ -314,10 +315,10 @@ func cloudKeysView() map[string]any {
 	}
 	sort.Strings(ps)
 	// marks: a key's mark may be named, in a reading and to forget it, and
-	// keep is known. once: an AWS account's bill is read once for every
-	// browser (cloud_awsbill.go), and no figure of AWS's is asked with
-	// GetMetricData, so a key needs no right to it.
-	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "once": true}
+	// keep is known. free: nothing this helper asks a provider for is
+	// charged for (cloud_free.go); one that does not say so is not asked for
+	// what AWS has.
+	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "free": true}
 }
 
 // cloudName: a key's name as the page gave it (a profile's, in Oracle
@@ -567,7 +568,6 @@ func runCloudKey(line string) any {
 		if saveCloudKeys(next) != nil {
 			return cloudFail("unwritable")
 		}
-		awsBillsPrune(next)
 		v := cloudKeysView()
 		v["id"] = id
 		return v
@@ -589,7 +589,6 @@ func runCloudKey(line string) any {
 		if len(next) != len(keys) && saveCloudKeys(next) != nil {
 			return cloudFail("unwritable")
 		}
-		awsBillsPrune(next)
 		return cloudKeysView()
 	}
 	return cloudFail("bad-request")

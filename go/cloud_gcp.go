@@ -411,14 +411,34 @@ func (x *gcpX) api(method, url string, how func(int, any) string, count bool) (a
 	if how == nil {
 		how = gcpWhy
 	}
+	if f := gcpFree(url); f != nil {
+		return nil, f
+	}
 	r := x.send(method, url, map[string]string{"authorization": "Bearer " + x.token, "accept": "application/json"}, "", count)
 	if r.fail {
 		return nil, cloudFail("unreachable")
 	}
+	gcpFreeGot(url, r.j)
 	if r.status >= 200 && r.status < 300 && jsObjLike(r.j) {
 		return r.j, nil
 	}
 	return nil, cloudFail(how(r.status, r.j))
+}
+
+// Cloud Monitoring is free for so many time series returned a month
+// (cloud_free.go). gcpFree takes the first of an answer's before it is asked
+// for, and gcpFreeGot the rest once it is known how many there are.
+func gcpFree(url string) map[string]any {
+	if strings.HasPrefix(url, gcpMonitoring) && !cloudFreeTake("gcp", 1) {
+		return cloudFreeOut()
+	}
+	return nil
+}
+
+func gcpFreeGot(url string, j any) {
+	if strings.HasPrefix(url, gcpMonitoring) {
+		cloudFreeAdd("gcp", int64(len(jArr(jObj(j)["timeSeries"]))-1))
+	}
 }
 
 // calm: a call Google throttles is tried once more, a little later.
@@ -480,10 +500,14 @@ func (x *gcpX) pages(url string, params [][2]string, max int) ([]gcpPage, bool, 
 func (x *gcpX) calmRaw(url string, how func(int, any) string) (gcpRes, map[string]any) {
 	head := map[string]string{"authorization": "Bearer " + x.token, "accept": "application/json"}
 	try := func() (gcpRes, map[string]any) {
+		if f := gcpFree(url); f != nil {
+			return gcpRes{}, f
+		}
 		r := x.send("GET", url, head, "", true)
 		if r.fail {
 			return r, cloudFail("unreachable")
 		}
+		gcpFreeGot(url, r.j)
 		if r.status >= 200 && r.status < 300 && jsObjLike(r.j) {
 			return r, nil
 		}

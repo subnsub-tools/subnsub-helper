@@ -234,6 +234,9 @@ func alyRefusal(code string, status int, sas bool) string {
 // and Success: true; a refusal is Success: false or another status. sas: as
 // Simple Application Server's refusals are read.
 func (x *alyX) call(host, version, action string, params map[string]string, ms time.Duration, sas bool) alyR {
+	if strings.HasPrefix(host, "metrics.") && !cloudFreeTake("aly", 1) {
+		return alyR{fail: cloudFreeOut()}
+	}
 	hs, cq := alySign(x.key.id, x.key.secret, "POST", host, action, version, params, time.Now().UTC().Format("2006-01-02T15:04:05Z"), alyNonce(), "")
 	ctx, cancel := context.WithTimeout(x.ctx, ms)
 	defer cancel()

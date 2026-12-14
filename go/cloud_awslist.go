@@ -11,7 +11,7 @@ package main
 //   elb   load balancers, with how many of their targets are healthy
 //   rds   databases (RDS, Aurora, DocumentDB, Neptune), with their storage,
 //         CPU and connections
-//   s3    buckets, with what is stored in each
+//   s3    buckets that have something in them, with what is stored in each
 //   dom   Route 53's hosted zones and registered domains, and Certificate
 //         Manager's certificates
 //   cdn   CloudFront's distributions, with what they have sent this month
@@ -20,9 +20,9 @@ package main
 //         and alarms
 //   lsb   Lightsail's buckets, DNS zones, distributions and certificates
 //
-// Nothing here changes anything. CloudWatch is asked with ListMetrics,
-// DescribeAlarms and GetMetricStatistics, within its free requests, never
-// with GetMetricData. An answer sends at most 48 requests (as the site's
+// Nothing here changes anything, and nothing here is charged for. CloudWatch
+// is asked with ListMetrics, DescribeAlarms and GetMetricStatistics, within
+// its free requests (cloud_free.go), never with GetMetricData; S3 not at all. An answer sends at most 48 requests (as the site's
 // server could), six of them second tries, and begins none after 45 seconds;
 // where they run out, rest says what to ask next, and the card asks again.
 //
@@ -88,6 +88,7 @@ func (l *alList) out() map[string]any {
 	items := make([]any, len(l.items))
 	for i, it := range l.items {
 		delete(it, alArnField)
+		delete(it, alKinds)
 		items[i] = it
 	}
 	return map[string]any{"items": items, "more": cloudOrEmpty(l.more), "missed": cloudOrEmpty(l.missed)}
@@ -874,53 +875,46 @@ func alDatabases(x *awsX, token string) alR {
 
 // ── buckets ──
 
+// alKinds: the storage classes a bucket has something in, as they are kept
+// with it while it is read (out leaves them out).
+const alKinds = "\x00kinds"
+
+// alBuckets: a region's buckets, as CloudWatch measures them each day, by the
+// storage classes they have something in. S3's own list of them may be
+// charged for as a LIST request, and is not asked for; so a bucket with
+// nothing in it, or not a day old, is not among these.
 func alBuckets(x *awsX, token string) alR {
-	q := map[string]string{"max-buckets": "1000"}
-	if token != "" {
-		q["continuation-token"] = token
-	}
-	r := x.rest("s3.us-east-1.amazonaws.com", "s3", "/", q, "ListAllMyBucketsResult")
+	r := x.query("monitoring", "ListMetrics", alPage(map[string]string{"Namespace": "AWS/S3", "MetricName": "BucketSizeBytes"}, "NextToken", token))
 	if r.fail != nil {
 		return alQ(r)
 	}
+	top := axKid(r.doc, "ListMetricsResult")
 	rows := []alItem{}
-	for _, n := range axKids(axKid(r.doc, "Buckets"), "Bucket") {
-		name := cloudCut(axVal(n, "Name"), 80)
-		rows = append(rows, alItem{"id": name, "name": name, "region": cloudCut(axVal(n, "BucketRegion"), 40), "created": cloudWhen(axVal(n, "CreationDate")), "bytes": nil, "count": nil})
+	for _, m := range axKids(axKid(top, "Metrics"), "member") {
+		d := map[string]string{}
+		for _, n := range axKids(axKid(m, "Dimensions"), "member") {
+			d[axVal(n, "Name")] = axVal(n, "Value")
+		}
+		if name, kind := cloudCut(d["BucketName"], 80), d["StorageType"]; name != "" && kind != "" && len(d) == 2 {
+			rows = append(rows, alItem{"id": name, "name": name, "region": x.region, "created": nil, "bytes": nil, "count": nil, alKinds: []string{kind}})
+		}
 	}
-	return alR{next: axVal(r.doc, "ContinuationToken"), rows: rows}
+	return alR{next: axVal(top, "NextToken"), rows: alOneEach(rows)}
 }
 
-// alClassesOf: the storage classes each of a region's buckets has something
-// in (ListMetrics), nil when not all were read.
-func alClassesOf(B *alDesk, region string) map[string][]string {
-	by := map[string][]string{}
-	token := ""
-	for page := 0; page < 4; page++ {
-		t := token
-		r := B.ask(B.at(region), func(x *awsX) alR {
-			return alQ(x.query("monitoring", "ListMetrics", alPage(map[string]string{"Namespace": "AWS/S3", "MetricName": "BucketSizeBytes"}, "NextToken", t)))
-		}, "metrics")
-		if r.fail != nil {
-			return nil
+// alOneEach: one for each bucket, with all the classes it was named with.
+func alOneEach(rows []alItem) []alItem {
+	out, at := []alItem{}, map[string]alItem{}
+	for _, r := range rows {
+		k := jStr(r["region"]) + " " + jStr(r["id"])
+		if was := at[k]; was != nil {
+			was[alKinds] = alUnion(was[alKinds].([]string), r[alKinds].([]string))
+			continue
 		}
-		top := axKid(r.doc, "ListMetricsResult")
-		for _, m := range axKids(axKid(top, "Metrics"), "member") {
-			d := map[string]string{}
-			for _, n := range axKids(axKid(m, "Dimensions"), "member") {
-				d[axVal(n, "Name")] = axVal(n, "Value")
-			}
-			name, kind := d["BucketName"], d["StorageType"]
-			if name != "" && kind != "" && len(d) == 2 {
-				by[name] = append(by[name], kind)
-			}
-		}
-		token = axVal(top, "NextToken")
-		if token == "" {
-			return by
-		}
+		at[k] = r
+		out = append(out, r)
 	}
-	return nil
+	return out
 }
 
 // ── domains and certificates ──
@@ -1495,71 +1489,37 @@ func init() {
 			}
 			return lists, alNext(alRegionsOf(all), alSpend(B, units, from))
 		}},
-		"s3": {most: 40, order: []string{"bkt"}, run: func(B *alDesk, only []string, from int) (map[string]*alList, map[string]any) {
-			lists, _ := alOver(B, []string{"us-east-1"}, []alAsk{{"bkt", alBuckets}}, alHold)
+		"s3": {known: awsEC2Regions, most: 40, order: []string{"bkt"}, run: func(B *alDesk, regions []string, from int) (map[string]*alList, map[string]any) {
+			lists, full := alOver(B, regions, []alAsk{{"bkt", alBuckets}}, alHold)
+			lists["bkt"].items = alOneEach(lists["bkt"].items)
 			all := alShort(lists["bkt"])
 			since := alAt0(B.now) - 3*alDay
-			at := []string{}
-			for _, g := range alRegionsOf(all) {
-				if awsRegionOK(g) {
-					at = append(at, g)
-				}
-			}
 			// a bucket's two jobs run side by side: each takes its region and
 			// name before either runs (rds, above)
 			of := func(region, id, name, kind string) ([]alPoint, bool) {
 				return alMetric(B, region, "AWS/S3", name, []alDim{{"BucketName", id}, {"StorageType", kind}}, "Average", 86400, since)
 			}
-			walk := at
-			if len(only) > 0 {
-				walk = []string{}
-				for _, g := range only {
-					for _, a := range at {
-						if a == g {
-							walk = append(walk, g)
-							break
-						}
-					}
-				}
-			}
-			rest := alWalk(B, walk, from, func(g string) []alUnit {
-				kinds := alClassesOf(B, g)
-				here := alIn(all, g)
-				if kinds == nil {
-					if B.lefts() > alSpare {
-						return []alUnit{}
-					}
-					return nil
-				}
-				// an empty bucket is not measured; nor is a new one, whose first
-				// figure is a day or two away
-				B.set(func() {
-					for _, i := range here {
-						c, _ := i["created"].(int64)
-						if _, has := kinds[jStr(i["id"])]; !has && c != 0 && float64(B.now.UnixMilli())/1000-float64(c) > 2*86400 {
-							i["bytes"], i["count"] = 0, 0
-						}
-					}
-				})
-				some := []alItem{}
+			// a region at a time, so that what is asked next is of those that
+			// are left: finding their buckets again takes a request each
+			rest := alWalk(B, alRegionsOf(all), from, func(g string) []alUnit {
+				here, units := alIn(all, g), []alUnit{}
 				for _, i := range here {
-					if _, has := kinds[jStr(i["id"])]; has {
-						some = append(some, i)
-					}
-				}
-				units := []alUnit{}
-				for _, i := range some {
-					i, region, id := i, jStr(i["region"]), jStr(i["id"])
-					ks := kinds[id]
-					// a class everything has moved out of has no figure any more; a
-					// bucket without one at all was not measured
+					i, id := i, jStr(i["id"])
+					ks, _ := i[alKinds].([]string)
 					units = append(units, alUnit{n: len(ks), go_: func() {
+						// where the region's were not read to the end, a bucket
+						// may have a class that is not known of: no size, rather
+						// than one that is short
+						if !full["bkt"][g] {
+							return
+						}
 						got := make([][]alPoint, len(ks))
 						oks := make([]bool, len(ks))
-						cloudEach(3, len(ks), func(k int) { got[k], oks[k] = of(region, id, "BucketSizeBytes", ks[k]) })
+						cloudEach(3, len(ks), func(k int) { got[k], oks[k] = of(g, id, "BucketSizeBytes", ks[k]) })
 						every, some := true, false
 						sum := 0.0
 						for k := range ks {
+							// a class everything has moved out of has no figure any more
 							every = every && oks[k]
 							some = some || len(got[k]) > 0
 							if v, ok := alLatest(got[k]); ok {
@@ -1571,10 +1531,10 @@ func init() {
 						}
 					}})
 				}
-				for _, i := range some {
-					i, region, id := i, jStr(i["region"]), jStr(i["id"])
+				for _, i := range here {
+					i, id := i, jStr(i["id"])
 					units = append(units, alUnit{n: 1, go_: func() {
-						l, _ := of(region, id, "NumberOfObjects", "AllStorageTypes")
+						l, _ := of(g, id, "NumberOfObjects", "AllStorageTypes")
 						if v, ok := alLatest(l); ok {
 							B.set(func() { i["count"] = math.Round(v) })
 						}
