@@ -565,7 +565,9 @@ func shortKernel(s string) *string {
 
 // Read a small pseudo-file. /proc entries are generated on read and are tiny,
 // but this runs on other people's machines against paths this program does not
-// own, so the read is bounded anyway.
+// own, so the read is bounded anyway. Read to its end and not once: the kernel
+// hands a table out a page at a time, so one read of /proc/net/dev stops after
+// some thirty interfaces (a Galaxy S25 has 47, its Wi-Fi the 45th).
 func readSmall(path string) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -573,8 +575,15 @@ func readSmall(path string) (string, bool) {
 	}
 	defer f.Close()
 	buf := make([]byte, 64*1024)
-	n, err := f.Read(buf)
-	if n <= 0 || (err != nil && n == 0) {
+	n := 0
+	for n < len(buf) {
+		m, err := f.Read(buf[n:])
+		n += m
+		if m <= 0 || err != nil {
+			break
+		}
+	}
+	if n == 0 {
 		return "", false
 	}
 	return string(buf[:n]), true

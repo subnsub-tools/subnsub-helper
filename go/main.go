@@ -282,6 +282,10 @@ func main() {
 			os.Exit(1)
 		}
 
+	case "app-icon":
+		// install.sh's: the same, before the service is first started.
+		os.Exit(runAppIcon(args[1:]))
+
 	case "unregister":
 		if len(args) != 2 {
 			warnf("usage: subnsub-helper unregister URL")
@@ -300,6 +304,9 @@ func main() {
 		// A router with no service manager learns to start this at boot
 		// (autostart.go). Every daemon start, so an auto-update carries it.
 		startAutostart()
+		// Its name and icon where the system lists what runs in the
+		// background (appicon_*.go). As above: an update brings it.
+		startAppIcon()
 		// A machine installed under the old name answers to the new one
 		// too (name.go).
 		bridgeLegacyName()

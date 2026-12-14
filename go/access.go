@@ -126,7 +126,11 @@ func accessHold(acc bool) bool {
 	return acc && accessOn && !accessAsked() && !accessFull()
 }
 
+// accessName is the entry the owner looks for in Privacy & Security.
 func accessName() string {
+	if name := appIconName(); name != "" {
+		return name
+	}
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
 		return ""

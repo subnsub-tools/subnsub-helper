@@ -572,6 +572,8 @@ func addrForKey(k key.NodePublic) netip.Addr {
 // dark), creation is atomic, and both the file and its directory must be
 // owner-only or the whole thing is refused.
 
+var hardLink = os.Link // swapped by a test
+
 func loadOrCreateKey(dir string) (key.NodePrivate, error) {
 	var zero key.NodePrivate
 	if dir == "" {
@@ -613,7 +615,15 @@ func loadOrCreateKey(dir string) (key.NodePrivate, error) {
 	// Link, not rename: rename would overwrite a key a racing process just
 	// published. Link fails with EEXIST instead, and the loser adopts the
 	// winner's key by re-reading.
-	if err := os.Link(tmpName, path); err != nil {
+	// Android lets its shell user make no hard link at all (SELinux, on every
+	// phone without root): there the rename that refuses to replace does it.
+	err = hardLink(tmpName, path)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		if rerr := renameNew(tmpName, path); rerr == nil || errors.Is(rerr, fs.ErrExist) {
+			err = rerr
+		}
+	}
+	if err != nil {
 		os.Remove(tmpName)
 		if errors.Is(err, fs.ErrExist) {
 			return readKeyFile(path)

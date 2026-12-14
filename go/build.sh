@@ -69,6 +69,12 @@ done
 # are commonly 64-bit-only, and the 32-bit ones left are the ones nobody
 # monitors. CGO stays off — the Linux collectors compile as they are, and the
 # tailscale androidbin feature does the rest with no NDK in the release chain.
+#
+# A Windows program carries its icon and the name Task Manager lists it under
+# inside it. Go links whatever rsrc_windows_<arch>.syso lies beside the
+# sources: tools/winres writes one for each of the two programs, and they go
+# with the build. SUB&SUB's own mark, icon/.
+trap 'rm -f rsrc_windows_*.syso ../telegram/rsrc_windows_*.syso' EXIT
 for target in linux/amd64 linux/arm64 linux/arm \
               darwin/amd64 darwin/arm64 \
               freebsd/amd64 freebsd/arm64 \
@@ -81,6 +87,15 @@ for target in linux/amd64 linux/arm64 linux/arm \
     bin="$out/subnsub-helper-$os-$arch$ext"
     goarm=""
     [ "$arch" = arm ] && goarm=7
+    if [ "$os" = windows ]; then
+        # GOOS and the rest empty: the tool runs here, whatever they say.
+        for prog in subnsub-helper subnsub-telegram; do
+            syso=rsrc_windows_$arch.syso
+            [ "$prog" = subnsub-telegram ] && syso=../telegram/$syso
+            GOOS= GOARCH= GOARM= "$go" run ./tools/winres "$arch" "$version" "$prog.exe" "$syso" \
+              icon/16.png icon/20.png icon/24.png icon/32.png icon/40.png icon/48.png icon/64.png icon/256.png
+        done
+    fi
     # CGO off so the Linux builds are genuinely static — a helper that needs a
     # matching glibc is a helper that fails on someone's older VPS. It is also
     # what keeps the Windows build free of a toolchain nobody cross-compiling
