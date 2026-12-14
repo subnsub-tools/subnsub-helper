@@ -355,3 +355,61 @@ func TestAWSAndAlibabaCloudTakeEveryIPv6Source(t *testing.T) {
 		}
 	}
 }
+
+// A key with a network access policy that leaves this computer out is a good
+// key: said as that, not as one Alibaba Cloud does not know. And the
+// mainland's hosts out of reach keep nothing else from being read.
+func TestAlibabaCloudFromAbroad(t *testing.T) {
+	denied := false
+	var mu sync.Mutex
+	asked := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		mu.Lock()
+		asked[host+" "+r.Header.Get("x-acs-action")]++
+		no := denied
+		mu.Unlock()
+		if no {
+			w.WriteHeader(400)
+			w.Write([]byte(`{"Code":"InvalidAccessKeyId.AccessPolicyDenied","Message":"Specified access key denied due to access policy."}`))
+			return
+		}
+		switch r.Header.Get("x-acs-action") {
+		case "GetCallerIdentity":
+			w.Write([]byte(`{"AccountId":"1234567890123456"}`))
+		case "DescribeRegions":
+			w.Write([]byte(`{"Regions":{"Region":[{"RegionId":"cn-hangzhou"},{"RegionId":"cn-hongkong"}]}}`))
+		case "DescribeInstances":
+			w.Write([]byte(`{"Instances":{"Instance":[{"InstanceId":"i-1"}]}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	was := alyURL
+	alyURL = func(host, pq string) string {
+		if strings.Contains(host, "cn-hangzhou") {
+			return "http://127.0.0.1:1" + pq
+		}
+		return srv.URL + "/" + host + pq
+	}
+	t.Cleanup(func() { alyURL = was })
+	k, now := alyKey{"LTAI" + strings.Repeat("x", 16), strings.Repeat("y", 30)}, time.Now()
+	out := alyWhere(context.Background(), k, "ecs", nil, now)
+	if out["ok"] != true || fmt.Sprint(out["regions"]) != "[cn-hongkong]" || fmt.Sprint(out["missed"]) != "[cn-hangzhou]" || out["owner"] == "" {
+		t.Errorf("Hangzhou out of reach: %v", out)
+	}
+	mu.Lock()
+	if asked["sts.aliyuncs.com GetCallerIdentity"] != 1 || asked["ecs.ap-southeast-1.aliyuncs.com DescribeRegions"] != 1 {
+		t.Errorf("asked %v", asked)
+	}
+	denied = true
+	mu.Unlock()
+	if out := alyWhere(context.Background(), k, "ecs", nil, now); out["error"] != "ip-blocked" {
+		t.Errorf("where, from an address the key does not take: %v", out)
+	}
+	if out := alyBill(alyAt(context.Background(), k, "", now)); out["error"] != "ip-blocked" {
+		t.Errorf("the bill: %v", out)
+	}
+	if alyRefusal("InvalidAccessKeyId.NotFound", 404, false) != "bad-key" {
+		t.Error("a key that is not known")
+	}
+}

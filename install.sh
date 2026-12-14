@@ -335,9 +335,6 @@ supervisors_down() {
         plist="$HOME/Library/LaunchAgents/${INSTALLED_LABEL:-$LABEL}.plist"
         [ -f "$plist" ] && launchctl unload "$plist" 2>/dev/null || true
         rm -f "$plist"
-        # The app the service went by in System Settings (go/appicon_darwin.go).
-        rm -rf "$HOME/Library/Application Support/subnsub-helper/subnsub-helper.app"
-        rmdir "$HOME/Library/Application Support/subnsub-helper" 2>/dev/null || true
         ;;
       Linux)
         systemctl --user disable --now "$NAME.service" 2>/dev/null || true
@@ -439,7 +436,7 @@ uninstall_one() {
           "$HOME/.config/$NAME/primary-drops" "$HOME/.config/$NAME/primary-drops.new" \
           "$HOME/.config/$NAME/delegated-keys" "$HOME/.config/$NAME/delegated-keys.new" \
           "$HOME/.config/$NAME/update-github-down" \
-          "$HOME/.config/$NAME/access-asked" "$HOME/.config/$NAME/app-answers" \
+          "$HOME/.config/$NAME/access-asked" \
           "$HOME/.config/$NAME/mesh-peers" "$HOME/.config/$NAME/mesh-peers.new" \
           "$HOME/.config/$NAME/mesh-seed" "$HOME/.config/$NAME/mesh-seed.new" \
           "$HOME/.config/$NAME/mesh-carry" "$HOME/.config/$NAME/mesh.sock" \
@@ -454,12 +451,6 @@ uninstall_one() {
     # The binary the last self-update moved aside. Left behind it would be an
     # unreferenced few megabytes under a name nothing else will ever clean up.
     rm -f "${INSTALLED_BIN:-$BINDIR/$NAME}.prev"
-    # Its pictures in this account's icon theme (go/appicon_xdg.go).
-    for _s in 32 48 256; do
-        for _n in "$NAME" subnsub-telegram; do
-            rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/${_s}x$_s/apps/$_n.png"
-        done
-    done
     # The links between the two names: the old name left pointing at the new
     # binary by an install that moved the machine over, and the new name the
     # helper put beside an old binary (go/name.go). Links only.
@@ -624,10 +615,6 @@ if [ ! -d "$conf" ] && [ -d "$HOME/.config/$OLD_NAME" ] && [ ! -L "$HOME/.config
     esac
 fi
 readconf="${LEGACY:-$conf}"
-# Never on this machine before, under either name: on a Mac the folders it is
-# allowed are then kept under the app's name (go/appicon_darwin.go).
-first=-new
-[ -f "$readconf/manifest" ] || [ -f "$HOME/Library/LaunchAgents/$LABEL.plist" ] && first=""
 if [ -z "$TOKEN" ] && [ -f "$readconf/token" ]; then
     TOKEN=$(sed -n 's/^SUBNSUB_MONITOR_TOKEN=//p' "$readconf/token" | head -n 1)
 fi
@@ -1716,9 +1703,6 @@ case "$goos" in
     ;;
 
   linux)
-    # The helper's picture for this account's desktop, where there is one. Here
-    # too, since a unit confined as below may not write it.
-    "$BINDIR/$NAME" app-icon >/dev/null 2>&1 || true
     unitdir="$HOME/.config/systemd/user"
     mkdir -p "$unitdir"
     # systemd parses EnvironmentFile values with its own quote/backslash
@@ -1869,17 +1853,12 @@ EOF
 </plist>
 EOF
     chmod 0600 "$plistdir/$LABEL.plist"
-    # The company's name and icon in System Settings: the helper brings an app
-    # for it, and has the plist name it. Without it the service runs as well.
-    # shellcheck disable=SC2086
-    "$BINDIR/$NAME" app-icon $first -plist "$plistdir/$LABEL.plist" >/dev/null 2>&1 || true
     launchctl unload "$plistdir/$LABEL.plist" 2>/dev/null || true
     launchctl load "$plistdir/$LABEL.plist"
     say "started (launchctl list | grep $LABEL)"
     ;;
 
   freebsd)
-    "$BINDIR/$NAME" app-icon >/dev/null 2>&1 || true
     # NOTHING IS REGISTERED HERE, and that is a decision rather than an
     # omission worth being explicit about.
     #

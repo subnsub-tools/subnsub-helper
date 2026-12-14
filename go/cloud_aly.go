@@ -11,9 +11,11 @@ package main
 // request is made by the helper), answer for answer.
 //
 // Each request is signed with the V3 signature (ACS3-HMAC-SHA256) and goes
-// to Alibaba Cloud's own hosts alone: ecs, swas and metrics.<region>,
-// sts.cn-hangzhou and business (business.ap-southeast-1 for an
-// international account) .aliyuncs.com, never across a redirect. Alibaba
+// to Alibaba Cloud's own hosts alone: ecs, swas and metrics.<region>, sts
+// (sts.cn-hangzhou where that does not answer) and business
+// (business.ap-southeast-1 for an international account) .aliyuncs.com,
+// never across a redirect. The mainland's hosts are not reached from every
+// network abroad, so nothing hangs on one of them alone. Alibaba
 // Cloud's own error text is not passed on, only which kind of refusal it was.
 
 import (
@@ -60,6 +62,7 @@ var (
 	// the codes of a refusal of the key's rights (RAM), not of what was asked
 	alyNoAccRe  = regexp.MustCompile(`(?i)Forbidden|NoPermission|NotAuthorized|AccessDenied|NoAuth|UnauthorizedOperation`)
 	alySlowRe   = regexp.MustCompile(`Throttling|ServiceUnavailable|Flow`)
+	alyPlaceRe  = regexp.MustCompile(`AccessPolicyDenied`)
 	alyBadKeyRe = regexp.MustCompile(`InvalidAccessKeyId|SignatureDoesNotMatch|IncompleteSignature|InvalidTimeStamp|SignatureNonceUsed|InvalidSecurityToken`)
 	alyShutRe   = regexp.MustCompile(`(?i)NotApplicable|NotFound\.Account|NotOpen|NotActivated|Unsubscribed`)
 	alyStateRe  = regexp.MustCompile(`^(?:IncorrectInstanceStatus|InstanceLockedForSecurity|InstanceExpired|InstanceNotReady)`)
@@ -218,6 +221,10 @@ func alyRefusal(code string, status int, sas bool) string {
 	switch {
 	case alySlowRe.MatchString(code) || status == 429:
 		return "rate-limited"
+	case alyPlaceRe.MatchString(code):
+		// InvalidAccessKeyId.AccessPolicyDenied: the key is good, but its
+		// network access policy does not take this computer's address
+		return "ip-blocked"
 	case alyBadKeyRe.MatchString(code) || (sas && code == "" && status == 401):
 		return "bad-key"
 	case sas && sasChangedRe.MatchString(code):
@@ -477,7 +484,13 @@ func alyEip(o map[string]any) []any {
 // same for every key of that account; "" when that was not answered.
 // GetCallerIdentity, which any key may ask.
 func alyWhose(x *alyX, ms time.Duration) string {
-	r := x.call("sts.cn-hangzhou.aliyuncs.com", "2015-04-01", "GetCallerIdentity", map[string]string{}, ms, false)
+	who := func(host string) alyR {
+		return x.call(host, "2015-04-01", "GetCallerIdentity", map[string]string{}, ms, false)
+	}
+	r := who("sts.aliyuncs.com")
+	if r.fail != nil && r.fail["error"] == "unreachable" {
+		r = who("sts.cn-hangzhou.aliyuncs.com")
+	}
 	n := ""
 	if r.fail == nil && alTruthy(r.data["AccountId"]) {
 		n = jsStringOf(r.data["AccountId"])
@@ -529,8 +542,9 @@ var alyWheres = map[string]alyWhereSvc{
 // alyWhere: the regions with instances of one service, as awsWhere gives
 // AWS's: { ok, svc, captured_at, owner, regions, missed } or a refusal.
 // known: the regions the card knew some in, asked too where the key may not
-// list them. At most 48 requests: the list, whose key it is, one a region,
-// six of them tried twice.
+// list them. At most 50 requests: the list, asked of two regions at once, as
+// either has all of them and one may be out of reach; whose key it is; one a
+// region, six of them tried twice.
 func alyWhere(ctx context.Context, k alyKey, svc string, known []string, now time.Time) map[string]any {
 	S, ok := alyWheres[svc]
 	if !ok {
@@ -557,16 +571,21 @@ func alyWhere(ctx context.Context, k alyKey, svc string, known []string, now tim
 		cloudPause(ctx, x.wait)
 		return x.call(host, S.version, action, params, alyWhereMS, false)
 	}
-	var l alyR
+	var here, there alyR
 	var owner string
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); l = ask("cn-hangzhou", S.list, map[string]string{}) }()
+	wg.Add(3)
+	go func() { defer wg.Done(); here = ask("cn-hangzhou", S.list, map[string]string{}) }()
+	go func() { defer wg.Done(); there = ask("ap-southeast-1", S.list, map[string]string{}) }()
 	go func() { defer wg.Done(); owner = alyWhose(x, alyWhereMS) }()
 	wg.Wait()
+	l := here
+	if here.fail != nil && (there.fail == nil || here.fail["error"] == "unreachable") {
+		l = there
+	}
 	if l.fail != nil {
 		switch l.fail["error"] {
-		case "bad-key", "unreachable", "rate-limited":
+		case "bad-key", "ip-blocked", "unreachable", "rate-limited":
 			return l.fail
 		}
 	}
@@ -699,7 +718,7 @@ func alyBill(x *alyX) map[string]any {
 	go func() { defer wg.Done(); owner = alyWhose(x, alyCallMS) }()
 	wg.Wait()
 	if bal.fail != nil && bill.fail != nil {
-		for _, e := range []string{"bad-key", "unreachable", "rate-limited"} {
+		for _, e := range []string{"bad-key", "ip-blocked", "unreachable", "rate-limited"} {
 			for _, f := range []map[string]any{bal.fail, bill.fail} {
 				if f["error"] == e {
 					return f
