@@ -151,7 +151,7 @@ BASE="${MON_BASE:-https://tools.subnsub.com/monitor}"   # where the binaries liv
 # files anybody can check against the source. BASE above when GitHub cannot
 # be reached — the checksums below decide either way (user 2026-11-06).
 GITHUB_RELEASES=https://github.com/subnsub-tools/subnsub-helper/releases
-RELEASE=2026.12.14.8   # stamped by release.sh
+RELEASE=2026.12.14.9   # stamped by release.sh
 NAME=subnsub-helper
 BINDIR="${MON_BINDIR:-$HOME/.local/bin}"
 LABEL=com.subnsub.helper   # shows up in `launchctl list`; brand domain there too
@@ -170,14 +170,14 @@ OLD_LABEL=com.subnsub.monitor
 # script that publishes the binaries. A binary that does not match is not installed, and a swapped binary
 # would otherwise be free to read ~/.claude/.credentials.json and post it
 # somewhere, which no amount of care in the Go source can prevent.
-SUM_linux_amd64=afa38977361b9373a174c93b7e68c52afd0d16a5a17b184ecae7b65dd36da92e
-SUM_linux_arm64=7bf6ed5d2ec1bd031c07cdbfdba9ad3a595b731926f74885c60df66fee5c8775
-SUM_linux_arm=a55fe24b58682a98f521cf8eb23b5fc819d5f80a033f50a96c9e74df493da6f3
-SUM_darwin_amd64=9d906dcfe94f2c5fa1271571088ae2c00b93e57aaec89804304a8d991e2172e2
-SUM_darwin_arm64=e892c01f598be8bf6ba36e8c8a3f72194dd02c2b927d3e1497d00d3c38144174
-SUM_freebsd_amd64=e4ec49b36c2356de64a0dc9d97d5f2e7a5d2f1f7e0beed0f27b72b62de6c05d9
-SUM_freebsd_arm64=169506e48f1bd3000822e578d12e7a4f16bd8855148b60a155c56d870f80ecdd
-SUM_android_arm64=2b33c26e53edd8bee64a7f3de1813fde9e0d756e4b6e3615c8ac4cad0b51b06b
+SUM_linux_amd64=29b69a837751e6d83f0a736802881bd32307e5537b738a21fcbc6102140840be
+SUM_linux_arm64=a514bd571a5f1557a29301c280ec2873ba15227e5523b9a22cd647bb644ed8ba
+SUM_linux_arm=8b7dda0d0ea32594d8fe2db54248a065783e5466d2bb0e4dc6a7d7ce644c95ab
+SUM_darwin_amd64=c1316f463d019122e8fe09b7a4a644a0fc96341c9de8a740e0be79a5cc630a36
+SUM_darwin_arm64=c92c3c9b879332f01358718daad78a4b171be5c3d461bcdea214fed7fa5a6a88
+SUM_freebsd_amd64=37d4a531d4033dc830e5eb9652a7bcfaa368216c805381c6e22234f1c04de82d
+SUM_freebsd_arm64=a9a69a719dc0c07c3d77cceab63f3e467ac6e05cf11e78abd82f17817356a7fb
+SUM_android_arm64=279af6f7ffa3213e26827ea725cf0d04b436e109af399b77bef1d88b5bbb7e37
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -335,6 +335,9 @@ supervisors_down() {
         plist="$HOME/Library/LaunchAgents/${INSTALLED_LABEL:-$LABEL}.plist"
         [ -f "$plist" ] && launchctl unload "$plist" 2>/dev/null || true
         rm -f "$plist"
+        # The app the service went by in System Settings (go/appicon_darwin.go).
+        rm -rf "$HOME/Library/Application Support/subnsub-helper/subnsub-helper.app"
+        rmdir "$HOME/Library/Application Support/subnsub-helper" 2>/dev/null || true
         ;;
       Linux)
         systemctl --user disable --now "$NAME.service" 2>/dev/null || true
@@ -436,7 +439,7 @@ uninstall_one() {
           "$HOME/.config/$NAME/primary-drops" "$HOME/.config/$NAME/primary-drops.new" \
           "$HOME/.config/$NAME/delegated-keys" "$HOME/.config/$NAME/delegated-keys.new" \
           "$HOME/.config/$NAME/update-github-down" \
-          "$HOME/.config/$NAME/access-asked" \
+          "$HOME/.config/$NAME/access-asked" "$HOME/.config/$NAME/app-answers" \
           "$HOME/.config/$NAME/mesh-peers" "$HOME/.config/$NAME/mesh-peers.new" \
           "$HOME/.config/$NAME/mesh-seed" "$HOME/.config/$NAME/mesh-seed.new" \
           "$HOME/.config/$NAME/mesh-carry" "$HOME/.config/$NAME/mesh.sock" \
@@ -451,6 +454,12 @@ uninstall_one() {
     # The binary the last self-update moved aside. Left behind it would be an
     # unreferenced few megabytes under a name nothing else will ever clean up.
     rm -f "${INSTALLED_BIN:-$BINDIR/$NAME}.prev"
+    # Its pictures in this account's icon theme (go/appicon_xdg.go).
+    for _s in 32 48 256; do
+        for _n in "$NAME" subnsub-telegram; do
+            rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/${_s}x$_s/apps/$_n.png"
+        done
+    done
     # The links between the two names: the old name left pointing at the new
     # binary by an install that moved the machine over, and the new name the
     # helper put beside an old binary (go/name.go). Links only.
@@ -615,6 +624,10 @@ if [ ! -d "$conf" ] && [ -d "$HOME/.config/$OLD_NAME" ] && [ ! -L "$HOME/.config
     esac
 fi
 readconf="${LEGACY:-$conf}"
+# Never on this machine before, under either name: on a Mac the folders it is
+# allowed are then kept under the app's name (go/appicon_darwin.go).
+first=-new
+[ -f "$readconf/manifest" ] || [ -f "$HOME/Library/LaunchAgents/$LABEL.plist" ] && first=""
 if [ -z "$TOKEN" ] && [ -f "$readconf/token" ]; then
     TOKEN=$(sed -n 's/^SUBNSUB_MONITOR_TOKEN=//p' "$readconf/token" | head -n 1)
 fi
@@ -1703,6 +1716,9 @@ case "$goos" in
     ;;
 
   linux)
+    # The helper's picture for this account's desktop, where there is one. Here
+    # too, since a unit confined as below may not write it.
+    "$BINDIR/$NAME" app-icon >/dev/null 2>&1 || true
     unitdir="$HOME/.config/systemd/user"
     mkdir -p "$unitdir"
     # systemd parses EnvironmentFile values with its own quote/backslash
@@ -1853,12 +1869,17 @@ EOF
 </plist>
 EOF
     chmod 0600 "$plistdir/$LABEL.plist"
+    # The company's name and icon in System Settings: the helper brings an app
+    # for it, and has the plist name it. Without it the service runs as well.
+    # shellcheck disable=SC2086
+    "$BINDIR/$NAME" app-icon $first -plist "$plistdir/$LABEL.plist" >/dev/null 2>&1 || true
     launchctl unload "$plistdir/$LABEL.plist" 2>/dev/null || true
     launchctl load "$plistdir/$LABEL.plist"
     say "started (launchctl list | grep $LABEL)"
     ;;
 
   freebsd)
+    "$BINDIR/$NAME" app-icon >/dev/null 2>&1 || true
     # NOTHING IS REGISTERED HERE, and that is a decision rather than an
     # omission worth being explicit about.
     #
