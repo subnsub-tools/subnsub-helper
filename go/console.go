@@ -981,6 +981,7 @@ func runConsoleCommand(id, line string) consoleResult {
 	// process in the job object that bounds its children AFTER it exists, so
 	// there has to be a line here to do it on. On Unix consoleAdopt is empty:
 	// the process group was arranged at fork.
+	sealFDs() // fdseal_unix.go
 	err := cmd.Start()
 	if err == nil {
 		consoleAdopt(cmd)

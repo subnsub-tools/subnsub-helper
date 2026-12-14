@@ -209,6 +209,12 @@ the message text travels: no transcript file, no paths, no tool plumbing.
 `
 
 func main() {
+	// Started by an update in place of the old binary: the sockets that image
+	// left open are nobody's now, and are closed before anything here opens
+	// one (fdseal_unix.go).
+	if os.Getenv(updatedFromEnv) != "" {
+		closeInheritedSockets()
+	}
 	// Android first: name resolution and TLS roots have to be arranged before
 	// the first request, whichever verb follows (android_linux.go).
 	androidInit()
@@ -288,6 +294,9 @@ func main() {
 		fmt.Println("relay notified")
 
 	case "connect":
+		// No child, and no update put in this process's place, inherits a
+		// descriptor a library opened without close-on-exec (fdseal_unix.go).
+		go sealFDsLoop()
 		// A router with no service manager learns to start this at boot
 		// (autostart.go). Every daemon start, so an auto-update carries it.
 		startAutostart()

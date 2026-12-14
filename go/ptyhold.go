@@ -496,6 +496,9 @@ func ptyIsShell(name string) bool {
 // in a session of its own everywhere — waits for it to answer, and exits, so
 // the holder is nobody's child and the helper has nothing to reap.
 func runPtyHold(args []string) int {
+	// What the helper's libraries left open reaches neither the holder's
+	// second stage nor the shell (fdseal_unix.go).
+	sealFDs()
 	fs := flag.NewFlagSet("pty-hold", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	stage := fs.Int("stage", 1, "")
@@ -618,6 +621,7 @@ func ptyHoldSpawn(dir, id string, cols, rows int, keep, ceil time.Duration, sign
 	cmd := exec.Command(exe, "pty-hold", "-dir", dir, "-id", id, "-size", fmt.Sprintf("%dx%d", cols, rows),
 		"-keep", strconv.FormatInt(int64(keep/time.Second), 10), "-ceil", strconv.FormatInt(int64(ceil/time.Second), 10),
 		"-signer", sg)
+	sealFDs() // fdseal_unix.go
 	cmd.Env = os.Environ()
 	done := make(chan error, 1)
 	if err := cmd.Start(); err != nil {

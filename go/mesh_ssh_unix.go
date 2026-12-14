@@ -137,6 +137,7 @@ func (se *sshSession) start(kind int, command string, done chan<- uint32) error 
 		cmd.Env = sshEnviron(shell, se.term, tty.Name(), se.env)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		sealFDs() // fdseal_unix.go
 		err = cmd.Start()
 		tty.Close()
 		if err != nil {
@@ -224,6 +225,7 @@ func (se *sshSession) start(kind int, command string, done chan<- uint32) error 
 	cmd.Env = sshEnviron(shell, "", "", se.env)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	sealFDs() // fdseal_unix.go
 	err = cmd.Start()
 	inR.Close()
 	outW.Close()

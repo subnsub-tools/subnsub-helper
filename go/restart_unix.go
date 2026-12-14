@@ -54,5 +54,7 @@ func restartInto(self string) error {
 	// The new image keeps no connection of this one's: what ran on the
 	// helper's own SSH is ended first (mesh_ssh_unix.go).
 	meshSSHStop()
+	// Nor a descriptor a library left open across exec (fdseal_unix.go).
+	sealFDs()
 	return syscall.Exec(self, argv, env)
 }
