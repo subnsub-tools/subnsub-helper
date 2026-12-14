@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,7 +88,8 @@ func TestAWSBillIsReadOnceForEveryBrowser(t *testing.T) {
 	if same := awsBillAsk(ctx, other, said.Owner); !strings.Contains(same, `"same":true`) || strings.Contains(same, `"bill"`) || asked.Load() != 1 {
 		t.Fatalf("an account the card has: %s", same)
 	}
-	if st, err := os.Stat(awsBillsPath()); err != nil || st.Mode().Perm() != 0o600 {
+	// Windows has no such bits; its file takes the folder's access list
+	if st, err := os.Stat(awsBillsPath()); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("the file: %v %v", st, err)
 	}
 	if b, _ := os.ReadFile(awsBillsPath()); strings.Contains(string(b), akia) || strings.Contains(string(b), "123456789012") {
