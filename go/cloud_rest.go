@@ -9,7 +9,9 @@ package main
 // same provider (functions/_lib/<provider>.js until 2026-12-14), answering
 // in the same shapes: what tells one refusal from another is each
 // provider's own, and stays in its file. What they share is here: one
-// request, and the few readings of JavaScript's ways the ports keep.
+// request, and the few readings of JavaScript's ways the ports keep. The
+// usage cards' providers, Cloudflare, AI spend's two and GitHub
+// (cloud_cf.go, cloud_ai.go, cloud_gh.go), use the same.
 
 import (
 	"bytes"
@@ -27,8 +29,13 @@ import (
 	"unicode/utf8"
 )
 
-// restCallMS: one request, as the libraries' CALL_TIMEOUT_MS.
-const restCallMS = 15 * time.Second
+// restCallMS: one request, as the libraries' CALL_TIMEOUT_MS; restLongMS:
+// one of a usage card's, whose provider adds a month up before it answers
+// (cloudHTTP waits no longer).
+const (
+	restCallMS = 15 * time.Second
+	restLongMS = 20 * time.Second
+)
 
 // restWait: the pause before a throttled request is tried again; restURL:
 // where a request goes (url is the provider's own); restNow: the time a
@@ -40,10 +47,11 @@ var (
 )
 
 // restRes: one answer: its status (0 where none came, or a redirect, which
-// is not followed) and its body read as JSON.parse reads it (nil where there
-// was none, or it was not JSON).
+// is not followed), its headers, and its body read as JSON.parse reads it
+// (nil where there was none, or it was not JSON).
 type restRes struct {
 	status int
+	head   http.Header
 	j      any
 	raw    []byte
 }
@@ -55,6 +63,12 @@ const restBodyMax = 32 << 20
 // restDo sends one request. body, where not nil, goes as JSON; skip204: an
 // answer of 204 is not read (it has no body).
 func restDo(ctx context.Context, method, url string, head map[string]string, body any, raw string, skip204 bool) restRes {
+	return restDoIn(ctx, restCallMS, restBodyMax, method, url, head, body, raw, skip204)
+}
+
+// restDoIn: restDo, waiting wait for the answer and reading at most most of
+// it.
+func restDoIn(ctx context.Context, wait time.Duration, most int64, method, url string, head map[string]string, body any, raw string, skip204 bool) restRes {
 	var rd io.Reader
 	if body != nil {
 		b, err := ociJSON(body)
@@ -65,7 +79,7 @@ func restDo(ctx context.Context, method, url string, head map[string]string, bod
 	} else if raw != "" {
 		rd = strings.NewReader(raw)
 	}
-	c, cancel := context.WithTimeout(ctx, restCallMS)
+	c, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(c, method, restURL(url), rd)
 	if err != nil {
@@ -86,15 +100,15 @@ func restDo(ctx context.Context, method, url string, head map[string]string, bod
 		return restRes{}
 	}
 	if skip204 && res.StatusCode == 204 {
-		return restRes{status: 204}
+		return restRes{status: 204, head: res.Header}
 	}
-	// an answer not read whole (cut off, or past restBodyMax) is none at
-	// all: never a short list taken for the whole of one
-	b, err := io.ReadAll(io.LimitReader(res.Body, restBodyMax+1))
-	if err != nil || len(b) > restBodyMax {
+	// an answer not read whole (cut off, or past most) is none at all:
+	// never a short list taken for the whole of one
+	b, err := io.ReadAll(io.LimitReader(res.Body, most+1))
+	if err != nil || int64(len(b)) > most {
 		return restRes{}
 	}
-	return restRes{status: res.StatusCode, j: alyJSON(b), raw: b}
+	return restRes{status: res.StatusCode, head: res.Header, j: alyJSON(b), raw: b}
 }
 
 // restBearer: the headers of a call with a token.
@@ -328,6 +342,57 @@ func cloudTok(s string) string {
 		return s
 	}
 	return s[len(s)-4:]
+}
+
+// jsText: a provider's string as the usage cards' libraries cleaned it:
+// control characters and angle brackets made spaces, trimmed, then at most n
+// characters as JavaScript counts them; "" for anything else.
+func jsText(v any, n int) string {
+	s, _ := v.(string)
+	return cloudSlice16(jsTrim(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '<' || r == '>' {
+			return ' '
+		}
+		return r
+	}, s)), n)
+}
+
+// jsAmount: Number(v) of a number or a string of one; 0 where it is neither,
+// or not above 0.
+func jsAmount(v any) float64 {
+	f, ok := jNum(v)
+	if s, is := v.(string); is {
+		f, ok = jsNumber(s)
+	}
+	if !ok || !(f > 0) {
+		return 0
+	}
+	return f
+}
+
+// cloudOnlyKey: the Check of a provider that keeps one key for each who: a
+// token of the shape re, its last four characters naming it on the card. who
+// is the account, so another token takes the place of the one kept.
+func cloudOnlyKey(f map[string]string, re *regexp.Regexp, who string) (map[string]string, string, string) {
+	clean, _, why := cloudTokCheck(f, re)
+	if why != "" {
+		return nil, "", why
+	}
+	return clean, who, ""
+}
+
+// cloudScrub: an answer with the key taken out wherever a provider's own
+// words quoted it.
+func cloudScrub(out map[string]any, secret string) map[string]any {
+	b, err := ociJSON(out)
+	if err != nil || len(secret) < 8 || !bytes.Contains(b, []byte(secret)) {
+		return out
+	}
+	m, _ := alyJSON(bytes.ReplaceAll(b, []byte(secret), []byte("\u2026"))).(map[string]any)
+	if m == nil {
+		return cloudFail("refused")
+	}
+	return m
 }
 
 // cloudHas: v is among l.

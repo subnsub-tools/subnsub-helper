@@ -7,7 +7,7 @@ package main
    site's server, which signed the provider's requests with it and answered.
    Since 2026-12-13 the keys belong to the account's main helper: every
    request to a provider is made by the helper, and the browser only shows
-   what the helper passes on; all thirteen cards move here.
+   what the helper passes on. All thirteen cards are here since 2026-12-14.
 
    So a key is kept HERE, on the account's main helper, in a file only
    this user can read (cloud-keys.json in the configuration directory), and
@@ -20,10 +20,11 @@ package main
    What the page asks:
      POST /v1/cloud       a reading: { p, op, acct, ref? } with op keys (what
                           is kept here, every provider's), summary, firewall
-                          or detail. A browser on this machine's list may ask,
-                          where a dashboard key is pinned; the answer is the
-                          provider's, in the shape the site's endpoints gave
-                          (functions/_lib/cloudep.js, until 2026-12-14), so
+                          or detail, or one of a provider's own (where, bill,
+                          list; traffic, domains; who). A browser on this
+                          machine's list may ask, where a dashboard key is
+                          pinned; the answer is the provider's, in the shape
+                          the site's endpoints gave (until 2026-12-14), so
                           the cards draw it as they did.
      command cloud-key    { op: add, p, name, f } a key kept (one of the same
                           account replaces it), { op: rm, id } one forgotten.
@@ -52,7 +53,9 @@ package main
    built here from what the key names (an Oracle Cloud region is checked for
    its shape before it is put in a host name), never across a redirect. A
    provider's own error text is not passed on, only which kind of refusal it
-   was. */
+   was (but for Cloudflare's, cloud_cf.go, the key taken out of it). One
+   reading asks others than a provider, with no key: when a domain runs out
+   is asked of its registry (cloud_cf.go cfExpiry). */
 
 import (
 	"context"
@@ -132,6 +135,11 @@ type cloudQuery struct {
 	What    string   `json:"what,omitempty"`
 	Regions []string `json:"regions,omitempty"`
 	From    int      `json:"from,omitempty"`
+	// Of: the account a usage card's key is asked about where it reads
+	// several (Cloudflare: its ID; GitHub: its name); Org: whether GitHub's
+	// is an organization, nil where that is not known.
+	Of  string `json:"of,omitempty"`
+	Org *bool  `json:"org,omitempty"`
 	// Changes: what a change does, a set at a time, in order. The Firewalls
 	// card applies all it has staged with one press, and one passkey
 	// answers for all of them.
@@ -182,11 +190,12 @@ type cloudProvider struct {
 	Check func(f map[string]string) (clean map[string]string, account string, why string)
 	// Public: the fields the page is told, the secret never among them.
 	Public []string
-	// Read answers summary, firewall and detail, and where those have
-	// them, where, bill and list.
+	// Read answers the readings the provider has, and bad-request to any
+	// other.
 	Read func(ctx context.Context, k cloudKey, q cloudQuery) any
 	// Change: one set's rules; Power: an instance's action (q's Ref and
-	// Action, and its Svc and Region where the provider has them).
+	// Action, and its Svc and Region where the provider has them). Neither
+	// where a provider is only read.
 	Change func(ctx context.Context, k cloudKey, c cloudChange) map[string]any
 	Power  func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any
 }
@@ -417,7 +426,7 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 		return cloudKeysView()
 	}
 	switch q.Op {
-	case "summary", "firewall", "detail", "where", "bill", "list":
+	case "summary", "firewall", "detail", "where", "bill", "list", "traffic", "domains", "who":
 	default:
 		return cloudFail("bad-request")
 	}
@@ -571,11 +580,11 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 		return cloudFail("bad-request")
 	}
 	prov := cloudProviders[q.P]
-	if prov == nil {
+	if prov == nil || prov.Change == nil || prov.Power == nil {
 		return cloudFail("bad-request")
 	}
 	// what readings alone are asked with
-	if len(q.Known) > 0 || len(q.Not) > 0 || q.What != "" || len(q.Regions) > 0 || q.From != 0 {
+	if len(q.Known) > 0 || len(q.Not) > 0 || q.What != "" || len(q.Regions) > 0 || q.From != 0 || q.Of != "" || q.Org != nil {
 		return cloudFail("bad-request")
 	}
 	switch q.Op {
