@@ -314,8 +314,10 @@ func cloudKeysView() map[string]any {
 	}
 	sort.Strings(ps)
 	// marks: a key's mark may be named, in a reading and to forget it, and
-	// keep is known
-	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true}
+	// keep is known. once: an AWS account's bill is read once for every
+	// browser (cloud_awsbill.go), and no figure of AWS's is asked with
+	// GetMetricData, so a key needs no right to it.
+	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "once": true}
 }
 
 // cloudName: a key's name as the page gave it (a profile's, in Oracle
@@ -565,6 +567,7 @@ func runCloudKey(line string) any {
 		if saveCloudKeys(next) != nil {
 			return cloudFail("unwritable")
 		}
+		awsBillsPrune(next)
 		v := cloudKeysView()
 		v["id"] = id
 		return v
@@ -586,6 +589,7 @@ func runCloudKey(line string) any {
 		if len(next) != len(keys) && saveCloudKeys(next) != nil {
 			return cloudFail("unwritable")
 		}
+		awsBillsPrune(next)
 		return cloudKeysView()
 	}
 	return cloudFail("bad-request")

@@ -242,8 +242,11 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 	if writeFileAtomic(reqPath, body) != nil {
 		return
 	}
-	defer os.Remove(reqPath)
+	// The question goes first (deferred calls run last to first): with the
+	// answer gone and the question still there, a second answer would find
+	// room and be taken as the first.
 	defer os.Remove(ansPath)
+	defer os.Remove(reqPath)
 	start := time.Now()
 	for {
 		if b, err := os.ReadFile(ansPath); err == nil && strings.HasSuffix(string(b), "\n") {

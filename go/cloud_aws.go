@@ -20,8 +20,9 @@ package main
 // What is asked of the key, with no region (q.op):
 //   where   the regions one service (svc: ec2 or ls) has instances in
 //   bill    what the account has cost, this month and last (Cost Explorer,
-//           which charges USD 0.01 a request: the card asks at most every 12
-//           hours, with its switch on)
+//           which charges USD 0.01 a request: the card asks with its switch
+//           on, and an account is read at most every 12 hours, whoever asks:
+//           cloud_awsbill.go)
 //   list    what else the account has, a kind at a time (cloud_awslist.go)
 // and of one service in one region (svc, region): summary, firewall,
 // detail, a change of one set's rules, an action asked of an instance
@@ -148,7 +149,7 @@ func awsRead(ctx context.Context, k cloudKey, q cloudQuery) any {
 	case "where":
 		out = awsWhere(ctx, key, q.Svc, q.Known, now)
 	case "bill":
-		out = awsBill(ctx, key, q.Not, now)
+		out = awsBill(ctx, k, q.Not, now)
 	case "list":
 		out = awsList(ctx, key, q.What, q.Regions, q.From, now)
 	case "summary", "firewall", "detail":
@@ -308,8 +309,12 @@ func cloudWhen(s string) int64 {
 
 // jsRound: to the nearest whole number as JavaScript's Math.round has it, a
 // half always up (-1.5 to -1, where math.Round gives -2), as the site's
-// endpoints rounded: a bill less its credits may be below zero.
+// endpoints rounded: a bill less its credits may be below zero. The
+// conversion keeps v as it was rounded when it was worked out: where this is
+// inlined after a product (cloudR2), arm64 would otherwise take the product
+// and v - r in one step, and 5.005 would come to 5.00, not 5.01.
 func jsRound(v float64) float64 {
+	v = float64(v)
 	r := math.Floor(v)
 	if v-r >= 0.5 {
 		r++
@@ -712,11 +717,11 @@ func (x *awsX) post(host, region, service string, headers map[string]string, bod
 		return awsResp{fail: cloudFail("unreachable")}
 	}
 	if n, e := strconv.ParseInt(res.Header.Get("content-length"), 10, 64); e == nil && n > awsBodyMax {
-		return awsResp{fail: cloudFail("refused")}
+		return awsResp{status: res.StatusCode, fail: cloudFail("refused")}
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, awsBodyMax+1))
 	if err != nil {
-		return awsResp{fail: cloudFail("unreachable")}
+		return awsResp{status: res.StatusCode, fail: cloudFail("unreachable")}
 	}
 	t := string(raw)
 	if len(raw) > awsBodyMax {
@@ -789,10 +794,13 @@ func awsDecode(s string) map[string]any {
 	return m
 }
 
+// took: AWS took the request and answered it, whether or not the answer could
+// be read; what it charges for, it has charged for.
 type awsJ struct {
 	data map[string]any
 	fail map[string]any
 	typ  string
+	took bool
 }
 
 // json: one call of an AWS JSON 1.1 API (target: its x-amz-target). The
@@ -802,15 +810,16 @@ func (x *awsX) json(host, region, service, target string, payload any) awsJ {
 	b, _ := ociJSON(payload)
 	body := string(b)
 	r := x.post(host, region, service, map[string]string{"content-type": "application/x-amz-json-1.1", "x-amz-target": target}, &body, "/", nil)
+	took := r.status >= 200 && r.status < 300
 	if r.fail != nil {
-		return awsJ{fail: r.fail}
+		return awsJ{fail: r.fail, took: took}
 	}
 	j := awsDecode(r.body)
-	if r.status >= 200 && r.status < 300 {
+	if took {
 		if j == nil {
-			return awsJ{fail: cloudFail("refused")}
+			return awsJ{fail: cloudFail("refused"), took: true}
 		}
-		return awsJ{data: j}
+		return awsJ{data: j, took: true}
 	}
 	t, _ := j["__type"].(string)
 	if t == "" {
@@ -1269,7 +1278,8 @@ type awsCost struct{ amount, last, same float64 }
 // exclusive, so tomorrow's date takes today in. An account with more than
 // three pages of days is read again a month at a time, without the days;
 // with pages left unread even so, it is refused rather than shown short.
-func awsCosts(x *awsX) (map[string]any, map[string]any) {
+// paid: the requests AWS took, each of which it charges for.
+func awsCosts(x *awsX) (bill, refusal map[string]any, paid int) {
 	d := x.now.UTC()
 	y, m, today := d.Year(), d.Month(), d.Day()
 	first := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
@@ -1339,6 +1349,9 @@ func awsCosts(x *awsX) (map[string]any, map[string]any) {
 				cloudPause(x.ctx, x.wait)
 				r = x.json("ce.us-east-1.amazonaws.com", "us-east-1", "ce", "AWSInsightsIndexService.GetCostAndUsage", a)
 			}
+			if r.took {
+				paid++
+			}
 			if r.fail != nil {
 				return false, r.fail
 			}
@@ -1389,10 +1402,10 @@ func awsCosts(x *awsX) (map[string]any, map[string]any) {
 		more, fail = read(monthly, 2)
 	}
 	if fail != nil {
-		return nil, fail
+		return nil, fail, paid
 	}
 	if more {
-		return nil, cloudFail("refused")
+		return nil, cloudFail("refused"), paid
 	}
 	sum := func(f func(*awsCost) float64) float64 {
 		t := 0.0
@@ -1404,7 +1417,7 @@ func awsCosts(x *awsX) (map[string]any, map[string]any) {
 	if cur == "" {
 		cur = "USD"
 	}
-	bill := map[string]any{"amount": cloudR2(sum(func(o *awsCost) float64 { return o.amount })), "currency": cur, "last": cloudR2(sum(func(o *awsCost) float64 { return o.last }))}
+	bill = map[string]any{"amount": cloudR2(sum(func(o *awsCost) float64 { return o.amount })), "currency": cur, "last": cloudR2(sum(func(o *awsCost) float64 { return o.last }))}
 	if daily {
 		bill["same"] = cloudR2(sum(func(o *awsCost) float64 { return o.same }))
 	} else {
@@ -1446,43 +1459,7 @@ func awsCosts(x *awsX) (map[string]any, map[string]any) {
 		}
 		bill["days"], bill["before"] = dd, pp
 	}
-	return bill, nil
-}
-
-// { ok, captured_at, year, month, owner, bill } or, where the key may not
-// read it or the account has no cost data yet, { ok, …, bill_error }. A key
-// AWS does not take, or no answer, is a refusal. Whose the key is is asked
-// first: not names the accounts whose bill the card has, and a key of one of
-// them reads nothing, as it would be charged for and counted twice
-// ({ ok, …, same: true }).
-func awsBill(ctx context.Context, k awsKey, not []string, now time.Time) map[string]any {
-	x := awsAt(ctx, k, "us-east-1", now, awsCallMS)
-	owner, f := awsWhose(x)
-	if f != nil && f["error"] == "rate-limited" {
-		cloudPause(ctx, x.wait)
-		owner, f = awsWhose(x)
-	}
-	if f != nil {
-		return f
-	}
-	d := now.UTC()
-	out := map[string]any{"ok": true, "captured_at": now.Unix(), "year": d.Year(), "month": int(d.Month()), "owner": owner}
-	for _, n := range not {
-		if n == owner {
-			out["same"] = true
-			return out
-		}
-	}
-	bill, fail := awsCosts(x)
-	switch {
-	case fail == nil:
-		out["bill"] = bill
-	case fail["error"] == "no-access" || fail["error"] == "not-open" || fail["error"] == "refused":
-		out["bill_error"] = fail["error"]
-	default:
-		return fail
-	}
-	return out
+	return bill, nil, paid
 }
 
 // awsBytes is a body for the tests to compare: JSON as the site wrote it.

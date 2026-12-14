@@ -397,6 +397,16 @@ func TestAISpendAddsAMonthUp(t *testing.T) {
 	}
 }
 
+// The same on every processor, and as Math.round(v * 100) / 100 has it: half
+// a cent goes up, where the product comes to one.
+func TestCloudRoundsAsThePageDoes(t *testing.T) {
+	for v, want := range map[float64]float64{1.005: 1, 5.005: 5.01, 3.505: 3.51, 0.285: 0.28, -1.005: -1, 2.5: 2.5, 10.005: 10.01} {
+		if got := cloudR2(v); got != want {
+			t.Errorf("%v: %v, want %v", v, got, want)
+		}
+	}
+}
+
 // Not known to be an organization, an account's report is asked for as one
 // first, then as a person's; known, as what it is alone.
 func TestGitHubAddsAMonthUp(t *testing.T) {

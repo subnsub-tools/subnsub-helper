@@ -8,8 +8,9 @@ package main
 // DescribeSecurityGroups and DescribeSecurityGroupRules (the groups' names
 // and inbound rules); for one instance opened on its card, DescribeInstances
 // for it alone, DescribeVolumes, DescribeImages, DescribeInstanceAttribute
-// and CloudWatch's GetMetricData. What is changed: rules added to one
-// security group with AuthorizeSecurityGroupIngress (an existing one is not
+// and CloudWatch's GetMetricStatistics (which has a free allowance;
+// GetMetricData is charged for from the first). What is changed: rules added
+// to one security group with AuthorizeSecurityGroupIngress (an existing one is not
 // added twice), or taken away with RevokeSecurityGroupIngress by their IDs
 // (those still there); an instance started, stopped or rebooted.
 //
@@ -1083,8 +1084,11 @@ func ec2About(r awsQ) map[string]any {
 	return r.fail
 }
 
-// Its last 24 hours, an hour at a time, from GetMetricData: each measure at
-// Period 3600 from the start of the hour 23 hours before this one to now.
+// Its last 24 hours, an hour at a time, from GetMetricStatistics: each
+// measure at Period 3600 from the start of the hour 23 hours before this one
+// to now, a request each, eight at a time. These come out of the million
+// requests a month CloudWatch answers free of charge; GetMetricData, which
+// would take them all in one, is charged for from the first.
 //
 //	cpu, cpu_max    AWS/EC2 CPUUtilization, the hour's Average and Maximum
 //	mem             CWAgent mem_used_percent, where the CloudWatch agent
@@ -1094,120 +1098,90 @@ func ec2About(r awsQ) map[string]any {
 //	                of each EBS volume attached to it, and of AWS/EC2
 //	                DiskReadBytes and DiskWriteBytes, added up for the hour
 //
-// CloudWatch may split its answer into pages; two are read at most. A query
-// not Complete after them, Forbidden or InternalError on a page, or not
-// answered at all, leaves out what it was for rather than show it short,
-// and error says so.
+// A measure CloudWatch did not answer for is left out, with what it was to
+// be added to, rather than shown short, and error says so.
 func ec2Readings(x *awsX, id string, vols []string) (map[string]any, string) {
 	const hour = int64(3600000)
 	from := (x.now.UnixMilli()/hour)*hour - 23*hour
-	type mq struct{ id, ns, name, dim, value, stat string }
+	// stats: what is asked of the measure, and the name each goes by here
+	type mq struct {
+		ns, name, dim, value string
+		stats                [][2]string
+	}
+	sum := func(as string) [][2]string { return [][2]string{{"Sum", as}} }
 	q := []mq{
-		{"cpu", "AWS/EC2", "CPUUtilization", "InstanceId", id, "Average"}, {"cpu_max", "AWS/EC2", "CPUUtilization", "InstanceId", id, "Maximum"},
-		{"mem", "CWAgent", "mem_used_percent", "InstanceId", id, "Average"},
-		{"net_in", "AWS/EC2", "NetworkIn", "InstanceId", id, "Sum"}, {"net_out", "AWS/EC2", "NetworkOut", "InstanceId", id, "Sum"},
+		{"AWS/EC2", "CPUUtilization", "InstanceId", id, [][2]string{{"Average", "cpu"}, {"Maximum", "cpu_max"}}},
+		{"CWAgent", "mem_used_percent", "InstanceId", id, [][2]string{{"Average", "mem"}}},
+		{"AWS/EC2", "NetworkIn", "InstanceId", id, sum("net_in")}, {"AWS/EC2", "NetworkOut", "InstanceId", id, sum("net_out")},
 	}
 	disk := len(vols) <= ec2VolumesMax
 	if disk {
-		q = append(q, mq{"sr", "AWS/EC2", "DiskReadBytes", "InstanceId", id, "Sum"}, mq{"sw", "AWS/EC2", "DiskWriteBytes", "InstanceId", id, "Sum"})
+		q = append(q, mq{"AWS/EC2", "DiskReadBytes", "InstanceId", id, sum("sr")}, mq{"AWS/EC2", "DiskWriteBytes", "InstanceId", id, sum("sw")})
 		for n, v := range vols {
-			q = append(q, mq{"vr" + strconv.Itoa(n), "AWS/EBS", "VolumeReadBytes", "VolumeId", v, "Sum"}, mq{"vw" + strconv.Itoa(n), "AWS/EBS", "VolumeWriteBytes", "VolumeId", v, "Sum"})
+			q = append(q, mq{"AWS/EBS", "VolumeReadBytes", "VolumeId", v, sum("vr" + strconv.Itoa(n))}, mq{"AWS/EBS", "VolumeWriteBytes", "VolumeId", v, sum("vw" + strconv.Itoa(n))})
 		}
 	}
-	params := map[string]string{"StartTime": cloudISO(time.UnixMilli(from)), "EndTime": cloudISO(x.now)}
-	asked := map[string]bool{}
+	got, fails := map[string][]*float64{}, make([]string, len(q))
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		room = make(chan struct{}, 8)
+	)
 	for n, m := range q {
-		k := "MetricDataQueries.member." + strconv.Itoa(n+1) + "."
-		mm := k + "MetricStat.Metric."
-		params[k+"Id"] = m.id
-		params[mm+"Namespace"] = m.ns
-		params[mm+"MetricName"] = m.name
-		params[mm+"Dimensions.member.1.Name"] = m.dim
-		params[mm+"Dimensions.member.1.Value"] = m.value
-		params[k+"MetricStat.Period"] = "3600"
-		params[k+"MetricStat.Stat"] = m.stat
-		asked[m.id] = true
-	}
-	got, said := map[string][]*float64{}, map[string]string{}
-	token, late := "", ""
-	for page := 0; page < 2; page++ {
-		p := params
-		if token != "" {
-			p = map[string]string{}
-			for k, v := range params {
-				p[k] = v
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			room <- struct{}{}
+			defer func() { <-room }()
+			p := map[string]string{
+				"Namespace": m.ns, "MetricName": m.name, "Dimensions.member.1.Name": m.dim, "Dimensions.member.1.Value": m.value,
+				"StartTime": cloudISO(time.UnixMilli(from)), "EndTime": cloudISO(x.now), "Period": "3600",
 			}
-			p["NextToken"] = token
-		}
-		r := x.calmQ("monitoring", "GetMetricData", p)
-		if r.fail != nil {
-			if page == 0 {
-				return map[string]any{}, r.fail["error"].(string)
+			for k, s := range m.stats {
+				p["Statistics.member."+strconv.Itoa(k+1)] = s[0]
 			}
-			late = r.fail["error"].(string)
-			break
-		}
-		if res := axFind(r.doc, "MetricDataResults"); res != nil {
-			for _, m := range axKids(res, "member") {
-				qid, status := axVal(m, "Id"), axVal(m, "StatusCode")
-				was := said[qid]
-				if !asked[qid] || was == "Forbidden" || was == "InternalError" {
-					continue
-				}
-				said[qid] = status
-				if status == "Forbidden" || status == "InternalError" {
-					continue
-				}
-				list := got[qid]
-				if list == nil {
-					list = make([]*float64, 24)
-				}
-				t, v := axKids(axKid(m, "Timestamps"), "member"), axKids(axKid(m, "Values"), "member")
-				for j := 0; j < len(t) && j < len(v); j++ {
-					ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(t[j].t))
+			r := x.calmQ("monitoring", "GetMetricStatistics", p)
+			if r.fail != nil {
+				fails[n], _ = r.fail["error"].(string)
+				return
+			}
+			lists := make([][]*float64, len(m.stats))
+			for k := range lists {
+				lists[k] = make([]*float64, 24)
+			}
+			if pts := axFind(r.doc, "Datapoints"); pts != nil {
+				for _, d := range axKids(pts, "member") {
+					t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(axVal(d, "Timestamp")))
 					if err != nil {
 						continue
 					}
-					at := int(math.Floor(float64(ts.UnixMilli()-from) / float64(hour)))
-					n, err := strconv.ParseFloat(strings.TrimSpace(v[j].t), 64)
-					if at >= 0 && at < 24 && err == nil && !math.IsInf(n, 0) && !math.IsNaN(n) {
-						nn := n
-						list[at] = &nn
+					at := int(math.Floor(float64(t.UnixMilli()-from) / float64(hour)))
+					if at < 0 || at >= 24 {
+						continue
+					}
+					for k, s := range m.stats {
+						if v, err := strconv.ParseFloat(strings.TrimSpace(axVal(d, s[0])), 64); err == nil && !math.IsInf(v, 0) && !math.IsNaN(v) {
+							lists[k][at] = &v
+						}
 					}
 				}
-				got[qid] = list
 			}
-		}
-		token = axVal(axKid(r.doc, "GetMetricDataResult"), "NextToken")
-		pending := false
-		for qid := range asked {
-			if s, ok := said[qid]; !ok || s == "PartialData" {
-				pending = true
+			mu.Lock()
+			defer mu.Unlock()
+			for k, s := range m.stats {
+				got[s[1]] = lists[k]
 			}
-		}
-		if token == "" || !pending {
-			break
-		}
+		}()
 	}
-	// a query not answered in full is left out, not shown short
-	short, forbidden := 0, false
-	for _, m := range q {
-		if said[m.id] != "Complete" {
-			short++
-			forbidden = forbidden || said[m.id] == "Forbidden"
-			delete(got, m.id)
-		}
-	}
+	wg.Wait()
 	errText := ""
-	if short > 0 {
-		switch {
-		case forbidden:
-			errText = "no-access"
-		case late != "":
-			errText = late
-		default:
-			errText = "refused"
+	for _, f := range fails {
+		if f != "" && (errText == "" || f == "no-access") {
+			errText = f
 		}
+	}
+	if len(got) == 0 {
+		return map[string]any{}, errText
 	}
 	tenth := func(v float64) any { return math.Round(v*10) / 10 }
 	bytes := func(v float64) any { return math.Max(0, math.Round(v)) }
