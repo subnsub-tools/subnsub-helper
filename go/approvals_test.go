@@ -10,7 +10,15 @@ import (
 	"time"
 )
 
-const approvalsAsk = `{"hook_event_name":"PermissionRequest","session_id":"3f2a9c1e-aaaa-bbbb-cccc-000000000001","cwd":"/home/u/src/relay","tool_name":"Bash","tool_input":{"command":"npm test -- upload\n  --watch=false","description":"run the tests"}}`
+const approvalsAskFmt = `{"hook_event_name":"PermissionRequest","session_id":"3f2a9c1e-aaaa-bbbb-cccc-000000000001","cwd":%s,"tool_name":"Bash","tool_input":{"command":"npm test -- upload\n  --watch=false","description":"run the tests"}}`
+
+// approvalsAsk is the question with the folder it is asked from: one that is
+// a full path on the system the test runs on.
+var approvalsCwd = func() string { d, _ := os.Getwd(); return d }()
+var approvalsAsk = func() string {
+	c, _ := json.Marshal(approvalsCwd)
+	return strings.Replace(approvalsAskFmt, "%s", string(c), 1)
+}()
 
 func approvalsOpts() approvalsHookOpts {
 	return approvalsHookOpts{seen: 2 * time.Second, wait: 3 * time.Second, tick: 5 * time.Millisecond}
@@ -60,7 +68,7 @@ func TestApprovalsHookAnswers(t *testing.T) {
 		done := make(chan struct{})
 		go func() { approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts()); close(done) }()
 		r := waitReq(t, dir)
-		if r.Tool != "Bash" || r.Text != "npm test -- upload\n--watch=false" || r.Cwd != "/home/u/src/relay" || r.Agent != "claude" || r.Pid != 0 ||
+		if r.Tool != "Bash" || r.Text != "npm test -- upload\n--watch=false" || r.Cwd != approvalsCwd || r.Agent != "claude" || r.Pid != 0 ||
 			r.Session != "3f2a9c1e-aaaa-bbbb-cccc-000000000001" {
 			t.Fatalf("question: %+v", r)
 		}
@@ -97,6 +105,31 @@ func TestApprovalsHookAnswers(t *testing.T) {
 		if l, _ := filepath.Glob(filepath.Join(dir, "*.ans")); len(l) != 0 {
 			t.Fatalf("%s: the answer is left behind", c.what)
 		}
+	}
+}
+
+func TestApprovalsHookTakesNoHalfAnswer(t *testing.T) {
+	dir := t.TempDir()
+	approvalTouch(dir, time.Now())
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() { approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts()); close(done) }()
+	r := waitReq(t, dir)
+	ans := filepath.Join(dir, r.ID+".ans")
+	if err := os.WriteFile(ans, []byte("allow"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+		t.Fatalf("an answer still being written was acted on: %q", out.String())
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := os.WriteFile(ans, []byte("allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if !strings.Contains(out.String(), `"behavior":"allow"`) {
+		t.Fatalf("the finished answer: %q", out.String())
 	}
 }
 

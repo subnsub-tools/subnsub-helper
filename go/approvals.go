@@ -246,7 +246,7 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 	defer os.Remove(ansPath)
 	start := time.Now()
 	for {
-		if b, err := os.ReadFile(ansPath); err == nil {
+		if b, err := os.ReadFile(ansPath); err == nil && strings.HasSuffix(string(b), "\n") {
 			switch strings.TrimSpace(string(b)) {
 			case "allow":
 				io.WriteString(out, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`+"\n")
@@ -349,23 +349,21 @@ func approvalsAnswer(dir, id, what string) string {
 	if _, err := os.Stat(filepath.Join(dir, id+".req")); err != nil {
 		return "not-found"
 	}
-	// Written whole under another name, then linked into place: a link
-	// fails where the name is taken, so of two pages answering at once the
-	// first answer stands, and the hook never reads half of one.
+	// Created only where there is none, so of two pages answering at once
+	// the first answer stands. (Not a hard link from a finished file: Android
+	// allows none.) The answer ends with a line break, and the hook takes no
+	// answer without one, so it never acts on half of one.
 	ans := filepath.Join(dir, id+".ans")
-	tmp, err := os.CreateTemp(dir, id+".tmp-*")
+	f, err := os.OpenFile(ans, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "failed"
-	}
-	defer os.Remove(tmp.Name())
-	_, werr := tmp.WriteString(what + "\n")
-	if cerr := tmp.Close(); werr != nil || cerr != nil {
-		return "failed"
-	}
-	if err := os.Link(tmp.Name(), ans); err != nil {
-		if _, serr := os.Stat(ans); serr == nil {
+		if os.IsExist(err) {
 			return "not-found" // answered already
 		}
+		return "failed"
+	}
+	_, werr := f.WriteString(what + "\n")
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		os.Remove(ans)
 		return "failed"
 	}
 	return ""
