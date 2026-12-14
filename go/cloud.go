@@ -26,8 +26,10 @@ package main
                           pinned; the answer is the provider's, in the shape
                           the site's endpoints gave (until 2026-12-14), so
                           the cards draw it as they did.
-     command cloud-key    { op: add, p, name, f } a key kept (one of the same
-                          account replaces it), { op: rm, id } one forgotten.
+     command cloud-key    { op: add, p, name, f, keep? } a key kept (one of
+                          the same account replaces it; with keep, only where
+                          none or this very key is), { op: rm, id, mark? }
+                          one forgotten.
      command cloud        { q, ok? }: a change, q the request (written into
                           the line as it was hashed), with the id of the
                           command that carries it: rules added to a
@@ -140,6 +142,10 @@ type cloudQuery struct {
 	// is an organization, nil where that is not known.
 	Of  string `json:"of,omitempty"`
 	Org *bool  `json:"org,omitempty"`
+	// Mark: the key a reading is meant for, as the page was last told it
+	// (cloudKeyMark): an account's id stays when its key is replaced, and
+	// what the new one reads is not the old one's. Empty: not said.
+	Mark string `json:"mark,omitempty"`
 	// Changes: what a change does, a set at a time, in order. The Firewalls
 	// card applies all it has staged with one press, and one passkey
 	// answers for all of them.
@@ -307,7 +313,9 @@ func cloudKeysView() map[string]any {
 		ps = append(ps, p)
 	}
 	sort.Strings(ps)
-	return map[string]any{"ok": true, "keys": list, "providers": ps}
+	// marks: a key's mark may be named, in a reading and to forget it, and
+	// keep is known
+	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true}
 }
 
 // cloudName: a key's name as the page gave it (a profile's, in Oracle
@@ -438,7 +446,7 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 		return cloudFail("bad-request")
 	}
 	k, ok := cloudKeyFor(q.P, q.Acct)
-	if !ok {
+	if !ok || (q.Mark != "" && q.Mark != cloudKeyMark(k)) {
 		return cloudFail("no-key")
 	}
 	most := prov.PerMinute
@@ -466,6 +474,13 @@ type cloudKeyCmd struct {
 	ID   string            `json:"id,omitempty"`
 	Name string            `json:"name,omitempty"`
 	F    map[string]string `json:"f,omitempty"`
+	// Keep: the key is one a browser had from before, handed over by itself:
+	// it takes no other's place. Two browsers may each have one, and the
+	// second is told there is no room ("full") rather than that it is kept.
+	Keep bool `json:"keep,omitempty"`
+	// Mark: the key to forget, as the page was last told it; another in its
+	// place since stays.
+	Mark string `json:"mark,omitempty"`
 }
 
 // cloudCmd is cloud's line: the request, and the passkey's word on it where
@@ -528,6 +543,14 @@ func runCloudKey(line string) any {
 		n := 0
 		for _, x := range keys {
 			if x.P == k.P && x.ID == id {
+				if was, _, why := prov.Check(x.F); k.Keep && why == "" {
+					if cloudKeyMark(cloudKey{P: k.P, F: was}) != cloudKeyMark(cloudKey{P: k.P, F: clean}) {
+						return cloudFail("full")
+					}
+					v := cloudKeysView()
+					v["id"] = id
+					return v
+				}
 				continue
 			}
 			if x.P == k.P {
@@ -549,6 +572,13 @@ func runCloudKey(line string) any {
 		next := make([]cloudKey, 0, len(keys))
 		for _, x := range keys {
 			if x.ID == k.ID && (k.P == "" || x.P == k.P) {
+				if k.Mark != "" {
+					if prov := cloudProviders[x.P]; prov != nil {
+						if was, _, why := prov.Check(x.F); why == "" && cloudKeyMark(cloudKey{P: x.P, F: was}) != k.Mark {
+							return cloudFail("no-key")
+						}
+					}
+				}
 				continue
 			}
 			next = append(next, x)
@@ -584,7 +614,7 @@ func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
 		return cloudFail("bad-request")
 	}
 	// what readings alone are asked with
-	if len(q.Known) > 0 || len(q.Not) > 0 || q.What != "" || len(q.Regions) > 0 || q.From != 0 || q.Of != "" || q.Org != nil {
+	if len(q.Known) > 0 || len(q.Not) > 0 || q.What != "" || len(q.Regions) > 0 || q.From != 0 || q.Of != "" || q.Org != nil || q.Mark != "" {
 		return cloudFail("bad-request")
 	}
 	switch q.Op {

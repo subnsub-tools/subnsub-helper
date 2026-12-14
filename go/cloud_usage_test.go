@@ -79,6 +79,58 @@ func TestUsageKeysReplaceTheOneKept(t *testing.T) {
 	}
 }
 
+// A key a browser had from before takes no other's place: the same key again
+// is kept as it is, another (though it ends alike) is told there is no room.
+// A key is forgotten, and read with, only as the one the page knows.
+func TestUsageKeysAreNamedByTheirMark(t *testing.T) {
+	passkeyHome(t)
+	run := func(v map[string]any) map[string]any {
+		m, _ := runCloudKey(cloudKeyLine(t, v)).(map[string]any)
+		return m
+	}
+	one, two := "first-token-"+strings.Repeat("a", 24)+"same", "other-token-"+strings.Repeat("b", 24)+"same"
+	put := func(token string, keep bool) map[string]any {
+		return run(map[string]any{"op": "add", "p": "cf", "f": map[string]string{"token": token}, "keep": keep})
+	}
+	held := func() string {
+		k, _ := cloudKeyFor("cf", cloudKeyID("cf", "cf"))
+		return k.F["token"]
+	}
+	a := put(one, true)
+	if a["ok"] != true || a["marks"] != true || held() != one {
+		t.Fatalf("%v", a)
+	}
+	if r := put(one, true); r["ok"] != true || r["id"] != a["id"] {
+		t.Errorf("the same again: %v", r)
+	}
+	if r := put(two, true); r["error"] != "full" || held() != one {
+		t.Errorf("another, by itself: %v", r)
+	}
+	mark := a["keys"].([]map[string]any)[0]["mark"].(string)
+	if r := put(two, false); r["ok"] != true || held() != two {
+		t.Errorf("another, put in by the owner: %v", r)
+	}
+	if r := run(map[string]any{"op": "rm", "p": "cf", "id": a["id"], "mark": mark}); r["error"] != "no-key" || held() != two {
+		t.Errorf("the first forgotten once replaced: %v", r)
+	}
+	asked := 0
+	withREST(t, func(s restSeen) (int, string, map[string]string) { asked++; return 401, `{}`, nil })
+	read := func(mark string) map[string]any {
+		m, _ := cloudAnswer(context.Background(), cloudQuery{P: "cf", Op: "summary", Acct: a["id"].(string), Mark: mark}, time.Now()).(map[string]any)
+		return m
+	}
+	if r := read(mark); r["error"] != "no-key" || asked != 0 {
+		t.Errorf("read as the first: %v, %d asked", r, asked)
+	}
+	now := cloudKeysView()["keys"].([]map[string]any)[0]["mark"].(string)
+	if r := read(now); r["error"] != "bad-token" || asked == 0 {
+		t.Errorf("read as what is kept: %v", r)
+	}
+	if r := run(map[string]any{"op": "rm", "p": "cf", "id": a["id"], "mark": now}); r["ok"] != true || held() != "" {
+		t.Errorf("forgotten: %v", r)
+	}
+}
+
 // A provider that is only read takes no change and no power action, whatever
 // key it names.
 func TestUsageProvidersAreOnlyRead(t *testing.T) {
