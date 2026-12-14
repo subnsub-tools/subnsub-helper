@@ -10,11 +10,15 @@ package main
 // the Dashboard starts the agent with `claude --settings <that file>`, so
 // the only sessions that ask here are the ones started from the Dashboard.
 //
-// A question waits here only while a page is looking: every `approvals list`
-// marks the time, and a hook that finds the mark older than approvalsSeen
-// answers nothing at all, at once or as soon as the mark goes stale — and
-// Claude Code asks in its own terminal as it always did. Nothing is ever
-// allowed or refused by the helper itself.
+// A question waits here whether or not a page is open (2026-12-14: a browser
+// closed and opened again still finds it): Claude Code shows its own
+// question in the terminal at the same time, and whichever is answered
+// first counts. The hook lets go when the session's transcript shows the
+// result of this very tool call — it was answered in the terminal — or
+// after approvalsWait. A hook that cannot find its call in the transcript
+// (it is not told where the transcript is, or cannot read it) cannot see
+// that, and waits approvalsWaitBlind only. Nothing is ever allowed or
+// refused by the helper itself.
 //
 // What is kept, in <config>/approvals (0700), for as long as a question is
 // open: one <id>.req per question (the tool, what it was handed, the folder
@@ -23,6 +27,7 @@ package main
 // when the hook ends.
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +36,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,13 +46,20 @@ import (
 )
 
 const (
-	// How long after a page last listed the questions it still counts as
-	// looking. The page lists every few seconds while its tab shows.
-	approvalsSeen = 20 * time.Second
-	// The longest one question waits for the page; after it Claude Code asks
-	// in its terminal. The settings file gives the hook a little longer.
-	approvalsWait    = 10 * time.Minute
-	approvalsTimeout = 660 // seconds, the hook's own limit in the settings file
+	// The longest one question waits for a page; the terminal asks the whole
+	// time. The settings file gives the hook a little longer.
+	approvalsWait    = 24 * time.Hour
+	approvalsTimeout = 86460 // seconds, the hook's own limit in the settings file
+	// …and without a transcript to watch, where a question answered in the
+	// terminal would stay listed until the wait ends.
+	approvalsWaitBlind = 10 * time.Minute
+	// Of a transcript: how much is read in one go, how much of its end is
+	// read when the hook starts, the longest line kept, and how many looks
+	// in a row may fail before the hook counts as unable to see.
+	approvalsChunk = 1 << 20
+	approvalsTail  = 8 << 20
+	approvalsLine  = 16 << 20
+	approvalsFails = 25
 	// What a question shows of the tool's input, in runes.
 	approvalsText = 1500
 	// Questions open at once; one more is left to the terminal.
@@ -94,24 +107,144 @@ func approvalIDOk(id string) bool {
 	return true
 }
 
-// approvalSeenAt is when a page last listed the questions; zero for never.
-func approvalSeenAt(dir string) time.Time {
-	st, err := os.Stat(filepath.Join(dir, "seen"))
-	if err != nil {
-		return time.Time{}
-	}
-	return st.ModTime()
+// approvalWatch follows a session's transcript for one tool call — the one
+// the question is about, known by its tool and input: the hook is not told
+// its id — and for that call's result.
+type approvalWatch struct {
+	path  string
+	tool  string
+	input map[string]any
+	off   int64
+	rest  []byte          // a line that has not ended yet
+	skip  bool            // inside a line that is not read
+	open  map[string]bool // the ids of calls like this one with no result yet
+	found bool            // such a call has been seen
+	fails int             // looks that could not read, in a row
 }
 
-func approvalTouch(dir string, t time.Time) {
-	p := filepath.Join(dir, "seen")
-	if err := os.Chtimes(p, t, t); err != nil {
-		if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			f.Close()
-			os.Chtimes(p, t, t)
+// newApprovalWatch reads the transcript's end as it is now — the call is
+// written about when the hook starts, before or after — and nil when there
+// is no transcript to read.
+func newApprovalWatch(p, tool string, input map[string]any) *approvalWatch {
+	if !filepath.IsAbs(p) {
+		return nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	st, err := f.Stat()
+	f.Close()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	w := &approvalWatch{path: p, tool: tool, input: input, open: map[string]bool{}}
+	if st.Size() > approvalsTail {
+		w.off, w.skip = st.Size()-approvalsTail, true
+	}
+	w.read()
+	// calls like this one that already have their results are earlier ones
+	if len(w.open) == 0 {
+		w.found = false
+	}
+	return w
+}
+
+// read takes in what the transcript has gained. A transcript written anew
+// is followed from its new end.
+func (w *approvalWatch) read() {
+	f, err := os.Open(w.path)
+	if err != nil {
+		w.fails++
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		w.fails++
+		return
+	}
+	if st.Size() < w.off {
+		w.off, w.rest, w.skip = st.Size(), nil, false
+		return
+	}
+	buf := make([]byte, min(st.Size()-w.off, approvalsChunk))
+	for w.off < st.Size() {
+		n, err := f.ReadAt(buf[:min(st.Size()-w.off, int64(len(buf)))], w.off)
+		if n == 0 {
+			if err != nil {
+				w.fails++
+			}
+			return
+		}
+		w.off += int64(n)
+		for b := buf[:n]; len(b) > 0; {
+			i := bytes.IndexByte(b, '\n')
+			if i < 0 {
+				if len(w.rest)+len(b) > approvalsLine {
+					w.rest, w.skip = nil, true
+				} else if !w.skip {
+					w.rest = append(w.rest, b...)
+				}
+				break
+			}
+			if !w.skip {
+				w.line(append(w.rest, b[:i]...))
+			}
+			w.rest, w.skip = w.rest[:0], false
+			b = b[i+1:]
+		}
+	}
+	w.fails = 0
+}
+
+// line is one record of the transcript: an assistant's tool calls, or the
+// results handed back.
+func (w *approvalWatch) line(l []byte) {
+	if !bytes.Contains(l, []byte(`"tool_`)) {
+		return
+	}
+	var rec struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(l, &rec) != nil {
+		return
+	}
+	var blocks []struct {
+		Type  string          `json:"type"`
+		ID    string          `json:"id"`
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+		Of    string          `json:"tool_use_id"`
+	}
+	if json.Unmarshal(rec.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		switch b.Type {
+		case "tool_use":
+			var in map[string]any
+			if b.ID != "" && b.Name == w.tool && json.Unmarshal(b.Input, &in) == nil && reflect.DeepEqual(in, w.input) {
+				w.open[b.ID], w.found = true, true
+			}
+		case "tool_result":
+			delete(w.open, b.Of)
 		}
 	}
 }
+
+// done reports whether the call has its result. Two calls alike and open at
+// once are not told apart: both results are waited for.
+func (w *approvalWatch) done() bool {
+	w.read()
+	return w.found && len(w.open) == 0
+}
+
+// sees reports whether the call has been found in a transcript that can
+// still be read.
+func (w *approvalWatch) sees() bool { return w.found && w.fails <= approvalsFails }
 
 // approvalClean is what a card can show: control characters become spaces,
 // runs of spaces one, at most max runes. lines keeps the line breaks (a
@@ -184,8 +317,8 @@ func approvalText(tool string, input map[string]any) (string, bool) {
 
 // approvalsHookOpts are the hook's clocks, the tests' to shorten.
 type approvalsHookOpts struct {
-	seen, wait, tick time.Duration
-	stop             <-chan struct{}
+	wait, blind, tick time.Duration
+	stop              <-chan struct{}
 }
 
 // approvalsHook is one question from stdin to stdout. It prints the decision
@@ -195,15 +328,13 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 	if dir == "" {
 		return
 	}
-	if time.Since(approvalSeenAt(dir)) > o.seen {
-		return
-	}
 	raw, err := io.ReadAll(io.LimitReader(in, approvalsStdin+1))
 	if err != nil || len(raw) > approvalsStdin {
 		return
 	}
 	var q struct {
 		Event   string         `json:"hook_event_name"`
+		Script  string         `json:"transcript_path"`
 		Session string         `json:"session_id"`
 		Cwd     string         `json:"cwd"`
 		Tool    string         `json:"tool_name"`
@@ -238,6 +369,8 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 	if err != nil {
 		return
 	}
+	// before the question can be answered anywhere, so no result is missed
+	watch := newApprovalWatch(q.Script, q.Tool, q.Input)
 	reqPath, ansPath := filepath.Join(dir, req.ID+".req"), filepath.Join(dir, req.ID+".ans")
 	if writeFileAtomic(reqPath, body) != nil {
 		return
@@ -258,7 +391,16 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 			}
 			return // "pass", or anything else: the terminal asks
 		}
-		if time.Since(start) > o.wait || time.Since(approvalSeenAt(dir)) > o.seen {
+		wait := o.blind
+		if watch != nil {
+			if watch.done() {
+				return
+			}
+			if watch.sees() {
+				wait = o.wait
+			}
+		}
+		if time.Since(start) > wait {
 			return
 		}
 		select {
@@ -374,7 +516,7 @@ func approvalsAnswer(dir, id, what string) string {
 
 func runApprovalsCLI(rest []string) int {
 	usage := func() int {
-		warnf("usage: subnsub-helper approvals list [--json]              (the questions open now; marks a page as looking)")
+		warnf("usage: subnsub-helper approvals list [--json]              (the questions open now)")
 		warnf("       subnsub-helper approvals answer --id ID allow|deny|pass  (pass: leave it to the terminal)")
 		warnf("       subnsub-helper approvals hook                       (Claude Code's PermissionRequest hook; reads stdin)")
 		warnf("(answers a coding agent's permission questions for the sessions the Dashboard started)")
@@ -394,7 +536,7 @@ func runApprovalsCLI(rest []string) int {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		go func() { <-sig; close(stop) }()
-		approvalsHook(dir, os.Stdin, os.Stdout, approvalsHookOpts{seen: approvalsSeen, wait: approvalsWait, tick: 200 * time.Millisecond, stop: stop})
+		approvalsHook(dir, os.Stdin, os.Stdout, approvalsHookOpts{wait: approvalsWait, blind: approvalsWaitBlind, tick: 200 * time.Millisecond, stop: stop})
 		return 0
 	}
 	if dir == "" || os.MkdirAll(dir, 0o700) != nil {
@@ -411,7 +553,6 @@ func runApprovalsCLI(rest []string) int {
 			asJSON = true
 		}
 		t0 := time.Now()
-		approvalTouch(dir, t0)
 		l := approvalList{Pending: approvalsPending(dir, t0), Settings: approvalsSettings(dir)}
 		l.Ms = time.Since(t0).Milliseconds()
 		if asJSON {

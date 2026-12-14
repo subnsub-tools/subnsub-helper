@@ -21,7 +21,7 @@ var approvalsAsk = func() string {
 }()
 
 func approvalsOpts() approvalsHookOpts {
-	return approvalsHookOpts{seen: 2 * time.Second, wait: 3 * time.Second, tick: 5 * time.Millisecond}
+	return approvalsHookOpts{wait: 3 * time.Second, blind: 3 * time.Second, tick: 5 * time.Millisecond}
 }
 
 // waitReq is the one question open in dir, once the hook has written it.
@@ -42,28 +42,9 @@ func waitReq(t *testing.T, dir string) approvalReq {
 	return approvalReq{}
 }
 
-func TestApprovalsHookSilentWhenNobodyLooks(t *testing.T) {
-	dir := t.TempDir()
-	var out bytes.Buffer
-	t0 := time.Now()
-	approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts())
-	if out.Len() != 0 || time.Since(t0) > time.Second {
-		t.Fatalf("no page ever listed: want nothing at once, got %q after %v", out.String(), time.Since(t0))
-	}
-	approvalTouch(dir, time.Now().Add(-time.Minute))
-	approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts())
-	if out.Len() != 0 {
-		t.Fatalf("a page that left a minute ago is not looking: %q", out.String())
-	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
-		t.Fatalf("nothing but the mark is kept, got %d files", len(ents))
-	}
-}
-
 func TestApprovalsHookAnswers(t *testing.T) {
 	for _, c := range []struct{ what, behavior string }{{"allow", "allow"}, {"deny", "deny"}, {"pass", ""}} {
 		dir := t.TempDir()
-		approvalTouch(dir, time.Now())
 		var out bytes.Buffer
 		done := make(chan struct{})
 		go func() { approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts()); close(done) }()
@@ -110,7 +91,6 @@ func TestApprovalsHookAnswers(t *testing.T) {
 
 func TestApprovalsHookTakesNoHalfAnswer(t *testing.T) {
 	dir := t.TempDir()
-	approvalTouch(dir, time.Now())
 	var out bytes.Buffer
 	done := make(chan struct{})
 	go func() { approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts()); close(done) }()
@@ -133,22 +113,107 @@ func TestApprovalsHookTakesNoHalfAnswer(t *testing.T) {
 	}
 }
 
-func TestApprovalsHookLetsGoWhenThePageLeaves(t *testing.T) {
-	dir := t.TempDir()
-	approvalTouch(dir, time.Now())
+// A question answered in the terminal shows in the session's transcript as
+// the result of that tool call: the hook lets go then, and not for another
+// call's result nor for one like it from before.
+func TestApprovalsHookLetsGoWhenTheTerminalAnswers(t *testing.T) {
+	dir, script := t.TempDir(), filepath.Join(t.TempDir(), "s.jsonl")
+	add := func(line string) {
+		f, err := os.OpenFile(script, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(line)
+		f.Close()
+	}
+	var q struct {
+		Input json.RawMessage `json:"tool_input"`
+	}
+	if err := json.Unmarshal([]byte(approvalsAsk), &q); err != nil {
+		t.Fatal(err)
+	}
+	use := func(id, name string, in []byte) string {
+		return `{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"` + id + `","name":"` + name + `","input":` + string(in) + `}]}}` + "\n"
+	}
+	res := func(id string) string {
+		return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":[{"type":"text","text":"ok"}]}]}}` + "\n"
+	}
+	// the same command, asked and answered before this question
+	add(use("t0", "Bash", q.Input) + res("t0"))
+	sp, _ := json.Marshal(script)
+	ask := strings.Replace(approvalsAsk, `"tool_name"`, `"transcript_path":`+string(sp)+`,"tool_name"`, 1)
+	o := approvalsOpts()
+	o.wait, o.blind = time.Minute, time.Minute
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() { approvalsHook(dir, strings.NewReader(ask), &out, o); close(done) }()
+	waitReq(t, dir)
+	still := func(why string) {
+		t.Helper()
+		select {
+		case <-done:
+			t.Fatalf("the hook let go %s", why)
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	still("for a result from before the question")
+	// the call is written after the hook starts, beside another call
+	add(use("t1", "Bash", q.Input) + use("t2", "Bash", []byte(`{"command":"ls"}`)) + use("t3", "Read", q.Input))
+	add(res("t2") + res("t3"))
+	still("for another call's result")
+	// its own result, written in two halves
+	r := res("t1")
+	add(r[:40])
+	still("for half a line")
+	add(r[40:])
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the hook kept waiting after the terminal answered")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("an answer given in the terminal is not the hook's to repeat: %q", out.String())
+	}
+	if l := approvalsPending(dir, time.Now()); len(l) != 0 {
+		t.Fatalf("the question is still listed: %v", l)
+	}
+}
+
+// A hook that never finds its call in the transcript cannot tell, and waits
+// the short time only.
+func TestApprovalsHookWaitsLessWithoutItsCall(t *testing.T) {
+	dir, script := t.TempDir(), filepath.Join(t.TempDir(), "s.jsonl")
+	if err := os.WriteFile(script, []byte(`{"type":"user","message":{"content":"hello"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := json.Marshal(script)
+	ask := strings.Replace(approvalsAsk, `"tool_name"`, `"transcript_path":`+string(sp)+`,"tool_name"`, 1)
 	var out bytes.Buffer
 	o := approvalsOpts()
-	o.seen, o.wait = 150*time.Millisecond, time.Minute
+	o.wait, o.blind = time.Minute, 150*time.Millisecond
+	t0 := time.Now()
+	approvalsHook(dir, strings.NewReader(ask), &out, o)
+	if out.Len() != 0 || time.Since(t0) > 2*time.Second || time.Since(t0) < 150*time.Millisecond {
+		t.Fatalf("want nothing after the short wait, got %q after %v", out.String(), time.Since(t0))
+	}
+}
+
+// Without a transcript to watch the hook cannot tell, and waits the short
+// time only.
+func TestApprovalsHookWaitsLessBlind(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	o := approvalsOpts()
+	o.wait, o.blind = time.Minute, 150*time.Millisecond
 	t0 := time.Now()
 	approvalsHook(dir, strings.NewReader(approvalsAsk), &out, o)
-	if out.Len() != 0 || time.Since(t0) > 2*time.Second {
-		t.Fatalf("want nothing soon after the mark goes stale, got %q after %v", out.String(), time.Since(t0))
+	if out.Len() != 0 || time.Since(t0) > 2*time.Second || time.Since(t0) < 150*time.Millisecond {
+		t.Fatalf("want nothing after the short wait, got %q after %v", out.String(), time.Since(t0))
 	}
 }
 
 func TestApprovalsHookIgnoresWhatIsNotAQuestion(t *testing.T) {
 	dir := t.TempDir()
-	approvalTouch(dir, time.Now())
 	for _, in := range []string{"", "not json", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`, `{"hook_event_name":"PermissionRequest"}`} {
 		var out bytes.Buffer
 		t0 := time.Now()
@@ -170,7 +235,7 @@ func TestApprovalsPendingClearsTheDead(t *testing.T) {
 	now := time.Now()
 	put(approvalReq{ID: "aaaaaaaaaaaaaaaa", At: now.UnixMilli(), Pid: os.Getpid(), Agent: "claude", Tool: "Bash", Text: "second"})
 	put(approvalReq{ID: "bbbbbbbbbbbbbbbb", At: now.Add(-time.Second).UnixMilli(), Pid: os.Getpid(), Agent: "claude", Tool: "Bash", Text: "first"})
-	put(approvalReq{ID: "cccccccccccccccc", At: now.Add(-time.Hour).UnixMilli(), Pid: os.Getpid(), Agent: "claude", Tool: "Bash", Text: "an hour old"})
+	put(approvalReq{ID: "cccccccccccccccc", At: now.Add(-approvalsWait - time.Hour).UnixMilli(), Pid: os.Getpid(), Agent: "claude", Tool: "Bash", Text: "past the wait"})
 	put(approvalReq{ID: "dddddddddddddddd", At: now.UnixMilli(), Pid: 0, Agent: "claude", Tool: "Bash", Text: "nobody's"})
 	os.WriteFile(filepath.Join(dir, "eeeeeeeeeeeeeeee.req"), []byte("{"), 0o600)
 	l := approvalsPending(dir, now)
