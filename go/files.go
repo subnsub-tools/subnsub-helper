@@ -1078,6 +1078,9 @@ type filesArgs struct {
 	// fetch: a whole folder of the other computer in place of items.
 	Tree   *fetchTreeArg `json:"tree"`
 	Forget bool          `json:"forget"`
+	// fetch-stop of a folder given up for good: the part of the file it was
+	// at goes too (a stop alone keeps it, for a resume).
+	Drop bool `json:"drop"`
 	// speed-run (speedpeer.go): seconds each way.
 	Secs int `json:"secs"`
 	// serve-add, serve-stop (serve.go): the tailnet port; serve-stop: the

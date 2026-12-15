@@ -686,6 +686,10 @@ type fetchTree struct {
 	Got    int64  `json:"got,omitempty"`  // of the files that are here whole
 	Skip   int    `json:"skip,omitempty"` // left out: links, folders A could not read, names not to be made here
 	Bad    int    `json:"bad,omitempty"`  // files that could not be brought
+	// The part of the file it is at, or was at when it stopped: the folder
+	// it is in and its key. Kept, not told to the page.
+	PD string `json:"pd,omitempty"`
+	PK string `json:"pk,omitempty"`
 }
 
 // fetchRec is a job as it is kept.
@@ -715,6 +719,7 @@ type fetchRun struct {
 	rec    fetchRec
 	cancel context.CancelFunc
 	stop   bool
+	drop   bool // given up for good: the part it stops at goes too
 	rate   float64
 	roads  *fetchRoads // while it runs
 }
@@ -1006,6 +1011,17 @@ func runFetchCommand(op string, signer ed25519.PublicKey, a filesArgs) (any, str
 		}
 		f.mu.Lock()
 		st := f.rec.St
+		// A folder given up for good: the part it stopped at is removed —
+		// now if it is over, by the job itself as it stops if it runs.
+		dropDir, dropK := "", ""
+		if a.Drop && f.rec.Tree != nil && st != "done" {
+			if st == "run" {
+				f.drop = true
+			} else {
+				dropDir, dropK = f.rec.Tree.PD, f.rec.Tree.PK
+				f.rec.Tree.PD, f.rec.Tree.PK = "", ""
+			}
+		}
 		switch {
 		case a.Forget && (fetchFinished(st) || st == "key"):
 			delete(fetches.m, a.Job)
@@ -1019,6 +1035,9 @@ func runFetchCommand(op string, signer ed25519.PublicKey, a filesArgs) (any, str
 		}
 		f.mu.Unlock()
 		fetches.Unlock()
+		if dropK != "" {
+			filesPutDiscard(dropDir, dropK)
+		}
 		fetchSave()
 		return map[string]any{}, ""
 	}
@@ -1168,6 +1187,7 @@ func (f *fetchRun) view() fetchView {
 		// A folder: all of it, and what is here of it — the files that are
 		// whole and the one on its way.
 		t := *r.Tree
+		t.PD, t.PK = "", ""
 		v.Tree = &t
 		cur := v.Got
 		if len(r.Items) == 1 && r.Items[0].St == "done" {
@@ -1193,7 +1213,19 @@ func (f *fetchRun) run(ctx context.Context) {
 	}
 	f.rec.St, f.rec.Err, f.rec.End, f.rec.Node = st, why, time.Now().Unix(), ""
 	f.cancel = nil
+	// Given up for good while it ran: the part it stopped at goes. Taken
+	// here, with the state that ends it, so a word that came at any moment
+	// of its run is heard; one that comes later finds the job over.
+	dropDir, dropK := "", ""
+	if f.drop && f.rec.Tree != nil && st != "done" {
+		dropDir, dropK = f.rec.Tree.PD, f.rec.Tree.PK
+		f.rec.Tree.PD, f.rec.Tree.PK = "", ""
+	}
+	f.drop = false
 	f.mu.Unlock()
+	if dropK != "" {
+		filesPutDiscard(dropDir, dropK)
+	}
 	if why != "" {
 		warnf("files: a fetch from another computer ended: %s", why)
 	}
@@ -1883,6 +1915,29 @@ func fetchTreeKey(agent, src, dir, name string, size, mod int64) string {
 	return hex.EncodeToString(h[:20])
 }
 
+// fetchTreePartSave: a file of a tree this large has its part written down
+// (fetchSave) before its first byte; a smaller one is not worth a write of
+// the whole file of jobs for each of a hundred thousand files.
+const fetchTreePartSave = 1 << 20
+
+// fetchClaimPart names the part job f is at, and takes the same part from
+// every other job that named it.
+func fetchClaimPart(f *fetchRun, dir, k string) {
+	fetches.Lock()
+	defer fetches.Unlock()
+	for _, o := range fetches.m {
+		o.mu.Lock()
+		if o.rec.Tree != nil {
+			if o == f {
+				o.rec.Tree.PD, o.rec.Tree.PK = dir, k
+			} else if o.rec.Tree.PD == dir && o.rec.Tree.PK == k {
+				o.rec.Tree.PD, o.rec.Tree.PK = "", ""
+			}
+		}
+		o.mu.Unlock()
+	}
+}
+
 // fetchTreeSkips: what one file may end with while the rest of its folder
 // goes on — it changed or went away on A, or cannot be read there or made
 // here. Anything else is the job's own trouble (the road, the grant, the
@@ -2139,10 +2194,25 @@ func (j *fetchJob) tree() string {
 		f.mu.Lock()
 		f.rec.Items = []fetchItem{it}
 		f.mu.Unlock()
+		// The part is this job's from here on, and no other's: a job that
+		// was at the same file before (stopped, and ordered again as this
+		// one) gives up its claim, so giving that one up removes nothing
+		// of this one's. Written down before a file of any size, so a
+		// restart still knows it.
+		fetchClaimPart(f, dir, it.K)
+		if e.h.S >= fetchTreePartSave {
+			fetchSave()
+		}
 		j.rec.Items, j.rec.Dir = []fetchItem{it}, dir
 		code := j.item(0)
 		f.mu.Lock()
 		f.rec.Items = nil
+		// Its part is no more once it is here or left out, and was never
+		// this job's where another upload held it (busy). A job that stops
+		// keeps it for a resume, or loses it at its end if given up (run).
+		if f.rec.Tree != nil && (code == "" || code == "busy" || fetchTreeSkips(code)) {
+			f.rec.Tree.PD, f.rec.Tree.PK = "", ""
+		}
 		f.mu.Unlock()
 		switch {
 		case code == "":

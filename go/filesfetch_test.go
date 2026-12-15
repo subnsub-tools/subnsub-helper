@@ -699,3 +699,113 @@ func TestFetchFolderCountsWhatCouldNotBeMade(t *testing.T) {
 		t.Fatal("the file that stood there was touched")
 	}
 }
+
+// allParts is every part under a folder, however deep.
+func allParts(t *testing.T, top string) []string {
+	t.Helper()
+	var out []string
+	filepath.Walk(top, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && strings.HasPrefix(filepath.Base(p), filesPartPrefix) {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+func TestFetchFolderStoppedKeepsItsPartUntilGivenUp(t *testing.T) {
+	for _, mode := range []string{"stop, then given up", "given up while it runs"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFetchFixture(t)
+			src := filepath.Join(f.home, "Documents", "proj")
+			randomFile(t, filepath.Join(src, "sub", "big.bin"), 10<<20)
+			dir := filepath.Join(f.home, "Reports")
+			signer := f.priv.Public().(ed25519.PublicKey)
+			n := 0
+			setRoadHook(func(r *http.Request) error {
+				if r.URL.Path == "/v1/files/file" {
+					n++
+					if n == 2 {
+						// Stop is pressed while the second piece is asked for.
+						runFetchCommand("fetch-stop", signer, filesArgs{Job: "job-tree-stop1", Forget: true, Drop: mode == "given up while it runs"})
+						return errors.New("stopped under it")
+					}
+				}
+				return nil
+			})
+			f.startTree(t, "job-tree-stop1", src, dir, "")
+			v := f.fetchUntil(t, "job-tree-stop1", finished)
+			if v.St != "stopped" || v.Tree == nil || v.Tree.PD != "" || v.Tree.PK != "" {
+				t.Fatalf("job: %+v tree: %+v", v, v.Tree)
+			}
+			top := filepath.Join(dir, "proj")
+			if mode == "stop, then given up" {
+				// A stop alone keeps the part, for a resume.
+				if p := allParts(t, top); len(p) != 1 {
+					t.Fatalf("parts after a stop: %v", p)
+				}
+				runFetchCommand("fetch-stop", signer, filesArgs{Job: "job-tree-stop1", Forget: true, Drop: true})
+				if r := f.command(t, f.peer, "fetch-status", map[string]string{"job": "job-tree-stop1"}); r.Error != "no-job" {
+					t.Fatalf("a forgotten job: %+v", r)
+				}
+			}
+			if p := allParts(t, top); len(p) != 0 {
+				t.Fatalf("parts after it was given up: %v", p)
+			}
+		})
+	}
+}
+
+func TestFetchFolderOrderedAgainTakesThePartFromTheJobBefore(t *testing.T) {
+	f := newFetchFixture(t)
+	src := filepath.Join(f.home, "Documents", "proj")
+	want := randomFile(t, filepath.Join(src, "big.bin"), 10<<20)
+	dir := filepath.Join(f.home, "Reports")
+	signer := f.priv.Public().(ed25519.PublicKey)
+	stopAt := func(job string) {
+		n := 0
+		setRoadHook(func(r *http.Request) error {
+			if r.URL.Path == "/v1/files/file" {
+				n++
+				if n == 2 {
+					runFetchCommand("fetch-stop", signer, filesArgs{Job: job})
+					return errors.New("stopped under it")
+				}
+			}
+			return nil
+		})
+	}
+	stopAt("job-tree-own-01")
+	f.startTree(t, "job-tree-own-01", src, dir, "")
+	if v := f.fetchUntil(t, "job-tree-own-01", finished); v.St != "stopped" {
+		t.Fatalf("job: %+v", v)
+	}
+	top := filepath.Join(dir, "proj")
+	// Ordered again into the folder, and stopped again: the part is the
+	// second job's now.
+	stopAt("job-tree-own-02")
+	f.startTree(t, "job-tree-own-02", src, dir, top)
+	if v := f.fetchUntil(t, "job-tree-own-02", finished); v.St != "stopped" {
+		t.Fatalf("job again: %+v", v)
+	}
+	// The first job given up: nothing of the second's goes.
+	runFetchCommand("fetch-stop", signer, filesArgs{Job: "job-tree-own-01", Forget: true, Drop: true})
+	if p := allParts(t, top); len(p) != 1 {
+		t.Fatalf("the part after the older job was given up: %v", p)
+	}
+	// A third order goes on from the part and finishes.
+	setRoadHook(nil)
+	f.startTree(t, "job-tree-own-03", src, dir, top)
+	if v := f.fetchUntil(t, "job-tree-own-03", finished); v.St != "done" {
+		t.Fatalf("third: %+v tree: %+v", v, v.Tree)
+	}
+	if offs := pieceOffsets(); len(offs) == 0 || offs[0] == "0" {
+		t.Fatalf("the third order asked for pieces at %v", offs)
+	}
+	if got, _ := os.ReadFile(filepath.Join(top, "big.bin")); string(got) != string(want) {
+		t.Fatal("the copy differs")
+	}
+	if p := allParts(t, top); len(p) != 0 {
+		t.Fatalf("parts left: %v", p)
+	}
+}
