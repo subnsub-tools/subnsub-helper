@@ -899,6 +899,9 @@ func directCaps() []string {
 		return caps
 	}
 	caps = append(caps, transport.CapRename)
+	// Uninstalling (uninstall.go): wherever a key is pinned, switches or
+	// not, so a machine can always be taken off from the Dashboard.
+	caps = append(caps, transport.CapUninstall)
 	if consoleEnabled() {
 		caps = append(caps, transport.CapConsole)
 		// The terminal is the console's own grant, on a platform that has
@@ -1057,7 +1060,7 @@ func directCapsFor(r *http.Request) []string {
 				if !hostOff() {
 					caps = append(caps, transport.CapHost)
 				}
-			} else if hostHolding() || harchHolding() {
+			} else if hostHolding() || harchHolding() || shelfHolding() {
 				// A machine without out that was the primary: the next one
 				// asks it where to take what it hosted (host_move.go) and
 				// the History it kept (history_archive.go).
@@ -1232,6 +1235,10 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 					res = consoleResult{ID: c.ID, Kind: "screen", Code: 0, Out: tok}
 				}
 			}
+		} else if c.Kind == "uninstall" && clone != nil {
+			// Not a portable copy's: its certificate names nothing of it.
+			releaseCmd()
+			res = consoleResult{ID: c.ID, Kind: c.Kind, Code: -1, Error: "not-allowed"}
 		} else if c.Kind == "cloud" || c.Kind == "cloud-key" {
 			// The cloud cards' keys and changes (cloud.go): this road's
 			// alone, and not a portable copy's. A provider is asked over

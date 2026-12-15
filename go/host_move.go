@@ -256,6 +256,10 @@ func runHostMove(ctx context.Context) {
 		if harchMoveRound(ctx) {
 			left = true
 		}
+		// And the Shelf's list (shelf_list.go).
+		if shelfMoveRound(ctx) {
+			left = true
+		}
 		if left {
 			t = time.NewTimer(hostMoveRetry[min(fails, len(hostMoveRetry)-1)])
 			wait = t.C

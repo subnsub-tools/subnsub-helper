@@ -113,6 +113,7 @@ type ptyHolder struct {
 	keep   time.Duration
 	cols   int
 	rows   int
+	phone  bool // the system's own shell (ptyPhone)
 	conns  map[net.Conn]struct{}
 	// The connections reading the output, left to finish what the ring
 	// still holds when the session ends (review: a last line printed
@@ -164,7 +165,7 @@ func (h *ptyHolder) start() error {
 		ln.Close()
 		return err
 	}
-	tty, kill, wait, err := ptyStart(h.cols, h.rows)
+	tty, kill, wait, err := ptyStart(h.cols, h.rows, h.phone)
 	if err != nil {
 		ln.Close()
 		os.Remove(h.sock)
@@ -528,6 +529,7 @@ func runPtyHold(args []string) int {
 	debug.SetMemoryLimit(32 << 20)
 	signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
 	h := newPtyHolder(*dir, *id, cols, rows, time.Duration(*keep)*time.Second, time.Duration(*ceil)*time.Second, *signer)
+	h.phone = ptyPhone(*size)
 	if err := h.start(); err != nil {
 		return 1
 	}
@@ -609,7 +611,7 @@ func ptyHoldExe() string {
 }
 
 // ptyHoldSpawn starts a session's holder and waits until it answers.
-func ptyHoldSpawn(dir, id string, cols, rows int, keep, ceil time.Duration, signer ed25519.PublicKey) error {
+func ptyHoldSpawn(dir, id string, cols, rows int, phone bool, keep, ceil time.Duration, signer ed25519.PublicKey) error {
 	exe := ptyHoldExe()
 	if exe == "" {
 		return errors.New("no binary to run")
@@ -618,7 +620,11 @@ func ptyHoldSpawn(dir, id string, cols, rows int, keep, ceil time.Duration, sign
 	if len(signer) == ed25519.PublicKeySize {
 		sg = base64.StdEncoding.EncodeToString(signer)
 	}
-	cmd := exec.Command(exe, "pty-hold", "-dir", dir, "-id", id, "-size", fmt.Sprintf("%dx%d", cols, rows),
+	size := fmt.Sprintf("%dx%d", cols, rows)
+	if phone {
+		size += "p"
+	}
+	cmd := exec.Command(exe, "pty-hold", "-dir", dir, "-id", id, "-size", size,
 		"-keep", strconv.FormatInt(int64(keep/time.Second), 10), "-ceil", strconv.FormatInt(int64(ceil/time.Second), 10),
 		"-signer", sg)
 	sealFDs() // fdseal_unix.go

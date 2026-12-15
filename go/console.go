@@ -586,6 +586,10 @@ func mailboxRefusal(c consoleCmd) string {
 		// Portable copies (clone.go) are enrolled and revoked over the
 		// tunnel the copy itself will use, never through the relay.
 		return "tunnel-only"
+	case "uninstall":
+		// The helper taking itself off the machine (uninstall.go): asked
+		// over the tunnel alone, like everything else that is not undone.
+		return "tunnel-only"
 	case "music":
 		// What music is shared, and a WebDAV password with it (music.go),
 		// travel the direct roads alone.
@@ -692,6 +696,9 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 			wakePush()
 		}
 		return res, false
+	case "uninstall":
+		// The helper taking itself off the machine (uninstall.go).
+		return runUninstall(c), false
 	case "update":
 		if !updateAllowed() {
 			return consoleResult{ID: c.ID, Kind: "update", Code: -1, Error: "update-off"}, false

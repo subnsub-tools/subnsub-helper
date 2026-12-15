@@ -34,6 +34,9 @@ package main
 //
 //	POST /v1/host/sync
 //
+// to those of the copy of out's History (history_archive.go) and of the
+// Shelf's list (shelf_list.go), under /v1/host/history/ and /v1/host/shelf/;
+// to the one that keeps out's settings in step (settings_sync.go);
 // and to the two that back up the Shelf to Telegram (telegram_wire.go):
 //
 //	POST /v1/host/telegram-v2
@@ -968,6 +971,16 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 		h.harchServe(w, r, agent)
 		return
 	}
+	// out's settings (settings_sync.go).
+	if r.URL.Path == settingsPath {
+		h.settingsServe(w, r, agent)
+		return
+	}
+	// out's Shelf list (shelf_list.go).
+	if strings.HasPrefix(r.URL.Path, shelfPrefix) {
+		h.shelfServe(w, r, agent)
+		return
+	}
 	if r.Method == http.MethodPost && r.URL.Path == hostSyncPath {
 		// It is there now, whatever the connection kept to it thinks.
 		primaryConnsStale(agent)
@@ -1135,8 +1148,8 @@ func runHostKey(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
 	// Where out runs; and on a machine that was the primary, wherever it is,
 	// so that what it hosted, and the History it kept, can move
-	// (host_move.go, history_archive.go).
-	if !putSupported && !hostHolding() && !harchHolding() {
+	// (host_move.go, history_archive.go, shelf_list.go).
+	if !putSupported && !hostHolding() && !harchHolding() && !shelfHolding() {
 		res.Error = "unsupported"
 		return res
 	}

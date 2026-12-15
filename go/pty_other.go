@@ -12,7 +12,7 @@ import (
 
 const ptySupported = false
 
-func ptyStart(cols, rows int) (*os.File, func(), func(), error) {
+func ptyStart(cols, rows int, phone bool) (*os.File, func(), func(), error) {
 	return nil, nil, nil, errors.New("no pseudo-terminal on this platform")
 }
 

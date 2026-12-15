@@ -18,7 +18,7 @@ import (
 // The process's own table starts its holders in this process: the test
 // binary is not a helper that knows `pty-hold`.
 func init() {
-	ptySessions.spawn = func(dir, id string, cols, rows int, keep, ceil time.Duration, signer ed25519.PublicKey) error {
+	ptySessions.spawn = func(dir, id string, cols, rows int, _ bool, keep, ceil time.Duration, signer ed25519.PublicKey) error {
 		sg := ""
 		if signer != nil {
 			sg = base64.StdEncoding.EncodeToString(signer)
@@ -202,7 +202,7 @@ func TestWinPtyHoldProcess(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "pty")
 	defer os.RemoveAll(dir)
 	id := "00000000000000b1"
-	if err := ptyHoldSpawn(dir, id, 80, 24, time.Hour, time.Hour, nil); err != nil {
+	if err := ptyHoldSpawn(dir, id, 80, 24, false, time.Hour, time.Hour, nil); err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
 	sock := ptyHoldSock(dir, id)

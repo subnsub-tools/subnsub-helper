@@ -204,6 +204,9 @@ func cliPlaces(t cliTool, home string) []string {
 		if p := androidPrefix(); p != "" {
 			out = append(out, p+"/bin/"+name)
 		}
+		if p := phoneLinuxBin(name); p != "" {
+			out = append(out, p)
+		}
 		if runtime.GOOS != "windows" {
 			for _, d := range cliSystemDirs {
 				out = append(out, filepath.Join(d, name))

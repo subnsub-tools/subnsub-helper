@@ -46,7 +46,7 @@ func testPtyHub(t *testing.T) *ptyHub {
 	return hub
 }
 
-func testPtySpawn(dir, id string, cols, rows int, keep, ceil time.Duration, signer ed25519.PublicKey) error {
+func testPtySpawn(dir, id string, cols, rows int, _ bool, keep, ceil time.Duration, signer ed25519.PublicKey) error {
 	sg := ""
 	if signer != nil {
 		sg = base64.StdEncoding.EncodeToString(signer)
@@ -197,6 +197,9 @@ func TestPtyTarget(t *testing.T) {
 		{"80x24", 80, 24, ptyKeepMax, true},
 		{"80x24/3600", 80, 24, time.Hour, true},
 		{"500x200/604800", 500, 200, 7 * 24 * time.Hour, true},
+		{"80x24/3600p", 80, 24, time.Hour, true},
+		{"80x24p", 80, 24, ptyKeepMax, true},
+		{"80x24p/3600", 0, 0, 0, false},
 		{"80x24/", 0, 0, 0, false},
 		{"80x24/-1", 0, 0, 0, false},
 		{"80x24/12345678", 0, 0, 0, false},
@@ -206,6 +209,9 @@ func TestPtyTarget(t *testing.T) {
 		if ok != c.ok || cols != c.cols || rows != c.rows || (ok && ceil != c.ceil) {
 			t.Errorf("%q: %d %d %v %v", c.in, cols, rows, ceil, ok)
 		}
+	}
+	if !ptyPhone("80x24/3600p") || ptyPhone("80x24/3600") {
+		t.Error("only a p at the end asks for the phone's own shell")
 	}
 	if clampKeep(time.Second) != ptyQuietMax || clampKeep(30*24*time.Hour) != ptyKeepMax || clampKeep(time.Hour) != time.Hour {
 		t.Error("the keep must stay between the quiet limit and a week")
@@ -693,7 +699,7 @@ func TestPtyHoldProcess(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "pty")
 	defer os.RemoveAll(dir)
 	id := "00000000000000b1"
-	if err := ptyHoldSpawn(dir, id, 80, 24, time.Hour, time.Hour, nil); err != nil {
+	if err := ptyHoldSpawn(dir, id, 80, 24, false, time.Hour, time.Hour, nil); err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
 	sock := ptyHoldSock(dir, id)

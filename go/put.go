@@ -928,7 +928,7 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
+	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "shelf-list", "settings-sync", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
 		if !putSeen.Swap(true) {
 			// out has just begun to run here: the other Macs are to hear of
 			// this one (primary_ask.go).
@@ -985,6 +985,10 @@ func servePutLocal(c net.Conn) {
 		tgTalkLocal(c, r, ask)
 	case "history-archive":
 		harchLocal(c, r, ask)
+	case "shelf-list":
+		shelfLocal(c, r, ask)
+	case "settings-sync":
+		settingsLocal(c, r, ask)
 	case "manage":
 		manageLocal(c, ask)
 	case "sync":

@@ -182,7 +182,7 @@ func winConStart(line string, env []string, cols, rows int) (*winCon, error) {
 // ptyStart runs the shell on a new pseudo console of the given size. kill
 // ends the session's job, and with it everything the shell started; wait
 // lasts until the shell is gone.
-func ptyStart(cols, rows int) (tty ptyTTY, kill func(), wait func(), err error) {
+func ptyStart(cols, rows int, _ bool) (tty ptyTTY, kill func(), wait func(), err error) {
 	c, err := winConStart(winTermShell(), nil, cols, rows)
 	if err != nil {
 		return nil, nil, nil, err

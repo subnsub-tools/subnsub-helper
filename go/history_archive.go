@@ -1067,6 +1067,16 @@ func harchLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		fail("bad-args")
 		return
 	}
+	hostDoorLocal(c, r, ask.Size, method, path, q, upload, harchServeAsk)
+}
+
+// hostDoorLocal carries one of out's asks on put.sock to the primary's host
+// door, or answers it here where this machine is the primary: after the
+// helper says send, size bytes from out where the ask has a body; then
+// {"ok":true,"size":N} and the answer's N bytes. The caller closes c.
+func hostDoorLocal(c net.Conn, r *bufio.Reader, size int64, method, path string, q url.Values, upload bool,
+	serve func(method, path string, q url.Values, body io.Reader, size int64, from string, tick func()) harchAnswer) {
+	fail := func(code string) { putAnswer(c, map[string]any{"ok": false, "error": code}) }
 	primary := primaryIsPrimary()
 	var road hostRoad
 	if !primary {
@@ -1111,14 +1121,14 @@ func harchLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		if putAnswer(c, map[string]any{"ok": true, "send": true}) != nil {
 			return
 		}
-		body = &hostFeed{r: io.LimitReader(r, ask.Size), c: c, last: &last}
+		body = &hostFeed{r: io.LimitReader(r, size), c: c, last: &last}
 	}
 	moved := func() { last.Store(time.Now().UnixNano()) }
 	var a harchAnswer
 	if primary {
-		a = harchServeAsk(method, path, q, body, ask.Size, agentID(), moved)
+		a = serve(method, path, q, body, size, agentID(), moved)
 	} else {
-		resp, err := road.history(ctx, method, path, q, body, ask.Size)
+		resp, err := road.history(ctx, method, path, q, body, size)
 		if err != nil {
 			fail("unreachable")
 			return

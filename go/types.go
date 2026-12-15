@@ -298,6 +298,10 @@ type Snapshot struct {
 	// Absent where the machine offers no terminal; a list, empty or not,
 	// where it does — which is how a page knows they outlive it.
 	Ptys *[]ptyListed `json:"ptys,omitempty"`
+	// The Linux a phone's Terminal can have (phonelinux.go): "none",
+	// "installing" or "ready"; absent everywhere else. Read off the tunnel,
+	// the only road a terminal has, so no beacon carries it.
+	PhoneLinux string `json:"phone_linux,omitempty"`
 	// Machine health. A pointer so a platform that can measure nothing at all
 	// omits the key rather than shipping a shell of nulls — see system.go for
 	// what each platform can actually read, and why.
@@ -513,7 +517,7 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 		HelperVersion: helperVersion, Console: consoleEnabled(), Update: updateAllowed(), AutoUpdate: autoUpdateEnabled(),
 		AdaptersVersion: adaptersVersion(),
 		Diagnostics:     diagnosticsEnabled(), Signed: loadTrust().sealed, Act: tileActionsOn(), MyIP: myipAvailable(),
-		DirectAddr: directAddress(), Econ: econPublic(), Ptys: ptyPushList(), Wiped: outageLastWipe(),
+		DirectAddr: directAddress(), Econ: econPublic(), Ptys: ptyPushList(), PhoneLinux: phoneLinuxState(), Wiped: outageLastWipe(),
 		Passkeys: passkeyFingerprints(), TrustedKeys: trustedKeyFingerprints(),
 		Outages: outagePending(time.Now()), OutagesSince: outageSince(), Reach: reachPending(time.Now())}
 	// Concurrently, holding the registry's order for the output. Serial was

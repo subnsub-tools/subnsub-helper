@@ -14,3 +14,6 @@ func runFirewallReadCLI(args []string) int {
 	}
 	return 0
 }
+
+func fwUninstall()             {}
+func fwUninstallLines() string { return "" }

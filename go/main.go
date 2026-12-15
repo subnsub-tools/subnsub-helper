@@ -61,6 +61,7 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
   subnsub-helper run MACHINE -- CMD     run a command on a machine using a portable copy
   subnsub-helper shell MACHINE          open an interactive terminal on a machine using a portable copy
   subnsub-helper clones [revoke ID]     list or revoke portable copies admitted on this machine
+  subnsub-helper linux [install|remove] on an Android phone: Linux, Claude Code and Codex for its Terminal
   subnsub-helper peers                  list your other computers this machine reaches, and what each may ask here
   subnsub-helper nc MACHINE SERVICE     join standard input and output to a port on another of your computers
                                          (SERVICE: ssh or a port number; --via MACHINE,… to go through others,
@@ -236,6 +237,10 @@ func main() {
 		// A terminal session's holder (ptyhold_unix.go): started by the
 		// helper itself, never typed.
 		os.Exit(runPtyHold(args[1:]))
+	case "linux-in":
+		// A program in a phone's Linux (phonelinux.go): started by the
+		// install, never typed.
+		os.Exit(runPhoneLinuxIn(args[1:]))
 	case "update-watch":
 		// What sees to it that the new version runs (update_watch.go):
 		// started by the helper at an update, never typed.
@@ -314,6 +319,7 @@ func main() {
 			fmt.Print(usage)
 			os.Exit(2)
 		}
+		connectRelay = args[1]
 		// The adapter table looks after itself for the life of the daemon;
 		// see adapterfeed.go for why a timer is right here and wrong for
 		// binaries.
@@ -691,6 +697,9 @@ func main() {
 
 	case "clone":
 		os.Exit(runCloneCLI(args[1:]))
+
+	case "linux":
+		os.Exit(runPhoneLinux(args[1:]))
 
 	case "run":
 		os.Exit(runRunCLI(args[1:]))

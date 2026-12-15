@@ -71,15 +71,21 @@ func ptyShell() string {
 	return consoleShell()
 }
 
-// ptyStart runs the shell on a new pseudo-terminal of the given size. kill
+// ptyStart runs the shell on a new pseudo-terminal of the given size: on a
+// phone that has a Linux (phonelinux.go), a shell in it, unless the phone's
+// own is asked for. kill
 // hangs up on the whole session — the shell is its leader, so its process
 // group is everything it started in the foreground — and wait reaps it.
-func ptyStart(cols, rows int) (tty *os.File, kill func(), wait func(), err error) {
+func ptyStart(cols, rows int, phone bool) (tty *os.File, kill func(), wait func(), err error) {
 	shell := ptyShell()
 	cmd := exec.Command(shell)
 	// A leading dash is how a shell is told it is a login shell: the
 	// profile runs, and with it the PATH a person's tools are on.
 	cmd.Args = []string{"-" + filepath.Base(shell)}
+	if exe, args := phoneLinuxTerminal(); exe != "" && !phone {
+		cmd = exec.Command(exe)
+		cmd.Args = args
+	}
 	env := make([]string, 0, len(os.Environ())+6)
 	has := map[string]bool{}
 	for _, kv := range os.Environ() {

@@ -159,7 +159,7 @@ var ptyIDRe = regexp.MustCompile(`^[a-f0-9]{16}$`)
 
 // The opening command's target: the size, and the ceiling in seconds the
 // browser signed (absent from a page or a command line that predates it).
-var ptyTargetRe = regexp.MustCompile(`^([0-9]{1,3})x([0-9]{1,3})(?:/([0-9]{1,7}))?$`)
+var ptyTargetRe = regexp.MustCompile(`^([0-9]{1,3})x([0-9]{1,3})(?:/([0-9]{1,7}))?p?$`)
 
 // ptySess is one session as this process knows it: its holder's socket, who
 // opened it, and the tokens that reach it.
@@ -220,7 +220,7 @@ type ptyHub struct {
 	// Where the holders' sockets are, and how one is started; the tests
 	// give their own.
 	dir     string
-	spawn   func(dir, id string, cols, rows int, keep, ceil time.Duration, signer ed25519.PublicKey) error
+	spawn   func(dir, id string, cols, rows int, phone bool, keep, ceil time.Duration, signer ed25519.PublicKey) error
 	adopted bool
 	// Whether the keep is written down (only the process's own hub does).
 	persist bool
@@ -252,7 +252,8 @@ var ptySessions = func() *ptyHub {
 }()
 
 // ptyTarget reads an opening's target: "COLSxROWS", and the signed ceiling
-// after a slash.
+// after a slash. A "p" at its end asks a phone that has a Linux for the
+// phone's own shell instead (ptyPhone).
 func ptyTarget(target string) (cols, rows int, ceil time.Duration, ok bool) {
 	m := ptyTargetRe.FindStringSubmatch(target)
 	if m == nil {
@@ -270,6 +271,10 @@ func ptyTarget(target string) (cols, rows int, ceil time.Duration, ok bool) {
 	}
 	return cols, rows, ceil, true
 }
+
+// ptyPhone: whether an opening asks for the system's own shell where a
+// Terminal would open in the Linux beside it (phonelinux.go).
+func ptyPhone(target string) bool { return strings.HasSuffix(target, "p") }
 
 func ptySize(target string) (cols, rows int, ok bool) {
 	cols, rows, _, ok = ptyTarget(target)
@@ -492,7 +497,7 @@ func (hub *ptyHub) open(peer key.NodePublic, signer ed25519.PublicKey, target st
 	if err != nil {
 		return "", "", "unavailable"
 	}
-	if err := hub.spawn(dir, id, cols, rows, keep, ceil, signer); err != nil {
+	if err := hub.spawn(dir, id, cols, rows, ptyPhone(target), keep, ceil, signer); err != nil {
 		warnf("terminal: could not start a shell: %v", err)
 		return "", "", "pty-failed"
 	}

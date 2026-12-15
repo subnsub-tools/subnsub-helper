@@ -141,6 +141,9 @@ const (
 	CapArchive  = "archive"
 	// CapRename updates only the persisted machine name, with a pinned signature.
 	CapRename = "rename"
+	// CapUninstall: the helper takes itself off the machine, everything it
+	// put there with it (helper uninstall.go). A pinned key, the tunnel only.
+	CapUninstall = "uninstall"
 	// CapInspect: the read-only process list (`inspect` commands). Its own
 	// switch at the machine, so its own capability here.
 	CapInspect = "inspect"

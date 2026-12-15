@@ -320,3 +320,28 @@ func fwJobOff(uid int) int {
 	fmt.Println("Off: the firewall's rules are no longer read for this account's helper, and what was read is removed.")
 	return 0
 }
+
+// fwUninstall turns firewall-read off with the helper (uninstall.go), where
+// the helper runs as root and can.
+func fwUninstall() {
+	uid := os.Getuid()
+	if _, err := os.Stat(fwPathUnit(uid)); err == nil && os.Geteuid() == 0 {
+		fwJobOff(uid)
+	}
+}
+
+// fwUninstallLines are the lines root would run for what the helper cannot
+// take away itself: firewall-read, turned on with sudo for this account.
+// "" where it is not on, or where the helper is root and takes it itself.
+func fwUninstallLines() string {
+	uid := os.Getuid()
+	unit := fwPathUnit(uid)
+	if _, err := os.Stat(unit); err != nil || os.Geteuid() == 0 {
+		return ""
+	}
+	return "sudo systemctl disable --now " + filepath.Base(unit) +
+		" && sudo rm -rf " + unit + " " + filepath.Join(fwDumpRoot, strconv.Itoa(uid)) +
+		" && { ls /etc/systemd/system/subnsub-helper-firewall-*.path >/dev/null 2>&1 || sudo rm -rf " +
+		fwJobService + " " + fwJobDir + " /var/lib/subnsub-helper; }" +
+		" && sudo systemctl daemon-reload"
+}
