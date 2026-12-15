@@ -221,16 +221,52 @@ public final class Main {
 
     static Context shellContext() throws Exception {
         Class<?> at = Class.forName("android.app.ActivityThread");
-        Constructor<?> c = at.getDeclaredConstructor();
-        c.setAccessible(true);
-        thread = c.newInstance();
-        Field cur = at.getDeclaredField("sCurrentActivityThread");
-        cur.setAccessible(true);
-        cur.set(null, thread);
-        Field sys = at.getDeclaredField("mSystemThread");
-        sys.setAccessible(true);
-        sys.setBoolean(thread, true);
+        // Prefer ActivityThread.systemMain() so Android 13-15 and OEM builds
+        // (such as Samsung One UI 7) initialize ConfigurationController and
+        // resources managers cleanly before getSystemContext() runs.
+        try {
+            Method sm = at.getDeclaredMethod("systemMain");
+            sm.setAccessible(true);
+            thread = sm.invoke(null);
+        } catch (Throwable t) {
+            debug("systemMain: " + short_(t));
+        }
+        if (thread == null) {
+            try {
+                Field cur = at.getDeclaredField("sCurrentActivityThread");
+                cur.setAccessible(true);
+                thread = cur.get(null);
+            } catch (Throwable ignored) { }
+        }
+        if (thread == null) {
+            Constructor<?> c = at.getDeclaredConstructor();
+            c.setAccessible(true);
+            thread = c.newInstance();
+            Field cur = at.getDeclaredField("sCurrentActivityThread");
+            cur.setAccessible(true);
+            cur.set(null, thread);
+            Field sys = at.getDeclaredField("mSystemThread");
+            sys.setAccessible(true);
+            sys.setBoolean(thread, true);
+        }
+        try {
+            Field cf = at.getDeclaredField("mConfigurationController");
+            cf.setAccessible(true);
+            if (cf.get(thread) == null) {
+                Class<?> cc = Class.forName("android.app.ConfigurationController");
+                for (Constructor<?> kc : cc.getDeclaredConstructors()) {
+                    if (kc.getParameterTypes().length == 1 && kc.getParameterTypes()[0].isInstance(thread)) {
+                        kc.setAccessible(true);
+                        cf.set(thread, kc.newInstance(thread));
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            debug("mConfigurationController: " + short_(t));
+        }
         Method m = at.getDeclaredMethod("getSystemContext");
+        m.setAccessible(true);
         Context base = (Context) m.invoke(thread);
         try {
             Context pkgCtx = base.createPackageContext(PKG, Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
