@@ -31,6 +31,13 @@ package main
                    the grant's id, the files (path, size, modified time, the
                    name here, the part's key), the folder here, keep or
                    replace. Kept in the fetches file and answered at once.
+                   In place of the files, a FOLDER (tree): this machine makes
+                   the folder here, walks A's under the grant (A's
+                   /v1/files/grant/walk) and fetches every file of it, one
+                   after another, each as a file of a job is fetched. The
+                   page need not stay for the walk nor feed the files. A
+                   job taken up again (a restart here) walks again and
+                   leaves alone what is already there whole.
      fetch-status  how the jobs stand: each file's bytes, the rate, and the
                    roads: which carry it, how (direct, a peer relay, DERP)
                    and how many bytes came by each.
@@ -53,11 +60,14 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -653,6 +663,31 @@ type fetchItem struct {
 	Err  string `json:"err,omitempty"`
 }
 
+// fetchTreeArg is a folder of A's asked for whole: where it is there, its
+// name here, and, for a job ordered again, the folder an earlier job for
+// it made here.
+type fetchTreeArg struct {
+	P   string `json:"p"`
+	N   string `json:"n"`
+	Top string `json:"top"`
+}
+
+// fetchTree is how a folder's job stands. The counts are of this run: a
+// job taken up again walks again and counts what is there already.
+type fetchTree struct {
+	P      string `json:"p"`
+	N      string `json:"n"`
+	Top    string `json:"top,omitempty"`    // the folder made here
+	Walked bool   `json:"walked,omitempty"` // A's tree is known
+	Seen   int    `json:"seen,omitempty"`   // entries walked so far
+	Files  int    `json:"files,omitempty"`
+	Done   int    `json:"done,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	Got    int64  `json:"got,omitempty"`  // of the files that are here whole
+	Skip   int    `json:"skip,omitempty"` // left out: links, folders A could not read, names not to be made here
+	Bad    int    `json:"bad,omitempty"`  // files that could not be brought
+}
+
 // fetchRec is a job as it is kept.
 type fetchRec struct {
 	Job   string      `json:"job"`
@@ -661,6 +696,7 @@ type fetchRec struct {
 	Tn    *fetchTn    `json:"tn,omitempty"` // A's tailnet listener, tried first
 	Grant string      `json:"grant,omitempty"`
 	Items []fetchItem `json:"items,omitempty"`
+	Tree  *fetchTree  `json:"tree,omitempty"` // a folder: Items is then the file being fetched
 	Dir   string      `json:"dir,omitempty"`
 	Mode  string      `json:"mode,omitempty"`
 	Mv    bool        `json:"mv,omitempty"`   // the page moves: A's file goes to its trash once this is done
@@ -746,6 +782,10 @@ func fetchSave() {
 		rec := f.rec
 		// Its own items: the job's are written to while this is marshalled.
 		rec.Items = append([]fetchItem(nil), f.rec.Items...)
+		if f.rec.Tree != nil {
+			t := *f.rec.Tree
+			rec.Tree = &t
+		}
 		recs = append(recs, rec)
 		f.mu.Unlock()
 	}
@@ -896,7 +936,7 @@ func runFetchCommand(op string, signer ed25519.PublicKey, a filesArgs) (any, str
 		return map[string]any{"pub": string(pub)}, ""
 
 	case "fetch":
-		items, dir, mode, code := fetchArgs(a)
+		items, tree, dir, mode, code := fetchArgs(a)
 		if code != "" {
 			return nil, code
 		}
@@ -913,7 +953,7 @@ func runFetchCommand(op string, signer ed25519.PublicKey, a filesArgs) (any, str
 			return nil, "busy"
 		}
 		f.rec.Agent, f.rec.Addr, f.rec.Tn, f.rec.Grant = a.From.Agent, a.From.Addr, fetchTnArg(a.From.Tn), a.Grant
-		f.rec.Items, f.rec.Dir, f.rec.Mode, f.rec.Mv = items, dir, mode, a.Mv
+		f.rec.Items, f.rec.Tree, f.rec.Dir, f.rec.Mode, f.rec.Mv = items, tree, dir, mode, a.Mv
 		f.rec.St, f.rec.At = "wait", now.Unix()
 		f.mu.Unlock()
 		fetches.Unlock()
@@ -985,23 +1025,30 @@ func runFetchCommand(op string, signer ed25519.PublicKey, a filesArgs) (any, str
 	return nil, "unknown-op"
 }
 
-// fetchArgs checks a fetch's arguments as written.
-func fetchArgs(a filesArgs) ([]fetchItem, string, string, string) {
+// fetchArgs checks a fetch's arguments as written: the files, or the folder.
+func fetchArgs(a filesArgs) ([]fetchItem, *fetchTree, string, string, string) {
+	bad := func(code string) ([]fetchItem, *fetchTree, string, string, string) { return nil, nil, "", "", code }
 	if !filesPutKRe.MatchString(a.Job) || !cloneAgentRe.MatchString(a.From.Agent) || !cloneIDRe.MatchString(a.Grant) {
-		return nil, "", "", "bad-args"
+		return bad("bad-args")
 	}
 	if a.From.Agent == fetchSelf() {
-		return nil, "", "", "same-machine"
+		return bad("same-machine")
 	}
 	if len(a.From.Addr) > fetchAddrMax || !fetchAddrRe.MatchString(a.From.Addr) {
-		return nil, "", "", "bad-args"
+		return bad("bad-args")
 	}
-	if len(a.Items) == 0 || len(a.Items) > fetchItemsMax {
-		return nil, "", "", "bad-args"
+	if a.Tree != nil {
+		// A folder: no files named, and nothing moved (a move's source is
+		// the page's to trash, file by file).
+		if len(a.Items) != 0 || a.Mv {
+			return bad("bad-args")
+		}
+	} else if len(a.Items) == 0 || len(a.Items) > fetchItemsMax {
+		return bad("bad-args")
 	}
 	dir, code := musicPathArg(a.Dir)
 	if code != "" {
-		return nil, "", "", code
+		return bad(code)
 	}
 	mode := a.Mode
 	switch mode {
@@ -1009,32 +1056,68 @@ func fetchArgs(a filesArgs) ([]fetchItem, string, string, string) {
 		mode = "keep"
 	case "keep", "replace", "fail":
 	default:
-		return nil, "", "", "bad-args"
+		return bad("bad-args")
+	}
+	// A's path, in A's own way of writing one (a Windows path asked for
+	// from a Mac): A judges it against the grant. Here it is only text.
+	pathOK := func(p string) bool {
+		return len(p) <= 4096 && utf8.ValidString(p) && !strings.ContainsAny(p, "\x00\n\r") && fetchAbsAnywhere(p)
+	}
+	if a.Tree != nil {
+		if !pathOK(a.Tree.P) || mode != "keep" {
+			return bad("bad-path")
+		}
+		n := a.Tree.N
+		if n == "" {
+			n = strings.TrimRight(a.Tree.P, `/\`)
+			n = n[strings.LastIndexAny(n, `/\`)+1:]
+		}
+		if _, code := filesNameArg(n); code != "" {
+			return bad(code)
+		}
+		if code := filesLookDir(dir); code != "" {
+			return bad(code)
+		}
+		t := &fetchTree{P: a.Tree.P, N: n}
+		if a.Tree.Top != "" {
+			// The folder an earlier job made: one in the folder named, and
+			// still a folder.
+			top, code := musicPathArg(a.Tree.Top)
+			if code != "" {
+				return bad(code)
+			}
+			if filepath.Dir(top) != dir {
+				return bad("bad-path")
+			}
+			if code := filesLookDir(top); code != "" {
+				return bad(code)
+			}
+			t.Top = top
+		}
+		return nil, t, dir, mode, ""
 	}
 	items := make([]fetchItem, 0, len(a.Items))
 	for _, it := range a.Items {
-		// A's path, in A's own way of writing one (a Windows path asked for
-		// from a Mac): A judges it against the grant. Here it is only text.
 		p := it.P
-		if len(p) > 4096 || !utf8.ValidString(p) || strings.ContainsAny(p, "\x00\n\r") || !fetchAbsAnywhere(p) {
-			return nil, "", "", "bad-path"
+		if !pathOK(p) {
+			return bad("bad-path")
 		}
 		n := it.N
 		if n == "" {
 			n = p[strings.LastIndexAny(p, `/\`)+1:]
 		}
 		if _, code := filesNameArg(n); code != "" {
-			return nil, "", "", code
+			return bad(code)
 		}
 		if it.S < 0 || it.S > filesPutSize || it.M < 0 || it.M > filesTimeMax || !filesPutKRe.MatchString(it.K) {
-			return nil, "", "", "bad-args"
+			return bad("bad-args")
 		}
 		items = append(items, fetchItem{P: p, S: it.S, M: it.M, N: n, K: it.K})
 	}
 	if code := filesLookDir(dir); code != "" {
-		return nil, "", "", code
+		return bad(code)
 	}
-	return items, dir, mode, ""
+	return items, nil, dir, mode, ""
 }
 
 // fetchAbsAnywhere: a whole path on some computer, as that one writes it
@@ -1066,6 +1149,7 @@ type fetchView struct {
 	Mv    bool            `json:"mv,omitempty"`
 	Grant string          `json:"grant,omitempty"`
 	Items []fetchItem     `json:"items"`
+	Tree  *fetchTree      `json:"tree,omitempty"`
 	At    int64           `json:"at"`
 	End   int64           `json:"end,omitempty"`
 }
@@ -1079,6 +1163,17 @@ func (f *fetchRun) view() fetchView {
 	for _, it := range r.Items {
 		v.Size += it.S
 		v.Got += it.Got
+	}
+	if r.Tree != nil {
+		// A folder: all of it, and what is here of it — the files that are
+		// whole and the one on its way.
+		t := *r.Tree
+		v.Tree = &t
+		cur := v.Got
+		if len(r.Items) == 1 && r.Items[0].St == "done" {
+			cur = 0 // counted in the tree's own once it is there
+		}
+		v.Size, v.Got = t.Size, t.Got+cur
 	}
 	if r.St == "run" {
 		v.Rate = int64(f.rate)
@@ -1124,7 +1219,7 @@ func (f *fetchRun) work(ctx context.Context) (string, string) {
 	f.mu.Unlock()
 	// Every file got there before a restart came between the last one and
 	// the job's end: done, without asking A (whose grant may be ended).
-	all := len(r.Items) > 0
+	all := len(r.Items) > 0 && r.Tree == nil
 	for _, it := range r.Items {
 		all = all && it.St == "done"
 	}
@@ -1192,6 +1287,16 @@ func (f *fetchRun) work(ctx context.Context) (string, string) {
 	}()
 	if code := j.greet(); code != "" {
 		return "err", code
+	}
+	if r.Tree != nil {
+		code := j.tree()
+		if code != "unreachable" && code != "stopped" {
+			j.grantDone()
+		}
+		if code != "" {
+			return "err", code
+		}
+		return "done", ""
 	}
 	for i := range r.Items {
 		if r.Items[i].St == "done" {
@@ -1750,6 +1855,304 @@ func (j *fetchJob) item(i int) string {
 	j.f.mu.Lock()
 	j.f.rec.Items[i].St, j.f.rec.Items[i].Got, j.f.rec.Items[i].Path, j.f.rec.Items[i].Err = "done", it.S, db.Path, ""
 	j.f.mu.Unlock()
+	fetchSave()
+	return ""
+}
+
+// fetchTreeTop makes the folder a tree goes into: its name, or the first of
+// "name (2)", "name (3)"… that is free.
+func fetchTreeTop(dir, name string) (string, string) {
+	for i := 1; i <= 50; i++ {
+		n := name
+		if i > 1 {
+			n = name + " (" + strconv.Itoa(i) + ")"
+		}
+		top, code := filesMkdir(dir, n)
+		if code != "exists" {
+			return top, code
+		}
+	}
+	return "", "exists"
+}
+
+// fetchTreeKey is the part's key for a file of a tree: the same file, as it
+// was then (its size and time), to the same place finds its part again; one
+// that changed since starts over.
+func fetchTreeKey(agent, src, dir, name string, size, mod int64) string {
+	h := sha256.Sum256([]byte("tree\n" + agent + "\n" + src + "\n" + dir + "\n" + name + "\n" + strconv.FormatInt(size, 10) + "\n" + strconv.FormatInt(mod, 10)))
+	return hex.EncodeToString(h[:20])
+}
+
+// fetchTreeSkips: what one file may end with while the rest of its folder
+// goes on — it changed or went away on A, or cannot be read there or made
+// here. Anything else is the job's own trouble (the road, the grant, the
+// disk full) and ends it.
+func fetchTreeSkips(code string) bool {
+	switch code {
+	case "changed", "changed-since", "missing", "no-access", "private", "not-a-file", "not-a-folder", "bad-name", "exists", "too-large":
+		return true
+	}
+	return false
+}
+
+// getJSON is one GET to A answered in JSON, by one road.
+func fetchGetJSON(ctx context.Context, hc *http.Client, pathQuery string, out any) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://tailcat"+pathQuery, nil)
+	if err != nil {
+		return "unavailable"
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "unreachable"
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, filesPageBytes+filesPageSlack+1))
+	if err != nil {
+		return "unreachable"
+	}
+	if resp.StatusCode != http.StatusOK {
+		return frameCode(body, resp.StatusCode)
+	}
+	if len(body) > filesPageBytes+filesPageSlack || json.Unmarshal(body, out) != nil {
+		return "bad-frame"
+	}
+	return ""
+}
+
+// walk is A's tree under p, every entry of it, and the folder as A names it
+// (links followed), which the entries' paths begin with; how many things A
+// left out. A walk A lost (it restarted, or let it lapse) ends the job: the
+// next run walks again.
+func (j *fetchJob) walk(p string) ([]filesHit, string, int, string) {
+	var wb struct {
+		T  string `json:"t"`
+		In string `json:"in"`
+	}
+	code := j.ask(func(ctx context.Context, _ *fetchLane, hc *http.Client) string {
+		wb.T, wb.In = "", ""
+		return grantPost(ctx, hc, "/v1/files/grant/walk", grantReq{ID: j.rec.Grant, In: p}, &wb)
+	})
+	if code != "" {
+		return nil, "", 0, code
+	}
+	if wb.T == "" || wb.In == "" || len(wb.In) > 4096 {
+		return nil, "", 0, "bad-frame"
+	}
+	var hits []filesHit
+	from, skip := 0, 0
+	for {
+		var pg filesPage
+		lost := false
+		code := j.ask(func(ctx context.Context, _ *fetchLane, hc *http.Client) string {
+			pg = filesPage{}
+			c := fetchGetJSON(ctx, hc, "/v1/files/search?s="+url.QueryEscape(wb.T)+"&from="+strconv.Itoa(from), &pg)
+			if c == "no-search" {
+				lost = true
+				return ""
+			}
+			return c
+		})
+		if code != "" {
+			return nil, "", 0, code
+		}
+		if lost {
+			return nil, "", 0, "unreachable"
+		}
+		hits = append(hits, pg.Hits...)
+		if len(hits) > filesWalkHits {
+			return nil, "", 0, "limit"
+		}
+		if n := pg.Unread + pg.Odd + len(pg.Asks); n > skip {
+			skip = n
+		}
+		if pg.Next > from {
+			from = pg.Next
+		} else {
+			from += len(pg.Hits)
+		}
+		// A walk that goes on is the job going on.
+		j.moved()
+		j.f.mu.Lock()
+		if j.f.rec.Tree != nil {
+			j.f.rec.Tree.Seen = len(hits)
+		}
+		j.f.mu.Unlock()
+		if pg.Done {
+			switch pg.Why {
+			case "":
+			case "time":
+				return nil, "", 0, "timeout"
+			default:
+				return nil, "", 0, pg.Why
+			}
+			return hits, wb.In, skip, ""
+		}
+	}
+}
+
+// tree fetches a whole folder of A's: the folder made here, A's walked, the
+// folders under it made, then each file as a file of a job is fetched
+// (item), into its place. What is here already, whole and of the same size
+// and time, is left alone — so a job taken up again goes on from where the
+// last one stopped. One file's own trouble leaves that file out and is
+// counted; the job's ends it.
+func (j *fetchJob) tree() string {
+	f := j.f
+	t := *j.rec.Tree
+	base := j.rec.Dir
+	if code := j.still(); code != "" {
+		return code
+	}
+	set := func(do func(t *fetchTree)) {
+		f.mu.Lock()
+		if f.rec.Tree != nil {
+			do(f.rec.Tree)
+		}
+		f.mu.Unlock()
+	}
+	// This run counts anew.
+	f.mu.Lock()
+	f.rec.Items = nil
+	f.mu.Unlock()
+	set(func(x *fetchTree) {
+		x.Walked, x.Seen, x.Files, x.Done, x.Size, x.Got, x.Skip, x.Bad = false, 0, 0, 0, 0, 0, 0, 0
+	})
+	if t.Top == "" {
+		top, code := fetchTreeTop(base, t.N)
+		if code != "" {
+			return code
+		}
+		t.Top = top
+		set(func(x *fetchTree) { x.Top = top })
+		fetchSave()
+	} else if code := filesLookDir(t.Top); code != "" {
+		return code
+	}
+	hits, root, skip, code := j.walk(t.P)
+	if code != "" {
+		return code
+	}
+	// A's paths, each made the names under the folder: every one a name
+	// that may be made here, none leading out of it. A is believed for
+	// bytes, not for where they go.
+	sep := "/"
+	if !strings.HasPrefix(root, "/") && strings.Contains(root, `\`) {
+		sep = `\`
+	}
+	pre := strings.TrimRight(root, sep) + sep
+	names := func(p string) []string {
+		if !strings.HasPrefix(p, pre) || len(p) == len(pre) {
+			return nil
+		}
+		parts := strings.Split(p[len(pre):], sep)
+		if len(parts) > 128 {
+			return nil
+		}
+		for _, c := range parts {
+			if n, code := filesNameArg(c); code != "" || n != c || strings.ContainsAny(c, `/\`) {
+				return nil
+			}
+		}
+		return parts
+	}
+	here := func(parts []string) string { return filepath.Join(append([]string{t.Top}, parts...)...) }
+	type entry struct {
+		h     filesHit
+		parts []string
+	}
+	var dirs, files []entry
+	var size int64
+	for _, h := range hits {
+		if h.L {
+			skip++
+			continue
+		}
+		parts := names(h.P)
+		if parts == nil || (!h.D && (h.S < 0 || h.S > filesPutSize || h.M < 0 || h.M > filesTimeMax)) {
+			skip++
+			continue
+		}
+		if h.D {
+			dirs = append(dirs, entry{h, parts})
+		} else {
+			files = append(files, entry{h, parts})
+			size += h.S
+		}
+	}
+	// Folders shallow before deep, so each has its parent.
+	sort.SliceStable(dirs, func(a, b int) bool {
+		if len(dirs[a].parts) != len(dirs[b].parts) {
+			return len(dirs[a].parts) < len(dirs[b].parts)
+		}
+		return dirs[a].h.P < dirs[b].h.P
+	})
+	sort.SliceStable(files, func(a, b int) bool { return files[a].h.P < files[b].h.P })
+	set(func(x *fetchTree) {
+		x.Walked, x.Seen, x.Files, x.Size, x.Skip = true, len(hits), len(files), size, skip
+	})
+	fetchSave()
+	for _, d := range dirs {
+		if code := j.still(); code != "" {
+			return code
+		}
+		n := len(d.parts)
+		_, code := filesMkdir(here(d.parts[:n-1]), d.parts[n-1])
+		if code == "exists" {
+			// There already: a folder, or something else of that name.
+			code = filesLookDir(here(d.parts))
+		}
+		if code != "" {
+			// A disk that takes nothing ends the job; any other folder that
+			// cannot be made is left out and counted, and so is each file
+			// under it as it fails.
+			if code == "no-space" || code == "no-access" && n == 1 {
+				return code
+			}
+			set(func(x *fetchTree) { x.Skip++ })
+		}
+	}
+	// Two of A's files whose names differ only in their letters' case are
+	// one name on a disk that does not tell case apart: the second is not
+	// taken for the first being there, nor given another name a run after
+	// this could not find again. It is left out and counted.
+	folded := map[string]string{}
+	for _, e := range files {
+		if code := j.still(); code != "" {
+			return code
+		}
+		n := len(e.parts)
+		dir, name := here(e.parts[:n-1]), e.parts[n-1]
+		fold := strings.ToLower(filepath.Join(dir, name))
+		if first, ok := folded[fold]; ok && first != e.h.P {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				set(func(x *fetchTree) { x.Bad++ })
+				continue
+			}
+		} else {
+			folded[fold] = e.h.P
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && fi.Mode().IsRegular() && fi.Size() == e.h.S && fi.ModTime().Unix() == e.h.M {
+			set(func(x *fetchTree) { x.Done++; x.Got += e.h.S })
+			continue
+		}
+		it := fetchItem{P: e.h.P, S: e.h.S, M: e.h.M, N: name, K: fetchTreeKey(j.rec.Agent, e.h.P, dir, name, e.h.S, e.h.M)}
+		f.mu.Lock()
+		f.rec.Items = []fetchItem{it}
+		f.mu.Unlock()
+		j.rec.Items, j.rec.Dir = []fetchItem{it}, dir
+		code := j.item(0)
+		f.mu.Lock()
+		f.rec.Items = nil
+		f.mu.Unlock()
+		switch {
+		case code == "":
+			set(func(x *fetchTree) { x.Done++; x.Got += e.h.S })
+		case fetchTreeSkips(code):
+			set(func(x *fetchTree) { x.Bad++ })
+		default:
+			return code
+		}
+	}
 	fetchSave()
 	return ""
 }

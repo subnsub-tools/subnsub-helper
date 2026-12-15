@@ -1019,7 +1019,7 @@ func directCapsFor(r *http.Request) []string {
 					if directAddress() != "" {
 						caps = append(caps, transport.CapFilesGrant)
 					}
-					caps = append(caps, transport.CapFilesFetch)
+					caps = append(caps, transport.CapFilesFetch, transport.CapFilesFetchTree)
 					// A measurement between this computer and another
 					// (speedpeer.go): run from here, or measured here under
 					// a grant — the console's grant, as a copy's is.

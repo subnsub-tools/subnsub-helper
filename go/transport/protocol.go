@@ -189,6 +189,10 @@ const (
 	// under such a grant, and puts them in a folder here (filesfetch.go):
 	// a copy between two computers that does not pass through the page.
 	CapFilesFetch = "files-fetch"
+	// CapFilesFetchTree: it fetches a whole folder too — walks it on the
+	// other computer under the grant and brings every file, so the page
+	// that ordered it may be closed before the first file is asked for.
+	CapFilesFetchTree = "files-fetch-tree"
 	// CapSpeed: the Speed tab may measure the road between this browser
 	// and the machine (helper speed.go) — bytes down, bytes up, a round
 	// trip. Named to an allowlisted browser.

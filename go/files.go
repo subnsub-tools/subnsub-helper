@@ -1070,12 +1070,14 @@ type filesArgs struct {
 	Cert string `json:"cert"`
 	ID   string `json:"id"`
 	// fetch-key, fetch, fetch-status, fetch-stop (filesfetch.go).
-	Job    string      `json:"job"`
-	From   fetchFrom   `json:"from"`
-	Grant  string      `json:"grant"`
-	Items  []fetchItem `json:"items"`
-	Mv     bool        `json:"mv"`
-	Forget bool        `json:"forget"`
+	Job   string      `json:"job"`
+	From  fetchFrom   `json:"from"`
+	Grant string      `json:"grant"`
+	Items []fetchItem `json:"items"`
+	Mv    bool        `json:"mv"`
+	// fetch: a whole folder of the other computer in place of items.
+	Tree   *fetchTreeArg `json:"tree"`
+	Forget bool          `json:"forget"`
 	// speed-run (speedpeer.go): seconds each way.
 	Secs int `json:"secs"`
 	// serve-add, serve-stop (serve.go): the tailnet port; serve-stop: the

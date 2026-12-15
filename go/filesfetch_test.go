@@ -517,3 +517,185 @@ func TestFetchJobsSurviveARestart(t *testing.T) {
 		}
 	}
 }
+
+// startTree is the page's order for a whole folder: a key from B, a grant
+// for the folder on A, the job to B with the folder in place of files.
+func (f *filesFixture) startTree(t *testing.T, job, src, dir, top string) string {
+	t.Helper()
+	r := f.command(t, f.peer, "fetch-key", map[string]string{"job": job})
+	var kb struct {
+		Pub string `json:"pub"`
+	}
+	if r.Code != 0 || json.Unmarshal([]byte(r.Out), &kb) != nil {
+		t.Fatalf("fetch-key: %+v", r)
+	}
+	node, ok := transport.ParseNodeKey(kb.Pub)
+	if !ok {
+		t.Fatalf("fetch-key answered %q", kb.Pub)
+	}
+	g := f.grantFor(node, src)
+	if r := f.enrol(t, g); r.Code != 0 {
+		t.Fatalf("grant: %+v", r)
+	}
+	tree := map[string]any{"p": src}
+	if top != "" {
+		tree["top"] = top
+	}
+	r = f.command(t, f.peer, "fetch", map[string]any{
+		"job": job, "from": map[string]any{"agent": agentID(), "addr": "tcTESTADDRESSOFMACHINEA0"},
+		"grant": g.ID, "dir": dir, "tree": tree,
+	})
+	if r.Code != 0 {
+		t.Fatalf("fetch: %+v", r)
+	}
+	return g.ID
+}
+
+func TestFetchCopiesAFolderHelperToHelper(t *testing.T) {
+	f := newFetchFixture(t)
+	src := filepath.Join(f.home, "Documents", "proj")
+	mod := time.Unix(1700000000, 0)
+	want := map[string][]byte{}
+	for _, rel := range []string{"a.txt", "sub/b.bin", "sub/deep/c.bin", "empty.txt"} {
+		p := filepath.Join(src, filepath.FromSlash(rel))
+		n := 3<<20 + 7
+		if rel == "a.txt" {
+			n = 11
+		}
+		if rel == "empty.txt" {
+			n = 0
+		}
+		want[rel] = randomFile(t, p, n)
+		os.Chtimes(p, mod, mod)
+	}
+	os.MkdirAll(filepath.Join(src, "hollow"), 0o755)
+	linked := os.Symlink(filepath.Join(src, "a.txt"), filepath.Join(src, "link.txt")) == nil
+	dir := filepath.Join(f.home, "Reports")
+	// A folder of that name is there already: this one gets the next name.
+	os.MkdirAll(filepath.Join(dir, "proj"), 0o755)
+	grant := f.startTree(t, "job-tree-0001", src, dir, "")
+	v := f.fetchUntil(t, "job-tree-0001", finished)
+	top := filepath.Join(dir, "proj (2)")
+	if v.St != "done" || v.Tree == nil || v.Tree.Top != top || !v.Tree.Walked || v.Tree.Files != 4 || v.Tree.Done != 4 || v.Tree.Bad != 0 {
+		t.Fatalf("job: %+v tree: %+v", v, v.Tree)
+	}
+	if linked && v.Tree.Skip != 1 {
+		t.Fatalf("the link is left out and counted: %+v", v.Tree)
+	}
+	if v.Size != v.Got || v.Size != int64(2*(3<<20+7)+11) {
+		t.Fatalf("size %d got %d", v.Size, v.Got)
+	}
+	for rel, b := range want {
+		p := filepath.Join(top, filepath.FromSlash(rel))
+		got, err := os.ReadFile(p)
+		if err != nil || string(got) != string(b) {
+			t.Fatalf("%s differs (%v, %d bytes)", rel, err, len(got))
+		}
+		if fi, _ := os.Stat(p); !fi.ModTime().Equal(mod) {
+			t.Fatalf("%s: modified time %v", rel, fi.ModTime())
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(top, "hollow")); err != nil || !fi.IsDir() {
+		t.Fatalf("an empty folder is made too: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(top, "link.txt")); err == nil {
+		t.Fatal("a link was copied")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, "proj")); len(ents) != 0 {
+		t.Fatalf("the folder that was there is left alone: %d entries", len(ents))
+	}
+	for _, g := range activeGrants(agentID(), time.Now()) {
+		if g.cert.ID == grant {
+			t.Fatal("the grant outlived its job")
+		}
+	}
+
+	// Ordered again into the folder it made: what is there whole is left
+	// alone (nothing is asked for a second time, nothing gets a second
+	// name), and a file that is missing is brought.
+	os.Remove(filepath.Join(top, "sub", "b.bin"))
+	setRoadHook(nil)
+	f.startTree(t, "job-tree-0002", src, dir, top)
+	v = f.fetchUntil(t, "job-tree-0002", finished)
+	if v.St != "done" || v.Tree == nil || v.Tree.Top != top || v.Tree.Done != 4 {
+		t.Fatalf("again: %+v tree: %+v", v, v.Tree)
+	}
+	if n := len(pieceOffsets()); n != 1 {
+		t.Fatalf("%d pieces asked for, for the one file that was missing", n)
+	}
+	if got, err := os.ReadFile(filepath.Join(top, "sub", "b.bin")); err != nil || string(got) != string(want["sub/b.bin"]) {
+		t.Fatalf("the missing file was not brought (%v)", err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(top, "sub")); len(ents) != 2 {
+		t.Fatalf("sub holds %d entries", len(ents))
+	}
+}
+
+func TestFetchFolderRefusals(t *testing.T) {
+	f := newFetchFixture(t)
+	src := filepath.Join(f.home, "Documents", "proj")
+	randomFile(t, filepath.Join(src, "a.txt"), 5)
+	dir := filepath.Join(f.home, "Reports")
+	os.MkdirAll(dir, 0o755)
+	elsewhere := filepath.Join(f.home, "Elsewhere", "proj")
+	os.MkdirAll(elsewhere, 0o755)
+	from := map[string]any{"agent": agentID(), "addr": "tcTESTADDRESSOFMACHINEA0"}
+	for i, c := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"a folder and files at once", map[string]any{"tree": map[string]any{"p": src}, "items": []map[string]any{{"p": src, "s": 1, "m": 1, "k": "partkey-x-0001"}}}},
+		{"a folder moved", map[string]any{"tree": map[string]any{"p": src}, "mv": true}},
+		{"a folder to replace what is there", map[string]any{"tree": map[string]any{"p": src}, "mode": "replace"}},
+		{"a path that is not whole", map[string]any{"tree": map[string]any{"p": "proj"}}},
+		{"a name that leads out", map[string]any{"tree": map[string]any{"p": src, "n": ".."}}},
+		{"a folder to go on into that is somewhere else", map[string]any{"tree": map[string]any{"p": src, "top": elsewhere}}},
+		{"a folder to go on into that is not there", map[string]any{"tree": map[string]any{"p": src, "top": filepath.Join(dir, "nothing")}}},
+	} {
+		job := "job-tree-no-000" + string(rune('a'+i))
+		if r := f.command(t, f.peer, "fetch-key", map[string]string{"job": job}); r.Code != 0 {
+			t.Fatalf("fetch-key: %+v", r)
+		}
+		args := map[string]any{"job": job, "from": from, "grant": "0123456789abcdef", "dir": dir}
+		for k, v := range c.args {
+			args[k] = v
+		}
+		if r := f.command(t, f.peer, "fetch", args); r.Code == 0 {
+			t.Fatalf("%s: taken", c.name)
+		}
+	}
+}
+
+func TestFetchTreeKeyNamesTheFileAsItIs(t *testing.T) {
+	a := fetchTreeKey("agent", "/a/b", "/here", "b", 10, 20)
+	if !filesPutKRe.MatchString(a) {
+		t.Fatalf("key %q is not a part's key", a)
+	}
+	if a != fetchTreeKey("agent", "/a/b", "/here", "b", 10, 20) {
+		t.Fatal("the same file has two keys")
+	}
+	if a == fetchTreeKey("agent", "/a/b", "/here", "b", 11, 20) || a == fetchTreeKey("agent", "/a/b", "/here", "b", 10, 21) {
+		t.Fatal("a file that changed keeps its part's key")
+	}
+}
+
+func TestFetchFolderCountsWhatCouldNotBeMade(t *testing.T) {
+	f := newFetchFixture(t)
+	src := filepath.Join(f.home, "Documents", "proj")
+	randomFile(t, filepath.Join(src, "sub", "b.bin"), 9)
+	randomFile(t, filepath.Join(src, "a.txt"), 5)
+	os.MkdirAll(filepath.Join(src, "hollow"), 0o755)
+	dir := filepath.Join(f.home, "Reports")
+	// Ordered into a folder where files stand under the names of A's folders.
+	top := filepath.Join(dir, "proj")
+	writeFile(t, filepath.Join(top, "sub"), []byte("a file"))
+	writeFile(t, filepath.Join(top, "hollow"), []byte("a file"))
+	f.startTree(t, "job-tree-0003", src, dir, top)
+	v := f.fetchUntil(t, "job-tree-0003", finished)
+	if v.St != "done" || v.Tree == nil || v.Tree.Files != 2 || v.Tree.Done != 1 || v.Tree.Bad != 1 || v.Tree.Skip != 2 {
+		t.Fatalf("job: %+v tree: %+v", v, v.Tree)
+	}
+	if b, _ := os.ReadFile(filepath.Join(top, "sub")); string(b) != "a file" {
+		t.Fatal("the file that stood there was touched")
+	}
+}
