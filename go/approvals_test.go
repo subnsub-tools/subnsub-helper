@@ -300,3 +300,129 @@ func TestApprovalsSettings(t *testing.T) {
 		t.Fatal("a file that already says it is not written again")
 	}
 }
+
+const approvalsAskAlways = `{"session_id":"3f2a9c1e-aaaa-bbbb-cccc-000000000001","cwd":"/tmp","permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test"},` +
+	`"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"},{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],"behavior":"allow","destination":"localSettings"}]}`
+
+func TestApprovalsHookAlways(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() { approvalsHook(dir, strings.NewReader(approvalsAskAlways), &out, approvalsOpts()); close(done) }()
+	r := waitReq(t, dir)
+	if r.Always != "Bash(npm test:*)" {
+		t.Fatalf("always: %q", r.Always)
+	}
+	if e := approvalsAnswer(dir, r.ID, "always"); e != "" {
+		t.Fatalf("answer: %q", e)
+	}
+	<-done
+	var got struct {
+		H struct {
+			Decision struct {
+				Behavior string `json:"behavior"`
+				Updated  []struct {
+					Type        string         `json:"type"`
+					Rules       []approvalRule `json:"rules"`
+					Behavior    string         `json:"behavior"`
+					Destination string         `json:"destination"`
+				} `json:"updatedPermissions"`
+			} `json:"decision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.H.Decision.Behavior != "allow" || len(got.H.Decision.Updated) != 1 {
+		t.Fatalf("%q (%v)", out.String(), err)
+	}
+	u := got.H.Decision.Updated[0]
+	// for the session whatever was suggested: a page writes no settings file
+	if u.Type != "addRules" || u.Behavior != "allow" || u.Destination != "session" || len(u.Rules) != 1 || u.Rules[0] != (approvalRule{"Bash", "npm test:*"}) {
+		t.Fatalf("update: %+v", u)
+	}
+}
+
+func TestApprovalsAlwaysOnlyWhereOffered(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() { approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts()); close(done) }()
+	r := waitReq(t, dir)
+	if r.Always != "" {
+		t.Fatalf("nothing was suggested: %q", r.Always)
+	}
+	if e := approvalsAnswer(dir, r.ID, "always"); e != "no-rule" {
+		t.Fatalf("always where it is not offered: %q", e)
+	}
+	// the question is still open for another answer
+	if e := approvalsAnswer(dir, r.ID, "deny"); e != "" {
+		t.Fatalf("deny after it: %q", e)
+	}
+	<-done
+}
+
+func TestApprovalAlways(t *testing.T) {
+	raw := func(s ...string) []json.RawMessage {
+		var l []json.RawMessage
+		for _, x := range s {
+			l = append(l, json.RawMessage(x))
+		}
+		return l
+	}
+	for _, c := range []struct {
+		name string
+		in   []json.RawMessage
+		want string
+	}{
+		{"a rule with content and one without", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"git status:*"},{"toolName":"WebSearch"}]}`), "Bash(git status:*)\nWebSearch"},
+		{"a deny rule is not taken", raw(`{"type":"addRules","behavior":"deny","rules":[{"toolName":"Bash"}]}`), ""},
+		{"a change of mode is not taken", raw(`{"type":"setMode","mode":"bypassPermissions","destination":"session"}`), ""},
+		{"a rule on two lines: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"a\nb"}]}`), ""},
+		{"a rule too long to show: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"` + strings.Repeat("x", 201) + `"}]}`), ""},
+		{"a tool's name with a bracket: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash(x)","ruleContent":"y"}]}`), ""},
+		{"five rules: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"A"},{"toolName":"B"},{"toolName":"C"},{"toolName":"D"},{"toolName":"E"}]}`), ""},
+		{"content given as empty is not the whole tool: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":""}]}`), ""},
+		{"content given as null: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":null}]}`), ""},
+		{"a mark that turns the text around: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls \u202e:*"}]}`), ""},
+		{"a character that takes no room: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls\u200b:*"}]}`), ""},
+		{"a space at the end: none", raw(`{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls "}]}`), ""},
+		{"not JSON", raw(`7`), ""},
+	} {
+		rules, text := approvalAlways(c.in)
+		if text != c.want || (text == "") != (len(rules) == 0) {
+			t.Fatalf("%s: %q, %d rules", c.name, text, len(rules))
+		}
+	}
+}
+
+func TestApprovalsListJSONKeepsWithinTheConsole(t *testing.T) {
+	var l approvalList
+	for i := 0; i < 20; i++ {
+		l.Pending = append(l.Pending, approvalReq{ID: "000000000000000" + string(rune('a'+i)), Agent: "claude", Tool: "Bash", Text: strings.Repeat("x", 300), Always: strings.Repeat("y", 800)})
+	}
+	b := approvalsListJSON(l)
+	var got approvalList
+	if err := json.Unmarshal(b, &got); err != nil || len(b) > approvalsListMax || len(got.Pending) != 20 {
+		t.Fatalf("%d bytes, %d questions (%v)", len(b), len(got.Pending), err)
+	}
+	if got.Pending[0].Always == "" || got.Pending[19].Always != "" {
+		t.Fatalf("the first keeps its rules, the last gives them up")
+	}
+	if l.Pending[19].Always == "" {
+		t.Fatalf("the caller's list is not changed")
+	}
+}
+
+func TestApprovalsHookAlwaysWithoutRulesLeavesItToTheTerminal(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() { approvalsHook(dir, strings.NewReader(approvalsAsk), &out, approvalsOpts()); close(done) }()
+	r := waitReq(t, dir)
+	// past the verb, which refuses it: the hook holds the rules and has none
+	if err := os.WriteFile(filepath.Join(dir, r.ID+".ans"), []byte("always\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if out.Len() != 0 {
+		t.Fatalf("no decision is printed, got %q", out.String())
+	}
+}

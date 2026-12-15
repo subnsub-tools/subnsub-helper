@@ -42,6 +42,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -78,6 +79,79 @@ type approvalReq struct {
 	Tool    string `json:"tool"`
 	Text    string `json:"text,omitempty"`
 	Cut     bool   `json:"cut,omitempty"`
+	// The rules "always" would add for the rest of the session, a line each
+	// as Claude Code writes them (Bash(npm test:*)); empty where it is not
+	// offered.
+	Always string `json:"always,omitempty"`
+}
+
+// approvalRule is one permission rule as Claude Code's hooks carry it.
+type approvalRule struct {
+	ToolName    string `json:"toolName"`
+	RuleContent string `json:"ruleContent,omitempty"`
+}
+
+// approvalAlways reads what Claude Code suggests for "don't ask again"
+// (permission_suggestions): the allow rules to add, and the same as text, a
+// line each. Nothing unless every one of them can be shown whole and as it
+// is — at most four, each one line of plain characters with nothing redacted
+// — because what is added is what was shown. A rule with no content is the
+// whole tool, and only where the suggestion left the content out: one that
+// gives it as empty or as anything but text is not taken for that.
+// Suggestions of other kinds (a change of mode, more folders) are not taken.
+func approvalAlways(sug []json.RawMessage) ([]approvalRule, string) {
+	var rules []approvalRule
+	var lines []string
+	for _, raw := range sug {
+		var u struct {
+			Type     string                       `json:"type"`
+			Behavior string                       `json:"behavior"`
+			Rules    []map[string]json.RawMessage `json:"rules"`
+		}
+		if json.Unmarshal(raw, &u) != nil || u.Type != "addRules" || u.Behavior != "allow" {
+			continue
+		}
+		for _, r := range u.Rules {
+			name, body := "", ""
+			if json.Unmarshal(r["toolName"], &name) != nil || !approvalRulePlain(name, 80) || strings.ContainsAny(name, "()") || len(rules) >= 4 {
+				return nil, ""
+			}
+			if c, ok := r["ruleContent"]; ok {
+				if json.Unmarshal(c, &body) != nil || !approvalRulePlain(body, 200) || sessRedact(body) != body {
+					return nil, ""
+				}
+			}
+			rules = append(rules, approvalRule{ToolName: name, RuleContent: body})
+			if body == "" {
+				lines = append(lines, name)
+			} else {
+				lines = append(lines, name+"("+body+")")
+			}
+		}
+	}
+	if len(rules) == 0 {
+		return nil, ""
+	}
+	return rules, strings.Join(lines, "\n")
+}
+
+// approvalRulePlain: text a rule can be shown as and read back the same — not
+// empty, at most max runes, no space at either end or two in a row, and
+// nothing that is not drawn as itself (controls, line breaks, the marks that
+// turn text around or take no room, spaces other than the plain one).
+func approvalRulePlain(s string, max int) bool {
+	if s == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > max || strings.TrimSpace(s) != s || strings.Contains(s, "  ") {
+		return false
+	}
+	for _, r := range s {
+		if r == ' ' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.IsSpace(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Zs, unicode.Co, unicode.Cs) {
+			return false
+		}
+	}
+	return true
 }
 
 type approvalList struct {
@@ -333,12 +407,13 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 		return
 	}
 	var q struct {
-		Event   string         `json:"hook_event_name"`
-		Script  string         `json:"transcript_path"`
-		Session string         `json:"session_id"`
-		Cwd     string         `json:"cwd"`
-		Tool    string         `json:"tool_name"`
-		Input   map[string]any `json:"tool_input"`
+		Event   string            `json:"hook_event_name"`
+		Script  string            `json:"transcript_path"`
+		Session string            `json:"session_id"`
+		Cwd     string            `json:"cwd"`
+		Tool    string            `json:"tool_name"`
+		Input   map[string]any    `json:"tool_input"`
+		Suggest []json.RawMessage `json:"permission_suggestions"`
 	}
 	if json.Unmarshal(raw, &q) != nil || q.Event != "PermissionRequest" || q.Tool == "" {
 		return
@@ -365,6 +440,11 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 		req.Cwd, _ = approvalClean(q.Cwd, 600, false)
 	}
 	req.Text, req.Cut = approvalText(q.Tool, q.Input)
+	// what is not shown whole is not allowed from a page, once or always
+	var always []approvalRule
+	if !req.Cut {
+		always, req.Always = approvalAlways(q.Suggest)
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return
@@ -386,6 +466,16 @@ func approvalsHook(dir string, in io.Reader, out io.Writer, o approvalsHookOpts)
 			switch strings.TrimSpace(string(b)) {
 			case "allow":
 				io.WriteString(out, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`+"\n")
+			case "always":
+				// allowed, and the rules shown are added for this session only: no settings file is written from a page.
+				// Without rules of its own it was not offered: the terminal asks.
+				if len(always) == 0 {
+					return
+				}
+				d := map[string]any{"behavior": "allow", "updatedPermissions": []any{map[string]any{"type": "addRules", "rules": always, "behavior": "allow", "destination": "session"}}}
+				if b, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PermissionRequest", "decision": d}}); err == nil {
+					out.Write(append(b, '\n'))
+				}
 			case "deny":
 				io.WriteString(out, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from the SUB&SUB Dashboard."}}}`+"\n")
 			}
@@ -486,13 +576,22 @@ func approvalsPending(dir string, now time.Time) []approvalReq {
 }
 
 // approvalsAnswer records the answer to an open question: "" when it is
-// recorded, "not-found" when the question is no longer open.
+// recorded, "not-found" when the question is no longer open, "no-rule" for
+// an "always" the question does not offer.
 func approvalsAnswer(dir, id, what string) string {
 	if !approvalIDOk(id) {
 		return "not-found"
 	}
-	if _, err := os.Stat(filepath.Join(dir, id+".req")); err != nil {
+	b, err := os.ReadFile(filepath.Join(dir, id+".req"))
+	if err != nil {
 		return "not-found"
+	}
+	if what == "always" {
+		// only where the question offers it: its rules are in the hook that asked
+		var r approvalReq
+		if json.Unmarshal(b, &r) != nil || r.Always == "" {
+			return "no-rule"
+		}
 	}
 	// Created only where there is none, so of two pages answering at once
 	// the first answer stands. (Not a hard link from a finished file: Android
@@ -514,10 +613,28 @@ func approvalsAnswer(dir, id, what string) string {
 	return ""
 }
 
+// approvalsListJSON is the list as the page reads it. The console that
+// carries it stops at 16 KiB, and half a list is no list: past approvalsListMax
+// the always rules are left out, the last question's first — such a question
+// can still be allowed once, or always from its terminal.
+const approvalsListMax = 12 << 10
+
+func approvalsListJSON(l approvalList) []byte {
+	l.Pending = append([]approvalReq(nil), l.Pending...) // the caller keeps its own
+	b, _ := json.Marshal(l)
+	for i := len(l.Pending) - 1; i >= 0 && len(b) > approvalsListMax; i-- {
+		if l.Pending[i].Always != "" {
+			l.Pending[i].Always = ""
+			b, _ = json.Marshal(l)
+		}
+	}
+	return b
+}
+
 func runApprovalsCLI(rest []string) int {
 	usage := func() int {
 		warnf("usage: subnsub-helper approvals list [--json]              (the questions open now)")
-		warnf("       subnsub-helper approvals answer --id ID allow|deny|pass  (pass: leave it to the terminal)")
+		warnf("       subnsub-helper approvals answer --id ID allow|always|deny|pass  (always: allow, and the rules it lists for the rest of the session; pass: leave it to the terminal)")
 		warnf("       subnsub-helper approvals hook                       (Claude Code's PermissionRequest hook; reads stdin)")
 		warnf("(answers a coding agent's permission questions for the sessions the Dashboard started)")
 		return 2
@@ -556,8 +673,7 @@ func runApprovalsCLI(rest []string) int {
 		l := approvalList{Pending: approvalsPending(dir, t0), Settings: approvalsSettings(dir)}
 		l.Ms = time.Since(t0).Milliseconds()
 		if asJSON {
-			b, _ := json.Marshal(l)
-			fmt.Fprintln(os.Stdout, string(b))
+			fmt.Fprintln(os.Stdout, string(approvalsListJSON(l)))
 			return 0
 		}
 		if len(l.Pending) == 0 {
@@ -565,6 +681,11 @@ func runApprovalsCLI(rest []string) int {
 		}
 		for _, r := range l.Pending {
 			fmt.Fprintln(os.Stdout, r.ID+"  "+strconv.FormatInt((t0.UnixMilli()-r.At)/1000, 10)+"s  "+r.Tool+"  "+r.Text)
+			for _, a := range strings.Split(r.Always, "\n") {
+				if a != "" {
+					fmt.Fprintln(os.Stdout, "    always: "+a)
+				}
+			}
 		}
 		return 0
 	case "answer":
@@ -576,7 +697,7 @@ func runApprovalsCLI(rest []string) int {
 			case a == "--id" && i+1 < len(rest):
 				i++
 				id = rest[i]
-			case (a == "allow" || a == "deny" || a == "pass") && what == "":
+			case (a == "allow" || a == "always" || a == "deny" || a == "pass") && what == "":
 				what = a
 			default:
 				return usage()
