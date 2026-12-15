@@ -729,5 +729,12 @@ func pushBodyWith(rejoin bool) any {
 			PublicIPv4: snap.PublicIPv4, PublicCC: snap.PublicCC,
 			UpdateNext: snap.UpdateNext, UpdateLast: snap.UpdateLast, TilesBad: snap.TilesBad}
 	}
+	// No tunnel: the whole reading goes by the relay, less what of the
+	// phone names or places it (phone.go forRelay).
+	if snap.System != nil && snap.System.Phone != nil {
+		sys := *snap.System
+		sys.Phone = sys.Phone.forRelay()
+		snap.System = &sys
+	}
 	return snap
 }

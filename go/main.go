@@ -241,6 +241,23 @@ func main() {
 		// A program in a phone's Linux (phonelinux.go): started by the
 		// install, never typed.
 		os.Exit(runPhoneLinuxIn(args[1:]))
+	case "phone":
+		// What the phone says about itself (phone.go), read once, for a
+		// person at its shell; `phone 20` also asks for a fresh position.
+		fix := 0
+		if len(args) > 1 {
+			if v, err := strconv.Atoi(args[1]); err == nil && v > 0 {
+				fix = min(v, 60)
+			}
+		}
+		p := phoneOnce(fix)
+		if p == nil {
+			fmt.Fprintln(os.Stderr, "not a phone")
+			os.Exit(1)
+		}
+		b, _ := json.MarshalIndent(p, "", "  ")
+		fmt.Println(string(b))
+		return
 	case "update-watch":
 		// What sees to it that the new version runs (update_watch.go):
 		// started by the helper at an update, never typed.

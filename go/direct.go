@@ -724,6 +724,8 @@ func newDirectHandler() *directHandler {
 	// tailnet, and the round trip (tsping.go): the tailnet road alone.
 	h.mux.HandleFunc("/v1/tsping", h.tailnetPing)
 	h.mux.HandleFunc("/v1/roadpath", h.roadPath)
+	// out's Shelf, read by the owner's approved devices (shelf_door.go).
+	h.mux.HandleFunc(shelfDoorPrefix, h.shelfDoor)
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusNotFound, "unknown-frame")
 	})

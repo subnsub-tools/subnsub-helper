@@ -8,10 +8,15 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"subnsubmonitor/transport"
+	"tailscale.com/types/key"
 )
 
 const (
@@ -134,5 +139,106 @@ func TestShelfListLetsGoWhatIsPastItsTime(t *testing.T) {
 	shelfState.Unlock()
 	if l := shelfListNow(t); len(l.Items) != 0 || len(l.Gone) != 1 || l.Gone[0] != shelfB {
 		t.Fatalf("after its time: %v %v", l.Items, l.Gone)
+	}
+}
+
+// An approved device reads the Shelf on the primary and writes nothing; a key
+// that is not on the allowlist reads nothing.
+func TestShelfDoorIsReadByAnApprovedDevice(t *testing.T) {
+	f := newPrimaryFixture(t)
+	hostReset(t)
+	shelfForget()
+	get := func(target string, peer key.NodePublic, header ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req.WithContext(transport.WithPeer(req.Context(), peer)))
+		return rec
+	}
+	if rec := get(shelfDoorList, f.brows); rec.Code != http.StatusForbidden {
+		t.Fatalf("where there is no primary: %d %s", rec.Code, rec.Body)
+	}
+	f.primaryOn(t)
+	later := float64(time.Now().Add(time.Hour).Unix())
+	if code := shelfPutCard(t, shelfA, later, "a"); code != "" {
+		t.Fatal(code)
+	}
+	if code := shelfPutCard(t, shelfB, later, "b.png"); code != "" {
+		t.Fatal(code)
+	}
+	text := []byte("what was put on the Shelf")
+	q := url.Values{"id": {shelfA}, "what": {"body"}, "size": {strconv.Itoa(len(text))}}
+	if code, _ := shelfDo(t, http.MethodPost, shelfBlobPath, q, text); code != "" {
+		t.Fatal(code)
+	}
+	if _, code := hostAccept(shelfB, "b.png", 5, "macA", strings.NewReader("hello"), nil); code != "" {
+		t.Fatal(code)
+	}
+	// A file the primary hosts that is not on the Shelf.
+	other := "33333333-aaaa-4bbb-8ccc-00000000000c"
+	if _, code := hostAccept(other, "c.png", 5, "macA", strings.NewReader("other"), nil); code != "" {
+		t.Fatal(code)
+	}
+
+	rec := get(shelfDoorList, f.brows)
+	var l shelfListed
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &l) != nil || len(l.Items) != 2 || len(l.Items[0]) != 5 {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(shelfDoorItem+"?id="+shelfA, f.brows); rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"name":"a"`)) {
+		t.Fatalf("item: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(shelfDoorBlob+"?id="+shelfA+"&what=body", f.brows); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), text) {
+		t.Fatalf("text: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get(shelfDoorFile+"?id="+shelfB, f.brows); rec.Code != http.StatusOK || rec.Body.String() != "hello" {
+		t.Fatalf("file: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get(shelfDoorFile+"?id="+shelfB, f.brows, "Range", "bytes=1-3"); rec.Code != http.StatusPartialContent || rec.Body.String() != "ell" {
+		t.Fatalf("a part of the file: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get(shelfDoorFile+"?id="+shelfB+"&from=3&n=1048576", f.brows); rec.Code != http.StatusPartialContent || rec.Body.String() != "lo" {
+		t.Fatalf("a piece by its offset: %d %q", rec.Code, rec.Body)
+	}
+	if rec := get(shelfDoorFile+"?id="+shelfB+"&from=5&n=8", f.brows); rec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("a piece from the end: %d %q", rec.Code, rec.Body)
+	}
+	// A text has no file; what is hosted but not on the Shelf is not given.
+	for _, id := range []string{shelfA, other} {
+		if rec := get(shelfDoorFile+"?id="+id, f.brows); rec.Code != http.StatusNotFound {
+			t.Fatalf("file %s: %d %q", id, rec.Code, rec.Body)
+		}
+	}
+	// Nothing is written by this door.
+	req := httptest.NewRequest(http.MethodPost, shelfDoorItem+"?id="+shelfA+"&at=1", strings.NewReader("{}"))
+	post := httptest.NewRecorder()
+	f.h.ServeHTTP(post, req.WithContext(transport.WithPeer(req.Context(), f.brows)))
+	if post.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("a write: %d %s", post.Code, post.Body)
+	}
+	// A key nobody approved.
+	if rec := get(shelfDoorList, key.NewNode().Public()); rec.Code != http.StatusForbidden {
+		t.Fatalf("a stranger: %d %s", rec.Code, rec.Body)
+	}
+	// A card put again is another by its time.
+	at := func() float64 {
+		var l shelfListed
+		json.Unmarshal(get(shelfDoorList, f.brows).Body.Bytes(), &l)
+		for _, row := range l.Items {
+			if row[0] == shelfA {
+				return row[4].(float64)
+			}
+		}
+		t.Fatal("the item is not listed")
+		return 0
+	}
+	was := at()
+	if code := shelfPutCard(t, shelfA, later, "renamed"); code != "" {
+		t.Fatal(code)
+	}
+	if now := at(); now <= was {
+		t.Fatalf("the time of the card did not move on: %v then %v", was, now)
 	}
 }

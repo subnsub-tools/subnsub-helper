@@ -116,4 +116,6 @@ func linuxAndroid(s *System) {
 		c := *b
 		s.Battery = &c
 	}
+	// Replaced whole each minute and never changed after, so it is shared.
+	s.Phone = phoneCurrent()
 }

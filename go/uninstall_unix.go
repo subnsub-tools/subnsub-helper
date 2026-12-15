@@ -138,6 +138,8 @@ func removeOwnFiles(p uninstallPlan) {
 		for _, f := range []string{
 			"/data/adb/service.d/subnsub-helper.sh", "/data/adb/service.d/subnsub-monitor.sh",
 			"/data/local/tmp/subnsub-monitor", "/data/local/tmp/subnsub-setup.sh",
+			// A root helper's phone probe, left where the shell user reads it (phone_linux.go).
+			"/data/local/tmp/subnsub-probe.dex",
 		} {
 			os.Remove(f)
 		}

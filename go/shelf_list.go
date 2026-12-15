@@ -26,7 +26,7 @@ package main
 // The members reach it through the primary's host door (host.go), with the
 // same keys:
 //
-//	GET  /v1/host/shelf/list                   every item's id, when it leaves, what is kept of it; the removals
+//	GET  /v1/host/shelf/list                   every item's id, when it leaves, what is kept of it, when its card was put; the removals
 //	GET  /v1/host/shelf/item?id=               one item, its card included
 //	POST /v1/host/shelf/item?id=&at=           a card put or changed; at: when it leaves (Unix seconds)
 //	GET  /v1/host/shelf/blob?id=&what=         the picture or the text
@@ -85,10 +85,11 @@ type shelfRec struct {
 	Expires float64         `json:"expires"`
 	Item    json.RawMessage `json:"item,omitempty"`
 	// The bytes kept of each; 0: none.
-	Thumb int64  `json:"thumb,omitempty"`
-	Body  int64  `json:"body,omitempty"`
-	At    int64  `json:"at"`
-	From  string `json:"from,omitempty"`
+	Thumb int64 `json:"thumb,omitempty"`
+	Body  int64 `json:"body,omitempty"`
+	// When the card, the picture or the text was last put (shelfStamp).
+	At   int64  `json:"at"`
+	From string `json:"from,omitempty"`
 }
 
 var shelfState struct {
@@ -363,7 +364,8 @@ func shelfServeAsk(method, path string, q url.Values, body io.Reader, size int64
 }
 
 // shelfList is every item by its id: [id, when it leaves, whether its
-// picture is kept (1 or 0), whether its text is]; and the removals.
+// picture is kept (1 or 0), whether its text is, when its card was last put
+// (for a reader that keeps cards, shelf_door.go)]; and the removals.
 func shelfList() harchAnswer {
 	shelfState.Lock()
 	if !shelfLoadLocked() {
@@ -379,7 +381,7 @@ func shelfList() harchAnswer {
 	}
 	items := make([][]any, 0, len(shelfState.items))
 	for id, m := range shelfState.items {
-		items = append(items, []any{id, m.Expires, flag(m.Thumb), flag(m.Body)})
+		items = append(items, []any{id, m.Expires, flag(m.Thumb), flag(m.Body), m.At})
 	}
 	gone := make([]string, 0, len(shelfState.gone))
 	for id := range shelfState.gone {
@@ -414,6 +416,16 @@ func shelfItem(id string) harchAnswer {
 	return harchJSON(it)
 }
 
+// shelfStamp is the time of a put, Unix milliseconds, and never the one the
+// item had: a reader that keeps what it read (shelf_door.go) sees by it that
+// the card, the picture or the text is another now.
+func shelfStamp(was int64) int64 {
+	if now := time.Now().UnixMilli(); now > was {
+		return now
+	}
+	return was + 1
+}
+
 // shelfPutItem keeps a card, new or as a Mac has it now. What is kept of the
 // item beside it stays.
 func shelfPutItem(id string, expires float64, raw []byte, from string) string {
@@ -437,12 +449,12 @@ func shelfPutItem(id string, expires float64, raw []byte, from string) string {
 		if err := os.MkdirAll(filepath.Join(shelfState.dir, shelfItemsDir), 0o700); err != nil {
 			return "failed"
 		}
-		m = &shelfRec{ID: id, At: time.Now().Unix(), From: from}
+		m = &shelfRec{ID: id, From: from}
 	}
-	was := m.Expires
-	m.Expires = expires
+	was, wasAt := m.Expires, m.At
+	m.Expires, m.At = expires, shelfStamp(m.At)
 	if err := shelfSaveLocked(m, json.RawMessage(raw)); err != nil {
-		m.Expires = was
+		m.Expires, m.At = was, wasAt
 		warnf("shelf list: could not save an item: %v", err)
 		return "failed"
 	}
@@ -490,6 +502,7 @@ func shelfPutBlob(id, what string, b []byte) string {
 	}
 	shelfState.total += int64(len(b)) - *size
 	*size = int64(len(b))
+	m.At = shelfStamp(m.At)
 	if err := shelfSaveLocked(m, nil); err != nil {
 		warnf("shelf list: could not save an item: %v", err)
 		return "failed"
