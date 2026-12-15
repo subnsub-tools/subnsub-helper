@@ -2,10 +2,10 @@
 
 package main
 
-// Reading a phone (phone.go) on Android: androidprobe's line every minute,
-// a fresh position every five, and the switches beside it, all in one
-// goroutine of their own so a slow modem never holds a reading up. The
-// reading in hand is what linuxAndroid puts on the system.
+// Reading a phone (phone.go) on Android: androidprobe's line every minute
+// (with the full catalog on start and every ten minutes, and a fresh position
+// every five), plus the switches and sysfs counters beside it, in a goroutine
+// of its own so a slow modem never holds up the 1 Hz stream.
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +26,10 @@ import (
 var phoneProbeDex []byte
 
 const (
-	phoneEvery    = time.Minute
-	phoneFixEvery = 5 * time.Minute
-	// How long a fresh position is waited for: GPS outdoors answers in a
-	// few seconds from warm, the network's and the fused providers sooner.
-	phoneFixWait = 20
+	phoneEvery     = time.Minute
+	phoneFixEvery  = 5 * time.Minute
+	phoneFullEvery = 10 * time.Minute
+	phoneFixWait   = 20
 	// Where a root helper leaves the probe for the shell user to read: its
 	// own folder is root's alone (uninstall_unix.go takes it away).
 	phoneProbeShared  = "/data/local/tmp/subnsub-probe.dex"
@@ -43,51 +43,98 @@ var androidShellGroups = []uint32{1004, 1007, 1011, 1015, 1028, 3001, 3002, 3003
 
 var phoneNow struct {
 	sync.Mutex
-	p       *Phone
+	stream  *Phone
+	full    *Phone
 	started bool
+	ready   chan struct{}
 	said    string
 }
 
-// phoneCurrent is the reading in hand, started on the first ask.
+func phoneEnsureStartedLocked() {
+	if !phoneNow.started {
+		phoneNow.started = true
+		phoneNow.ready = make(chan struct{})
+		go phoneLoop()
+	}
+}
+
+// phoneCurrent is the compact reading in hand for System.Phone, started on the first ask.
 func phoneCurrent() *Phone {
 	if !onAndroid() {
 		return nil
 	}
 	phoneNow.Lock()
 	defer phoneNow.Unlock()
-	if !phoneNow.started {
-		phoneNow.started = true
-		go phoneLoop()
-	}
-	return phoneNow.p
+	phoneEnsureStartedLocked()
+	return phoneNow.stream
 }
 
-// phoneOnce is one reading, made now (main.go phone).
+// phoneFullCurrent is the full, un-trimmed reading for GET /v1/phone.
+func phoneFullCurrent() *Phone {
+	if !onAndroid() {
+		return nil
+	}
+	phoneNow.Lock()
+	phoneEnsureStartedLocked()
+	p := phoneNow.full
+	ready := phoneNow.ready
+	phoneNow.Unlock()
+	if p != nil || ready == nil {
+		return p
+	}
+	select {
+	case <-ready:
+	case <-time.After(12 * time.Second):
+	}
+	phoneNow.Lock()
+	defer phoneNow.Unlock()
+	return phoneNow.full
+}
+
+// phoneOnce is one full reading, made now (main.go phone & GET /v1/phone?fresh=1).
 func phoneOnce(fix int) *Phone {
 	if !onAndroid() {
 		return nil
 	}
-	return phoneRead(fix)
+	p := phoneRead(fix, true)
+	if p != nil {
+		stream := p.forStream()
+		phoneNow.Lock()
+		phoneNow.full = p
+		phoneNow.stream = stream
+		phoneNow.Unlock()
+	}
+	return p
 }
 
 func phoneLoop() {
 	if _, err := os.Stat(androidAppProcess); err != nil {
+		phoneNow.Lock()
+		if phoneNow.ready != nil {
+			close(phoneNow.ready)
+			phoneNow.ready = nil
+		}
+		phoneNow.Unlock()
 		return
 	}
-	var lastFix time.Time
-	var prev *Phone
+	var lastFix, lastFull time.Time
+	var prev, prevFull *Phone
+	first := true
 	for {
 		fix := 0
 		if time.Since(lastFix) >= phoneFixEvery {
 			fix, lastFix = phoneFixWait, time.Now()
 		}
-		p := phoneRead(fix)
+		full := first || time.Since(lastFull) >= phoneFullEvery
+		if full {
+			lastFull = time.Now()
+		}
+		p := phoneRead(fix, full)
 		if p != nil {
 			if fix > 0 && p.Location != nil {
 				p.Location.AskedAt = time.Now().Unix()
 			}
-			// A minute without a fresh position keeps the last one, with its
-			// own time on it, rather than saying the phone is nowhere.
+			// Keep the last valid location fix across non-fix minutes.
 			if prev != nil && prev.Location != nil && p.Location != nil {
 				if p.Location.Best == nil || (prev.Location.Best != nil && prev.Location.Best.At > p.Location.Best.At) {
 					p.Location.Best = prev.Location.Best
@@ -96,19 +143,82 @@ func phoneLoop() {
 					p.Location.AskedAt = prev.Location.AskedAt
 				}
 			}
+			if full {
+				prevFull = p
+			} else if prevFull != nil {
+				carryFullCatalog(p, prevFull)
+			}
 			prev = p
+			stream := p.forStream()
 			phoneNow.Lock()
-			phoneNow.p = p
+			phoneNow.full = p
+			phoneNow.stream = stream
+			if phoneNow.ready != nil {
+				close(phoneNow.ready)
+				phoneNow.ready = nil
+			}
 			phoneNow.Unlock()
+			first = false
+		} else if first {
+			phoneNow.Lock()
+			if phoneNow.ready != nil {
+				close(phoneNow.ready)
+				phoneNow.ready = nil
+			}
+			phoneNow.Unlock()
+			first = false
 		}
 		time.Sleep(phoneEvery)
 	}
 }
 
-// phoneRead runs the probe, then reads the switches.
-func phoneRead(fix int) *Phone {
+// carryFullCatalog keeps the 10-minute catalog sections (and any errors they
+// reported) on the 1-minute readings between full passes.
+func carryFullCatalog(dst, full *Phone) {
+	if dst.Contacts == nil {
+		dst.Contacts = full.Contacts
+	}
+	if dst.Calendar == nil {
+		dst.Calendar = full.Calendar
+	}
+	if dst.MediaStore == nil {
+		dst.MediaStore = full.MediaStore
+	}
+	if dst.Cameras == nil {
+		dst.Cameras = full.Cameras
+	}
+	if full.AppsDetail != nil {
+		if dst.AppsDetail == nil {
+			cp := *full.AppsDetail
+			dst.AppsDetail = &cp
+		} else {
+			if dst.AppsDetail.Total == nil {
+				dst.AppsDetail.Total = full.AppsDetail.Total
+			}
+			if dst.AppsDetail.User == nil {
+				dst.AppsDetail.User = full.AppsDetail.User
+			}
+			if len(dst.AppsDetail.Items) == 0 {
+				dst.AppsDetail.Items = full.AppsDetail.Items
+			}
+		}
+	}
+	for k, v := range full.Errors {
+		if k == "contacts" || k == "calendar" || k == "cameras" || k == "apps.packages" || strings.HasPrefix(k, "media_store.") {
+			if dst.Errors == nil {
+				dst.Errors = make(map[string]string)
+			}
+			if _, exists := dst.Errors[k]; !exists {
+				dst.Errors[k] = v
+			}
+		}
+	}
+}
+
+// phoneRead runs the probe, then reads the switches and sysfs counters.
+func phoneRead(fix int, full bool) *Phone {
 	var p *Phone
-	if out, err := phoneProbe(fix); err == nil {
+	if out, err := phoneProbe(fix, full); err == nil {
 		q, errs, perr := parsePhoneProbe(out)
 		if perr == nil {
 			p = q
@@ -116,16 +226,58 @@ func phoneRead(fix int) *Phone {
 		phoneSay(perr, errs)
 	} else {
 		phoneSay(err, nil)
+		p = &Phone{Errors: map[string]string{"probe": phoneStrN(err.Error(), phoneMaxErrLen)}}
 	}
 	if p == nil {
 		p = &Phone{}
 	}
 	p.At = time.Now().Unix()
-	p.State = phoneState()
+	uid := os.Geteuid()
+	p.UID = &uid
+	phoneEnrichSys(p)
+	p.State = phoneState(p)
 	if p.Location != nil && p.State != nil && p.State.LocationOn == nil {
 		p.State.LocationOn = p.Location.Enabled
 	}
 	return p
+}
+
+func phoneEnrichSys(p *Phone) {
+	if p.Device != nil && p.Device.SELinux == "" {
+		if b, err := os.ReadFile("/sys/fs/selinux/enforce"); err == nil {
+			switch strings.TrimSpace(string(b)) {
+			case "1":
+				p.Device.SELinux = "enforcing"
+			case "0":
+				p.Device.SELinux = "permissive"
+			}
+		}
+	}
+	for _, path := range []string{
+		"/sys/class/power_supply/battery/cycle_count",
+		"/sys/class/power_supply/Battery/cycle_count",
+	} {
+		if b, err := os.ReadFile(path); err == nil {
+			if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && v >= 0 {
+				if p.BatteryExtra == nil {
+					p.BatteryExtra = &PhoneBatteryExtra{}
+				}
+				p.BatteryExtra.CycleCount = &v
+				break
+			}
+		}
+	}
+	if b, err := os.ReadFile("/sys/class/power_supply/battery/voltage_now"); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && v > 0 {
+			mv := v / 1000
+			if mv > 0 {
+				if p.BatteryExtra == nil {
+					p.BatteryExtra = &PhoneBatteryExtra{}
+				}
+				p.BatteryExtra.VoltageMV = &mv
+			}
+		}
+	}
 }
 
 // phoneSay logs what the probe could not do, once for each new answer.
@@ -134,8 +286,15 @@ func phoneSay(err error, errs map[string]string) {
 	if err != nil {
 		s = err.Error()
 	}
-	for k, v := range errs {
-		s += " " + k + ": " + v
+	if len(errs) > 0 {
+		keys := make([]string, 0, len(errs))
+		for k := range errs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			s += " " + k + ": " + errs[k]
+		}
 	}
 	phoneNow.Lock()
 	same := s == phoneNow.said
@@ -147,7 +306,7 @@ func phoneSay(err error, errs map[string]string) {
 }
 
 // phoneProbe runs androidprobe as the shell user and returns its line.
-func phoneProbe(fix int) ([]byte, error) {
+func phoneProbe(fix int, full bool) ([]byte, error) {
 	root := os.Geteuid() == 0
 	dex := filepath.Join(configDir(), "phone-probe.dex")
 	if root {
@@ -156,16 +315,24 @@ func phoneProbe(fix int) ([]byte, error) {
 	if err := phoneDexHere(dex, root); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(fix+25)*time.Second)
+	wait := fix + 25
+	if full {
+		wait += 15
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(wait)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, androidAppProcess, "/system/bin", "com.subnsub.probe.Main", strconv.Itoa(fix))
+	args := []string{"/system/bin", "com.subnsub.probe.Main", strconv.Itoa(fix)}
+	if full {
+		args = append(args, "full")
+	}
+	cmd := exec.CommandContext(ctx, androidAppProcess, args...)
 	cmd.Env = append(os.Environ(), "CLASSPATH="+dex)
 	cmd.Dir = "/"
 	if root {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 2000, Gid: 2000, Groups: androidShellGroups}}
 	}
 	var out bytes.Buffer
-	cmd.Stdout = &limitedBuffer{b: &out, max: 256 << 10}
+	cmd.Stdout = &limitedBuffer{b: &out, max: 1 << 20}
 	if err := cmd.Run(); err != nil && out.Len() == 0 {
 		return nil, err
 	}
@@ -177,8 +344,7 @@ func phoneProbe(fix int) ([]byte, error) {
 }
 
 // phoneDexHere writes the probe where it is run from, when it is not
-// already there as this build has it. A root helper's copy is the shell
-// user's to read and nobody's to change.
+// already there as this build has it.
 func phoneDexHere(path string, root bool) error {
 	if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, phoneProbeDex) {
 		return nil
@@ -216,18 +382,24 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 // phoneState reads the switches with Android's own `cmd`, one short call each.
-func phoneState() *PhoneState {
+func phoneState(p *Phone) *PhoneState {
 	if _, err := os.Stat(androidCmd); err != nil {
 		return nil
 	}
 	s := &PhoneState{}
 	setting := func(ns, key string) string { return phoneCmd("settings", "get", ns, key) }
+	valid := func(v string) string {
+		if v == "" || v == "null" {
+			return ""
+		}
+		return v
+	}
 	on := func(v string) *bool {
 		switch v {
-		case "1":
+		case "1", "true":
 			t := true
 			return &t
-		case "0":
+		case "0", "false":
 			f := false
 			return &f
 		}
@@ -237,9 +409,39 @@ func phoneState() *PhoneState {
 	s.MobileData = on(setting("global", "mobile_data"))
 	s.Bluetooth = on(setting("global", "bluetooth_on"))
 	s.PowerSave = on(setting("global", "low_power"))
-	if v := setting("secure", "location_mode"); v != "" && v != "null" {
+	s.ADB = on(setting("global", "adb_enabled"))
+	s.DevOptions = on(setting("global", "development_settings_enabled"))
+	if v := valid(setting("global", "stay_on_while_plugged_in")); v != "" {
+		t := v != "0"
+		s.StayAwake = &t
+	}
+	s.AutoRotate = on(setting("system", "accelerometer_rotation"))
+	if v := valid(setting("secure", "ui_night_mode")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && (n == 1 || n == 2) {
+			t := n == 2
+			s.DarkMode = &t
+		}
+	}
+	if v, err := strconv.Atoi(setting("system", "screen_off_timeout")); err == nil && v > 0 {
+		sec := v / 1000
+		s.ScreenTimeoutS = &sec
+	}
+	if v, err := strconv.ParseFloat(setting("system", "font_scale"), 64); err == nil && v > 0 {
+		v = float64(int(v*100+0.5)) / 100
+		s.FontScale = &v
+	}
+	if v := valid(setting("secure", "location_mode")); v != "" {
 		t := v != "0"
 		s.LocationOn = &t
+	}
+	if p != nil && p.Display != nil && p.Display.NFC != nil {
+		s.NFC = p.Display.NFC
+	}
+	if v := phoneCmd("netpolicy", "get", "restrict-background"); v != "" {
+		if strings.Contains(v, "enabled") {
+			t := !strings.Contains(v, "disabled")
+			s.DataSaver = &t
+		}
 	}
 	if v, err := strconv.Atoi(setting("system", "screen_brightness")); err == nil && v >= 0 {
 		pct := v * 100 / 255
@@ -257,6 +459,15 @@ func phoneState() *PhoneState {
 	case "2":
 		s.Ringer = "normal"
 	}
+	if v := valid(setting("secure", "default_input_method")); v != "" {
+		s.DefaultIME = phoneStrN(v, 96)
+	}
+	if v := valid(setting("secure", "enabled_accessibility_services")); v != "" {
+		s.Accessibility = phoneStrN(v, 160)
+	}
+	if v := valid(setting("secure", "enabled_notification_listeners")); v != "" {
+		s.NotificationListeners = phoneStrN(v, 160)
+	}
 	if v := phoneCmd("deviceidle", "get", "deep"); v != "" && !strings.ContainsAny(v, " :") {
 		s.Idle = phoneStr(v)
 	}
@@ -269,14 +480,18 @@ func phoneState() *PhoneState {
 			s.Screen = strings.ToLower(phoneStr(v))
 		}
 	}
-	phoneApps.Lock()
-	if time.Since(phoneApps.at) >= 10*time.Minute {
-		phoneApps.at = time.Now()
-		phoneApps.all = phoneCount("package", "list", "packages")
-		phoneApps.user = phoneCount("package", "list", "packages", "-3")
+	if p != nil && p.AppsDetail != nil && p.AppsDetail.Total != nil && p.AppsDetail.User != nil {
+		s.Apps, s.UserApps = p.AppsDetail.Total, p.AppsDetail.User
+	} else {
+		phoneApps.Lock()
+		if time.Since(phoneApps.at) >= 10*time.Minute {
+			phoneApps.at = time.Now()
+			phoneApps.all = phoneCount("package", "list", "packages")
+			phoneApps.user = phoneCount("package", "list", "packages", "-3")
+		}
+		s.Apps, s.UserApps = phoneApps.all, phoneApps.user
+		phoneApps.Unlock()
 	}
-	s.Apps, s.UserApps = phoneApps.all, phoneApps.user
-	phoneApps.Unlock()
 	return s
 }
 

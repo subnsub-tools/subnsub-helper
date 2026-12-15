@@ -726,6 +726,8 @@ func newDirectHandler() *directHandler {
 	h.mux.HandleFunc("/v1/roadpath", h.roadPath)
 	// out's Shelf, read by the owner's approved devices (shelf_door.go).
 	h.mux.HandleFunc(shelfDoorPrefix, h.shelfDoor)
+	// Full Android phone reading, over the direct roads to an owner key (phone.go).
+	h.mux.HandleFunc("/v1/phone", h.phoneView)
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusNotFound, "unknown-frame")
 	})
