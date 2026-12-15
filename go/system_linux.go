@@ -807,7 +807,7 @@ func linuxProcs(s *System) {
 // scan and what it reads are in temps.go. No reading at all is silent by
 // design — see TempC in system.go.
 func linuxTemp(s *System) {
-	fillTemps(s, tempsRefreshSec, localTemps)
+	fillTemps(s, paceTempsSec(), localTemps)
 	linuxAndroid(s)
 }
 

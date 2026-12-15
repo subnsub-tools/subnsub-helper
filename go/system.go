@@ -260,6 +260,11 @@ type System struct {
 	// And what the phone says about itself: its SIM cards and network, the
 	// cells around it, its Wi-Fi, where it is and its switches (phone.go).
 	Phone *Phone `json:"phone,omitempty"`
+	// The pace a phone on battery is read at when it is not the full one:
+	// "saving", "asleep", or "paused" by its owner (phonepace.go); and when
+	// a pause ends, in unix seconds, absent for one that waits for a charger.
+	PhonePace      string `json:"phone_pace,omitempty"`
+	PhonePaceUntil int64  `json:"phone_pace_until,omitempty"`
 
 	// What this platform could not read, so the page can say "not available
 	// here" rather than leaving a reader to guess whether the machine is idle

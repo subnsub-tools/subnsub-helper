@@ -906,6 +906,10 @@ func directCaps() []string {
 	// Uninstalling (uninstall.go): wherever a key is pinned, switches or
 	// not, so a machine can always be taken off from the Dashboard.
 	caps = append(caps, transport.CapUninstall)
+	// Pausing a phone's readings (phonepace.go): a phone alone has them.
+	if onAndroid() {
+		caps = append(caps, transport.CapPhonePace)
+	}
 	if consoleEnabled() {
 		caps = append(caps, transport.CapConsole)
 		// The terminal is the console's own grant, on a platform that has
@@ -1239,7 +1243,7 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 					res = consoleResult{ID: c.ID, Kind: "screen", Code: 0, Out: tok}
 				}
 			}
-		} else if c.Kind == "uninstall" && clone != nil {
+		} else if (c.Kind == "uninstall" || c.Kind == "phone-pace") && clone != nil {
 			// Not a portable copy's: its certificate names nothing of it.
 			releaseCmd()
 			res = consoleResult{ID: c.ID, Kind: c.Kind, Code: -1, Error: "not-allowed"}
@@ -1476,6 +1480,8 @@ func (h *directHandler) events(w http.ResponseWriter, r *http.Request) {
 	h.streams.n++
 	h.streams.Unlock()
 	defer func() { h.streams.Lock(); h.streams.n--; h.streams.Unlock() }()
+	// A page looking at a phone puts it at its full pace (phonepace.go).
+	defer paceViewer()()
 
 	peer, _ := transport.PeerFromContext(r.Context())
 	w.Header().Set("Content-Type", "text/event-stream")

@@ -492,6 +492,70 @@ func validPeak(v *float64, max float64) (float64, bool) {
 	return *v, true
 }
 
+// An Android phone's own readings, kept beside the machine's under ph:<what>
+// (user 2026-12-15): the charge, whether it was charging, the battery's
+// temperature, and how well it heard its Wi-Fi and its cell. Each has the
+// range a reading must sit in, and whether the bucket keeps its lowest (a
+// charge or a signal: the dip is the story) or its highest. The same five
+// keys and rules as the relay (HIST_PHONE) and the page.
+var histPhoneKeys = map[string]struct {
+	lo, hi float64
+	low    bool
+}{
+	"ph:batt":  {0, 100, true},
+	"ph:chg":   {0, 1, false},
+	"ph:btemp": {-50, 150, false},
+	"ph:wifi":  {-127, 0, true},
+	"ph:cell":  {-160, 0, true},
+}
+
+// histLowKey: a key whose bucket keeps the lowest value it saw.
+func histLowKey(k string) bool {
+	return strings.HasPrefix(k, "cmin:") || histPhoneKeys[k].low
+}
+
+func histPhonePut(dst map[string]float64, key string, v float64) {
+	r, ok := histPhoneKeys[key]
+	if !ok || math.IsNaN(v) || v < r.lo || v > r.hi {
+		return
+	}
+	if old, have := dst[key]; !have || (r.low && v < old) || (!r.low && v > old) {
+		dst[key] = v
+	}
+}
+
+// histPhoneFold folds a phone's battery and radios into the bucket. Nothing
+// on a machine that is not a phone: it has neither a battery reading nor a
+// phone one.
+func histPhoneFold(dst map[string]float64, sys *System) {
+	if b := sys.Battery; b != nil {
+		histPhonePut(dst, "ph:batt", b.Percent)
+		switch b.State {
+		case "charging", "full":
+			histPhonePut(dst, "ph:chg", 1)
+		case "discharging", "idle":
+			histPhonePut(dst, "ph:chg", 0)
+		}
+		if b.TempC != nil {
+			histPhonePut(dst, "ph:btemp", *b.TempC)
+		}
+	}
+	p := sys.Phone
+	if p == nil {
+		return
+	}
+	// -127 is the platform's "not joined", not a signal.
+	if w := p.WiFi; w != nil && w.RSSI != nil && *w.RSSI > -127 && (w.Enabled == nil || *w.Enabled) {
+		histPhonePut(dst, "ph:wifi", float64(*w.RSSI))
+	}
+	for _, c := range p.Cells {
+		if c.Registered && c.DBm != nil {
+			histPhonePut(dst, "ph:cell", float64(*c.DBm))
+			break
+		}
+	}
+}
+
 func systemPeak(dst map[string]float64, key string, v *float64, max float64) {
 	if x, ok := validPeak(v, max); ok {
 		if old, exists := dst[key]; !exists || x > old {
@@ -768,6 +832,7 @@ func historyRecord(snap *Snapshot) {
 			}
 		}
 		histBytes(b, sys)
+		histPhoneFold(b.system, sys)
 		mounts := append([]Mount(nil), sys.Mounts...)
 		sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })
 		mountN := 0
@@ -1105,7 +1170,7 @@ func histFold(rows []histRow, step int) []histRow {
 					cur.system[k] = old + v
 					continue
 				}
-				if !have || (strings.HasPrefix(k, "cmin:") && v < old) || (!strings.HasPrefix(k, "cmin:") && v > old) {
+				if low := histLowKey(k); !have || (low && v < old) || (!low && v > old) {
 					cur.system[k] = v
 				}
 			}

@@ -121,11 +121,14 @@ func phoneLoop() {
 	var prev, prevFull *Phone
 	first := true
 	for {
+		// Off the full pace (phonepace.go) there is no position and no
+		// catalog: both come at once when the pace is full again.
+		gear := paceGear()
 		fix := 0
-		if time.Since(lastFix) >= phoneFixEvery {
+		if gear == paceFull && time.Since(lastFix) >= phoneFixEvery {
 			fix, lastFix = phoneFixWait, time.Now()
 		}
-		full := first || time.Since(lastFull) >= phoneFullEvery
+		full := first || (gear == paceFull && time.Since(lastFull) >= phoneFullEvery)
 		if full {
 			lastFull = time.Now()
 		}
@@ -168,7 +171,7 @@ func phoneLoop() {
 			phoneNow.Unlock()
 			first = false
 		}
-		time.Sleep(phoneEvery)
+		pacePhoneWait()
 	}
 }
 

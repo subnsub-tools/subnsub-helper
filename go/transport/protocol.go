@@ -144,6 +144,9 @@ const (
 	// CapUninstall: the helper takes itself off the machine, everything it
 	// put there with it (helper uninstall.go). A pinned key, the tunnel only.
 	CapUninstall = "uninstall"
+	// CapPhonePace: pausing and resuming the readings of an Android phone
+	// (helper phonepace.go). A pinned key, the tunnel only.
+	CapPhonePace = "phone-pace"
 	// CapInspect: the read-only process list (`inspect` commands). Its own
 	// switch at the machine, so its own capability here.
 	CapInspect = "inspect"

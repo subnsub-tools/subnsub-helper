@@ -8,3 +8,10 @@ func phoneCurrent() *Phone { return nil }
 func phoneFullCurrent() *Phone { return nil }
 
 func phoneOnce(int) *Phone { return nil }
+
+// And only a phone is read at a pace (phonepace.go).
+func paceViewer() func() { return func() {} }
+
+func runPhonePace(c consoleCmd) consoleResult {
+	return consoleResult{ID: c.ID, Kind: "phone-pace", Code: -1, Error: "unsupported"}
+}

@@ -93,7 +93,7 @@ var androidBatt struct {
 func androidBattery() *Battery {
 	androidBatt.Lock()
 	defer androidBatt.Unlock()
-	if androidBatt.done && time.Since(androidBatt.at) < androidBatteryEvery {
+	if androidBatt.done && time.Since(androidBatt.at) < paceBatteryEvery() {
 		return androidBatt.b
 	}
 	var b *Battery
@@ -101,6 +101,8 @@ func androidBattery() *Battery {
 		b = parseBattery(out)
 	}
 	androidBatt.at, androidBatt.done, androidBatt.b = time.Now(), true, b
+	// What the pace of the heavier readings is chosen from (phonepace.go).
+	paceBattery(b)
 	return b
 }
 
@@ -118,4 +120,5 @@ func linuxAndroid(s *System) {
 	}
 	// Replaced whole each minute and never changed after, so it is shared.
 	s.Phone = phoneCurrent()
+	s.PhonePace, s.PhonePaceUntil = paceWord()
 }
