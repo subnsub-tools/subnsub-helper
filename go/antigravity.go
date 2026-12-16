@@ -55,6 +55,9 @@ const (
 	agyBinEnv       = "MON_AGY_BIN"
 	agyTimeout      = 45 * time.Second
 	agyPrintTimeout = "30s"
+	// `agy login --status` reads the sign-in the CLI holds and exits: half a
+	// second on a laptop (agy 1.5.31).
+	agyStatusTimeout = 15 * time.Second
 )
 
 // The cache floor and the stale window are provhttp.go's. pressOnly: the
@@ -117,7 +120,49 @@ func fetchAgyReport(bin string) Provider {
 		}
 		return fail("cli-failed", "cli-failed", "agy")
 	}
-	return parseAgyReport(p, out, exited)
+	p = parseAgyReport(p, out, exited)
+	if p.OK {
+		// Whose quota it is. The report names no account, so machines signed
+		// in to one account could not be told from machines signed in to
+		// several; the CLI's own status line can (agyAccount). Asked only
+		// beside a report that was read, so it is never a run of its own.
+		p.Account = agyAccount(bin)
+	}
+	return p
+}
+
+// The account agy is signed in to, as `agy login --status` prints it (agy
+// 1.5.31, 2026-12-17):
+//
+//	Signed in as someone@example.com (Google OAuth).
+//
+// exit 0 signed in, 1 otherwise. The CLI's own subcommand, like the report:
+// the credential stays in agy's process and one line of text crosses into
+// this one. An older agy without the flag, a signed-out one, or a line in a
+// shape not known here all give "", and the reading is published without a
+// name as before.
+func agyAccount(bin string) string {
+	out, exited, err := agyExec(bin, agyStatusTimeout, "login", "--status")
+	if err != nil || exited {
+		return ""
+	}
+	return parseAgyAccount(out)
+}
+
+var agySignedInAsRE = regexp.MustCompile(`(?im)^[ \t]*signed in as[ \t]+(\S+)`)
+
+// The address on the status line, or "" without one. Split from the run so
+// the shapes can be tested without a CLI.
+func parseAgyAccount(out string) string {
+	m := agySignedInAsRE.FindStringSubmatch(ansiRE.ReplaceAllString(out, ""))
+	if m == nil {
+		return ""
+	}
+	addr := strings.Trim(m[1], "().,;:<>\"'")
+	if !strings.Contains(addr, "@") {
+		return ""
+	}
+	return cleanText(addr, 60)
 }
 
 // One run of the report, in a private directory of its own.
@@ -139,6 +184,18 @@ func fetchAgyReport(bin string) Provider {
 // off — spelled "true", agy ignores "1" — and an inherited "false" never
 // reaches the child, since vendorEnv passes no AGY_ variable through.
 func agyRun(bin string) (string, bool, error) {
+	return agyExec(bin, agyTimeout, "-p", "/usage", "--output-format", "json",
+		"--print-timeout", agyPrintTimeout, "--log-file", agyLogHere)
+}
+
+// Stands in agyExec's arguments for a file inside the run's own directory,
+// which does not exist until the run does.
+const agyLogHere = "\x00log"
+
+// One run of agy with the arguments given, under the report's discipline:
+// the private directory, the browser stubs, the updater off, and the whole
+// tree on the deadline.
+func agyExec(bin string, deadline time.Duration, args ...string) (string, bool, error) {
 	dir, err := os.MkdirTemp("", "subnsub-agy-")
 	if err != nil {
 		return "", false, err
@@ -165,11 +222,14 @@ func agyRun(bin string) (string, bool, error) {
 		"AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	// The whole tree on the deadline: agy's server is a child of its own
 	// (runVendorCLITree), and a hung one must not outlive this run.
-	return runVendorCLITree(bin, []string{
-		"-p", "/usage", "--output-format", "json",
-		"--print-timeout", agyPrintTimeout,
-		"--log-file", filepath.Join(dir, "agy.log"),
-	}, env, agyTimeout)
+	argv := make([]string, len(args))
+	for i, a := range args {
+		if a == agyLogHere {
+			a = filepath.Join(dir, "agy.log")
+		}
+		argv[i] = a
+	}
+	return runVendorCLITree(bin, argv, env, deadline)
 }
 
 // The report, as agy 1.3.4 prints it with --output-format json:

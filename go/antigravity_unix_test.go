@@ -31,3 +31,31 @@ func TestAgyRunDisablesTheAutoUpdater(t *testing.T) {
 		t.Fatalf("agy saw %q, want the updater off exactly once", out)
 	}
 }
+
+// A report that was read is followed by the status line, and the address on
+// it becomes the reading's account; a CLI that cannot say leaves the reading
+// as it was.
+func TestAgyReportCarriesTheAccount(t *testing.T) {
+	report := `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5}]}]}}}`
+	for status, want := range map[string]string{
+		"echo 'Signed in as someone@example.com (Google OAuth).'": "someone@example.com",
+		"echo 'Not signed in.'; exit 1":                           "",
+		"echo 'Error: flags provided but not defined'; exit 2":    "",
+	} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "agy")
+		script := "#!/bin/sh\n" +
+			"if [ \"$1\" = login ]; then " + status + "; exit 0; fi\n" +
+			"cat <<'EOF'\n" + report + "\nEOF\n"
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := fetchAgyReport(bin)
+		if !p.OK || len(p.Limits) != 1 {
+			t.Fatalf("%s: reading %+v", status, p)
+		}
+		if p.Account != want {
+			t.Errorf("%s: account %q, want %q", status, p.Account, want)
+		}
+	}
+}

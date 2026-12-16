@@ -336,3 +336,19 @@ func TestAgyBinCandidatesMatchTheInventory(t *testing.T) {
 		}
 	}
 }
+
+// The account comes off the CLI's status line and nothing else on it does.
+func TestParseAgyAccount(t *testing.T) {
+	for in, want := range map[string]string{
+		"Signed in as someone@example.com (Google OAuth).\n":          "someone@example.com",
+		"A new agy is available.\n  signed in as a.b+c@example.org\n": "a.b+c@example.org",
+		"Signed in as <someone@example.com>.\n":                       "someone@example.com",
+		"Signed in as nobody (Google OAuth).\n":                       "",
+		"Not signed in.\n":                                            "",
+		"":                                                            "",
+	} {
+		if got := parseAgyAccount(in); got != want {
+			t.Errorf("parseAgyAccount(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

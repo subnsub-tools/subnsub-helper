@@ -62,7 +62,10 @@ package main
 //	         e-mail or file name — except a Codex credential through CPA,
 //	         keyed like ~/.codex/auth.json by the ChatGPT account its own
 //	         request names (cpaAccountID), so the two fold
-//	antigravity, kiro, the operator's own commands
+//	antigravity
+//	         the reading's own Account: the address `agy login --status`
+//	         prints (antigravity.go agyAccount)
+//	kiro, the operator's own commands
 //	         nothing this build can read; no key
 //
 // Every reader is bounded, opens nothing but a regular file, and decodes
