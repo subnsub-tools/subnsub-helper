@@ -108,6 +108,11 @@ type pushHint struct {
 	// The relay's clock, in seconds: a signature carries a time, and this is
 	// how a machine whose clock is off still signs one the relay takes.
 	Now *float64 `json:"now"`
+	// Whether the relay takes a sealed push now, and whether anybody has
+	// notifications on (seal.go noteSealHint). Absent from a relay that
+	// knows neither: nothing is sealed for it and no alert fact is sent.
+	Seal   *bool `json:"seal"`
+	Alerts *bool `json:"alerts"`
 }
 
 // Where the push loop files what the relay said and the console loop asks.
@@ -158,6 +163,7 @@ func (b *hintBox) absorb(raw []byte) {
 	noteWatched(parsed && h.Watch != nil && *h.Watch)
 	// The outage record's acknowledgement, read on every machine too.
 	outageAcked(parsed, h.OutagesUntil)
+	noteSealHint(parsed, h.Seal, h.Alerts)
 	reachAcked(parsed, h.ReachUntil)
 	if parsed && h.PtyKeep != nil && *h.PtyKeep > 0 && *h.PtyKeep < 1e9 {
 		go ptySessions.setKeep(time.Duration(*h.PtyKeep) * time.Second)

@@ -419,6 +419,13 @@ For collectors that invoke a local CLI (`codex`, `amp`, `kiro-cli`, `agy`), the 
 
 Run `subnsub-helper` with no arguments to inspect the exact JSON snapshot produced on your machine.
 
+**What the relay is sent, and what it can read (`go/seal.go`, from helper 2026.12.17.4):**
+
+- **Readings on the relay are a switch on each machine:** `subnsub-helper store on|off`, the installer's `--relay-store` / `--relay-store=off` (`-RelayStore` / `-RelayStore:$false` on Windows), or the machine's card on the dashboard, which sends a signed `store` command the machine takes only from a browser whose key it has pinned. The setting is the file `relay-store`. Off, a push is a directory entry and nothing else: the machine's ID, helper version, switches, key fingerprints, tunnel address, namespace exit names, and when it was offline or installed again. On, a machine no browser reaches over the tunnel also pushes its reading. No file is an install from before the switch, which goes on reporting; a file that cannot be read, or holds neither word, counts as off.
+- **Sealed to the browsers the machine allows:** when the relay's answer says `seal` and `allowed-clients` holds at least one browser key, the label, public IPv4, terminal list and update times of an entry, or the whole reading, travel in an envelope the relay stores and forwards and cannot open. One AES-256-GCM data key (file `seal-data`, replaced when a browser is removed from the list) seals the document, with the machine's ID as associated data; that key is wrapped once for each allowed browser under a key from X25519 between the machine's `econ-key` and the browser's key, through HKDF-SHA256 (salt `subnsub-monitor seal v1`, info: machine ID, machine key, browser key). A browser the machine does not allow sees the machine's ID and no more.
+- **What stays readable by the relay:** the directory entry's fields listed above and the source IP of the push; a name typed for the machine on the dashboard; and, only while the relay's answer says `alerts` (somebody on the account has push notifications on), the facts a notification is made of: the label, the tiles in a bad state, and for a reading the quota windows and disk usage.
+- **When it does not seal:** the relay says `seal` only after a dashboard page that can open envelopes has been seen and no older page has been open for three days; a machine with the tunnel switched off has no browser key to seal to and, with readings on, pushes them as before. `MON_STORE=on|off` sets the switch for one run.
+
 ## System metrics
 
 | Metric | Linux | macOS | FreeBSD | Windows |
@@ -753,6 +760,7 @@ subnsub-helper name [LABEL]           Show or set this machine's display name
 subnsub-helper console [on|off]       Show or set whether the dashboard may run commands here
 subnsub-helper update [on|off]        Show or set whether the dashboard may update this binary
 subnsub-helper autoupdate [on|off]    Show or set hourly automatic binary updates
+subnsub-helper store [on|off]         Show or set whether this machine's readings are kept on the relay
 subnsub-helper diagnostics            Report whether read-only process diagnostics are available
 subnsub-helper autostart              OpenWrt: install or report the /etc/init.d procd boot service
 subnsub-helper spaces [RELAY]         Probe public exit IPs across named Linux network namespaces
@@ -817,6 +825,7 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 | `MON_WEBDAV_PASSWORD` | The password `music add-webdav` stores for the folder (asked for when unset) |
 | `MON_MESH` | Set `off` to close the helper network on this machine: no entries count, no port is given and nothing is carried |
 | `MON_BEACON` | Set `off` to keep sending full snapshots to the relay while a direct tunnel is active |
+| `MON_STORE` | `on` or `off`: whether readings are kept on the relay, for this run, whatever `relay-store` says |
 | `MON_IPV4` | `off`, or a custom `cdn-cgi/trace`-compatible HTTPS URL for public IPv4 lookup |
 | `MON_MYIP` | `off`, or a custom HTTPS origin for on-demand exit IP checks |
 | `MON_NETNS` | `off`, or comma-separated namespace names (`a,b`) to probe on Linux |
@@ -840,6 +849,8 @@ All state lives in `~/.config/subnsub-helper/` (mode `0700`; `%USERPROFILE%\.con
 | `agent-id`, `name`, `host-id` | Random machine ID, display label, and local OS installation UUID (never transmitted) |
 | `console`, `update`, `autoupdate`, `direct`, `sessions-sync`, `derpmap` | Feature switches (file presence enables the feature) |
 | `direct-off` | The direct connection was turned off on this machine: a dashboard cannot turn it on again |
+| `relay-store` | `on` or `off`: whether this machine's readings are kept on the relay (no file: an install from before the switch, on) |
+| `seal-data`, `seal-hint` | The data key pushes are sealed with and the browsers it is wrapped for; whether the relay last asked for sealed pushes |
 | `trusted-keys`, `econ-key` | Pinned Ed25519 command-signing public keys and the machine's X25519 sealing key |
 | `trusted-passkeys`, `trusted-keys.revoked` | Pinned passkey public keys that may vouch for a browser's key, and the keys and passkeys that were removed |
 | `trusted-keys.kept` | Removed keys whose terminal sessions were left running (at most 16) |

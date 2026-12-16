@@ -220,6 +220,9 @@ type Snapshot struct {
 	AgentID    string `json:"agent_id,omitempty"`
 	AgentLabel string `json:"agent_name,omitempty"`
 	Rename     bool   `json:"rename"`
+	// Whether this machine's readings are kept on the relay (seal.go
+	// relayStore): on or off, for the card's switch.
+	Store string `json:"st,omitempty"`
 	// Which build is reporting. The dashboard is the only place anyone can
 	// find out that a machine is running a helper from before some provider
 	// existed — nothing else on a box you have no route to will tell you — and
@@ -611,6 +614,7 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 		}
 	}
 	snap.Spaces = spacesSnapshot()
+	snap.Store = relayStoreWord()
 	snap.Netns = netnsInfo()
 	snap.Roads = roadsSnapshot()
 	snap.PublicIPv4, snap.PublicCC = ipv4Snapshot()

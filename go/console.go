@@ -788,6 +788,23 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 			return consoleResult{ID: c.ID, Kind: "allow", Target: c.Target, Code: -1, Error: "no-mailbox"}, false
 		}
 		return runAllow(c.ID, c.Target), false
+	case "store":
+		// The card's switch for readings kept on the relay (seal.go): on or
+		// off in Target, which the signature covers. It changes what leaves
+		// this machine from now on, so, as with `allow`, it is taken only
+		// from a browser this machine has pinned, and only while a mailbox
+		// switch is on.
+		if !loadTrust().sealed {
+			return consoleResult{ID: c.ID, Kind: "store", Target: c.Target, Code: -1, Error: "unpinned"}, false
+		}
+		if !consoleEnabled() && !updateAllowed() && !diagnosticsEnabled() {
+			return consoleResult{ID: c.ID, Kind: "store", Target: c.Target, Code: -1, Error: "no-mailbox"}, false
+		}
+		res := runStore(c.ID, c.Target)
+		if res.Error == "" {
+			wakePush()
+		}
+		return res, false
 	case "refresh":
 		// The page asking for fresh quota figures now (pace.go): every
 		// provider asks its vendor once at the next collection, floor or

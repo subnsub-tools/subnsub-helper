@@ -680,6 +680,9 @@ func main() {
 	case "direct":
 		os.Exit(runDirectCLI(args[1:]))
 
+	case "store":
+		os.Exit(runStoreCLI(args[1:]))
+
 	case "allow":
 		os.Exit(runAllowCLI(args[1:]))
 

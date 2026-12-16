@@ -554,14 +554,28 @@ func printableASCII(r rune) rune {
 // the machine will do and whether it takes a signed enrolment; no reading, no
 // history, a few hundred bytes. The relay files it outside the room's seats.
 type Beacon struct {
-	Beacon        bool    `json:"beacon"`
-	Rejoin        bool    `json:"rejoin,omitempty"`
-	CapturedAt    float64 `json:"captured_at"`
-	AgentID       string  `json:"agent_id,omitempty"`
-	AgentLabel    string  `json:"agent_name,omitempty"`
-	Rename        bool    `json:"rename"`
-	HelperVersion string  `json:"helper_version,omitempty"`
-	DirectAddr    string  `json:"direct_addr"`
+	Beacon bool `json:"beacon"`
+	// A sealed READING (seal.go): this machine has no tunnel, its readings
+	// are kept on the relay, and the reading is in X. It holds a seat there
+	// as a reading does; Beacon is then false.
+	Sealed bool `json:"sealed,omitempty"`
+	// Whether this machine's readings are kept on the relay (seal.go
+	// relayStore): on or off.
+	Store string `json:"st,omitempty"`
+	// What only the allowed browsers read (seal.go): the name and the
+	// machine's own addresses, or the whole reading under Sealed.
+	X *sealBox `json:"x,omitempty"`
+	// The archive's newest closed buckets, each sealed: [start, box].
+	// What a notification is made of, in the clear, while the relay says
+	// somebody has notifications on (seal.go AlertFacts).
+	Alert         *AlertFacts `json:"alert,omitempty"`
+	Rejoin        bool        `json:"rejoin,omitempty"`
+	CapturedAt    float64     `json:"captured_at"`
+	AgentID       string      `json:"agent_id,omitempty"`
+	AgentLabel    string      `json:"agent_name,omitempty"`
+	Rename        bool        `json:"rename"`
+	HelperVersion string      `json:"helper_version,omitempty"`
+	DirectAddr    string      `json:"direct_addr"`
 	// The console's spare-road key (econ.go): carried here too, so a machine
 	// whose own tunnel is up but whose WATCHER cannot reach it can still use
 	// the sealed relay road.
@@ -718,16 +732,95 @@ func pushBodyWith(rejoin bool) any {
 	// acknowledges it (outages.go outageAcked), and of the reach record.
 	outageSent(snap.Outages)
 	reachSent(snap.Reach)
-	if addr := directAddress(); addr != "" && beaconMode() {
-		return Beacon{Beacon: true, Rejoin: rejoin, CapturedAt: snap.CapturedAt, AgentID: snap.AgentID,
-			AgentLabel: snap.AgentLabel, HelperVersion: helperVersion, DirectAddr: addr,
-			Rename: snap.Rename, Econ: snap.Econ, Ptys: snap.Ptys,
+	// One answer to "are readings kept" for the whole push: the one the
+	// snapshot was collected under, which is the one it says in `st`.
+	store := relayStore()
+	if snap.Store == "on" || snap.Store == "off" {
+		store = snap.Store == "on"
+	}
+	return pushShape(snap, rejoin, directAddress(), store, newSealer(), relayAlerts())
+}
+
+// pushShape is what one push is, by the three things that decide it: whether
+// the tunnel is up (addr), whether the owner keeps readings on the relay
+// (store), and whether there is anybody to seal for (box, seal.go).
+//
+//   - tunnel up, or readings not kept: a directory entry. Sealed, its name
+//     and addresses are in X; unsealed it carries them as it always did when
+//     readings are kept, and leaves them out when they are not.
+//   - no tunnel and readings kept: the reading. Sealed, it is in X and the
+//     entry around it says Sealed; unsealed it is the reading as it always
+//     was.
+//
+// alerts is the relay saying somebody has notifications on: a sealed push
+// then carries the facts an alert is made of, and no other does.
+func pushShape(snap Snapshot, rejoin bool, addr string, store bool, box *sealer, alerts bool) any {
+	tunnel := addr != "" && beaconMode()
+	if tunnel || !store || box != nil {
+		b := Beacon{Beacon: tunnel || !store, Sealed: !tunnel && store, Rejoin: rejoin, CapturedAt: snap.CapturedAt, AgentID: snap.AgentID,
+			HelperVersion: helperVersion, DirectAddr: addr, Store: "off",
+			Rename: snap.Rename, Econ: snap.Econ,
 			Console: snap.Console, Update: snap.Update, AutoUpdate: snap.AutoUpdate, Diagnostics: snap.Diagnostics, Signed: snap.Signed, Act: snap.Act, MyIP: snap.MyIP,
 			Passkeys: snap.Passkeys, TrustedKeys: snap.TrustedKeys,
-			Spaces: snap.Spaces, Wiped: snap.Wiped, Outages: snap.Outages, OutagesSince: snap.OutagesSince, Reach: snap.Reach,
-			Hist:       historyCoarseClosed(beaconHistRows),
-			PublicIPv4: snap.PublicIPv4, PublicCC: snap.PublicCC,
-			UpdateNext: snap.UpdateNext, UpdateLast: snap.UpdateLast, TilesBad: snap.TilesBad}
+			Spaces: snap.Spaces, Wiped: snap.Wiped, Outages: snap.Outages, OutagesSince: snap.OutagesSince, Reach: snap.Reach}
+		if !tunnel {
+			b.DirectAddr = ""
+		}
+		if store {
+			b.Store = "on"
+		}
+		switch {
+		case box != nil && b.Sealed:
+			// The whole reading, less the phone's names and places as on
+			// the plain road, and within what a sealed body may weigh.
+			if snap.System != nil && snap.System.Phone != nil {
+				sys := *snap.System
+				sys.Phone = sys.Phone.forRelay()
+				snap.System = &sys
+			}
+			facts := snap
+			snap.TilesBad, snap.Outages, snap.Reach = nil, nil, nil
+			fit, left := fitTiles(snap, sealedBodyBudget)
+			tilesLeftOut(&relayTrimSaid, "push", left, len(snap.Custom), sealedBodyBudget)
+			b.X = box.box(fit)
+			if alerts {
+				b.Alert = alertFacts(facts, true)
+				// The facts ride beside the envelope: not if the two
+				// together are more than one push may weigh.
+				if len(dump(b)) > pushBodyBudget {
+					b.Alert = nil
+				}
+			}
+		case box != nil:
+			entry := sealedEntry{AgentLabel: snap.AgentLabel, Ptys: snap.Ptys,
+				PublicIPv4: snap.PublicIPv4, PublicCC: snap.PublicCC,
+				UpdateNext: snap.UpdateNext, UpdateLast: snap.UpdateLast}
+			// The relay drops an entry's envelope past its limit, and the
+			// card would lose its name with it: the list of terminals is
+			// what can be long, and it goes first.
+			if len(dump(entry)) > sealedEntryBudget {
+				entry.Ptys = nil
+			}
+			if len(dump(entry)) > sealedEntryBudget {
+				entry.UpdateNext, entry.UpdateLast = 0, nil
+			}
+			b.X = box.box(entry)
+			if alerts {
+				b.Alert = alertFacts(snap, false)
+			}
+		case store:
+			// Nobody to seal for yet, and readings are kept: the entry as
+			// it always was.
+			b.AgentLabel, b.Ptys = snap.AgentLabel, snap.Ptys
+			b.Hist = historyCoarseClosed(beaconHistRows)
+			b.PublicIPv4, b.PublicCC = snap.PublicIPv4, snap.PublicCC
+			b.UpdateNext, b.UpdateLast, b.TilesBad = snap.UpdateNext, snap.UpdateLast, snap.TilesBad
+		}
+		if b.X == nil && box != nil {
+			// Sealing failed where it was due: say less, never more.
+			b.Beacon, b.Sealed, b.Alert = true, false, nil
+		}
+		return b
 	}
 	// No tunnel: the whole reading goes by the relay, less what of the
 	// phone names or places it (phone.go forRelay).
