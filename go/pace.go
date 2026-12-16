@@ -43,6 +43,7 @@ package main
 // whose CLI is run for the reading (paceMark.pressOnly, antigravity.go).
 
 import (
+	"strings"
 	"sync"
 )
 
@@ -192,7 +193,41 @@ func quotaForceFor(id string) {
 		quotaForce()
 		return
 	}
-	quotaForceOne(id)
+	// Several, where the page asked one machine for more than one account
+	// at once (forceTargets): each as its own press.
+	for _, one := range strings.Split(id, ",") {
+		quotaForceOne(one)
+	}
+}
+
+// What a press may name at most: the accounts one machine reads are a
+// handful, and a longer list is the machine's own button.
+const (
+	forceTargetsMax = 8
+	forceTargetsLen = 200
+)
+
+// forceTargets reports whether s names the tiles of a press: one provider's
+// id (forceTarget), or up to forceTargetsMax of them with commas between and
+// none twice — the Agent usage card asking a machine for just the accounts
+// it reads there, in one command (2026.12.17.3; a helper from before takes
+// one id alone and refuses a list as a bad target).
+func forceTargets(s string) bool {
+	if len(s) > forceTargetsLen {
+		return false
+	}
+	ids := strings.Split(s, ",")
+	if len(ids) > forceTargetsMax {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !forceTarget(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 // forceTarget reports whether s can name a provider's tile: the vendor's

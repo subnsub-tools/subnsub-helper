@@ -1433,7 +1433,7 @@ func (h *directHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 	// `only` names one provider's tile for the press (pace.go); anything that
 	// could not be an id is refused rather than widened to every vendor.
 	only := r.URL.Query().Get("only")
-	if only != "" && !forceTarget(only) {
+	if only != "" && !forceTargets(only) {
 		h.refuse(w, http.StatusBadRequest, "bad-request")
 		return
 	}

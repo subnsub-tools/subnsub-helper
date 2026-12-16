@@ -803,7 +803,7 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 		// id, covered by the signature like every target). A helper older
 		// than this field asks them all, which is why the page offers the
 		// per-provider press only from the version that reads it.
-		if c.Target != "" && !forceTarget(c.Target) {
+		if c.Target != "" && !forceTargets(c.Target) {
 			return consoleResult{ID: c.ID, Kind: "refresh", Code: -1, Error: "bad-target"}, false
 		}
 		quotaForceFor(c.Target)
