@@ -728,6 +728,8 @@ func newDirectHandler() *directHandler {
 	h.mux.HandleFunc(shelfDoorPrefix, h.shelfDoor)
 	// Full Android phone reading, over the direct roads to an owner key (phone.go).
 	h.mux.HandleFunc("/v1/phone", h.phoneView)
+	h.mux.HandleFunc("/v1/phone/sms", h.phoneSMSView)
+	h.mux.HandleFunc("/v1/phone/screencap", h.phoneScreencapView)
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusNotFound, "unknown-frame")
 	})
@@ -908,7 +910,7 @@ func directCaps() []string {
 	caps = append(caps, transport.CapUninstall)
 	// Pausing a phone's readings (phonepace.go): a phone alone has them.
 	if onAndroid() {
-		caps = append(caps, transport.CapPhonePace)
+		caps = append(caps, transport.CapPhonePace, transport.CapPhoneSMS, transport.CapPhoneScreencap)
 	}
 	if consoleEnabled() {
 		caps = append(caps, transport.CapConsole)
@@ -1243,7 +1245,7 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 					res = consoleResult{ID: c.ID, Kind: "screen", Code: 0, Out: tok}
 				}
 			}
-		} else if (c.Kind == "uninstall" || c.Kind == "phone-pace") && clone != nil {
+		} else if (c.Kind == "uninstall" || c.Kind == "phone-pace" || c.Kind == "phone-sms" || c.Kind == "phone-screencap") && clone != nil {
 			// Not a portable copy's: its certificate names nothing of it.
 			releaseCmd()
 			res = consoleResult{ID: c.ID, Kind: c.Kind, Code: -1, Error: "not-allowed"}

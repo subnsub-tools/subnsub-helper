@@ -590,8 +590,8 @@ func mailboxRefusal(c consoleCmd) string {
 		// The helper taking itself off the machine (uninstall.go): asked
 		// over the tunnel alone, like everything else that is not undone.
 		return "tunnel-only"
-	case "phone-pace":
-		// A phone's readings paused or resumed (phonepace.go): the tunnel's.
+	case "phone-pace", "phone-sms", "phone-screencap":
+		// A phone's readings paused or resumed, or an SMS sent: the tunnel's.
 		return "tunnel-only"
 	case "music":
 		// What music is shared, and a WebDAV password with it (music.go),
@@ -705,6 +705,12 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 	case "phone-pace":
 		// A phone's readings paused or resumed (phonepace.go).
 		return runPhonePace(c), false
+	case "phone-sms":
+		// Sending an SMS from an Android phone (phone.go).
+		return runPhoneSMS(c), false
+	case "phone-screencap":
+		// Capturing one screenshot of an Android phone (phone.go).
+		return runPhoneScreencap(c), false
 	case "update":
 		if !updateAllowed() {
 			return consoleResult{ID: c.ID, Kind: "update", Code: -1, Error: "update-off"}, false

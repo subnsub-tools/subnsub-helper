@@ -147,6 +147,12 @@ const (
 	// CapPhonePace: pausing and resuming the readings of an Android phone
 	// (helper phonepace.go). A pinned key, the tunnel only.
 	CapPhonePace = "phone-pace"
+	// CapPhoneSMS: sending an SMS from an Android phone (helper phone.go).
+	// A pinned key, the tunnel only.
+	CapPhoneSMS = "phone-sms"
+	// CapPhoneScreencap: capturing one screenshot of an Android phone
+	// (helper phone.go). A pinned key, the tunnel only.
+	CapPhoneScreencap = "phone-screencap"
 	// CapInspect: the read-only process list (`inspect` commands). Its own
 	// switch at the machine, so its own capability here.
 	CapInspect = "inspect"

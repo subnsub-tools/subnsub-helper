@@ -15,3 +15,15 @@ func paceViewer() func() { return func() {} }
 func runPhonePace(c consoleCmd) consoleResult {
 	return consoleResult{ID: c.ID, Kind: "phone-pace", Code: -1, Error: "unsupported"}
 }
+
+func phoneThreadSMS(string, int64, int64, int) (*PhoneSMSThread, error) {
+	return nil, errNotAPhone
+}
+
+func phoneSendSMSExec(int, string, string) (string, string) {
+	return "", "unsupported"
+}
+
+func phoneScreencapExec() ([]byte, string) {
+	return nil, "unsupported"
+}

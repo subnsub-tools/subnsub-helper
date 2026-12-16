@@ -6,6 +6,8 @@ import android.app.AlarmManager;
 import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.PendingIntent;
+import android.app.usage.NetworkStats;
+import android.app.usage.NetworkStatsManager;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.bluetooth.BluetoothAdapter;
@@ -92,6 +94,10 @@ import android.telephony.CellSignalStrengthTdscdma;
 import android.telephony.CellSignalStrengthWcdma;
 import android.telephony.ServiceState;
 import android.telephony.SignalStrength;
+import android.telephony.SmsManager;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
@@ -117,7 +123,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.Calendar;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -146,6 +155,10 @@ public final class Main {
     interface Get { Object get() throws Throwable; }
 
     public static void main(String[] args) {
+        if (args.length > 0 && ("sms-thread".equals(args[0]) || "send-sms".equals(args[0]))) {
+            runSubcommand(args);
+            return;
+        }
         int asked = 0;
         try { if (args.length > 0) asked = Integer.parseInt(args[0]); } catch (NumberFormatException ignored) { }
         boolean full = false;
@@ -193,8 +206,11 @@ public final class Main {
             part(out, errs, "sms", () -> sms(ctx, errs));
             part(out, errs, "calls", () -> calls(ctx, errs));
             final boolean wantFull = full;
+            final Map<Integer, String[]> uidCache = new HashMap<>();
             part(out, errs, "apps_detail", () -> appsDetail(ctx, wantFull, errs));
+            part(out, errs, "traffic", () -> traffic(ctx, wantFull, uidCache, errs));
             if (full) {
+                part(out, errs, "power_use", () -> powerUse(ctx, uidCache, errs));
                 part(out, errs, "contacts", () -> contacts(ctx, errs));
                 part(out, errs, "calendar", () -> calendar(ctx, errs));
                 part(out, errs, "media_store", () -> mediaStore(ctx, errs));
@@ -1714,6 +1730,260 @@ public final class Main {
         return o;
     }
 
+    static void runSubcommand(String[] args) {
+        JSONObject res = new JSONObject();
+        try {
+            Looper.prepareMainLooper();
+            mainlineInit();
+            Context ctx = shellContext();
+            appIdentity(ctx);
+            telephonyInit();
+            if ("sms-thread".equals(args[0])) {
+                long beforeSec = 0;
+                int limit = 60;
+                long beforeId = 0;
+                if (args.length > 1) try { beforeSec = Long.parseLong(args[1]); } catch (NumberFormatException ignored) { }
+                if (args.length > 2) try { limit = Integer.parseInt(args[2]); } catch (NumberFormatException ignored) { }
+                if (args.length > 3) try { beforeId = Long.parseLong(args[3]); } catch (NumberFormatException ignored) { }
+                limit = Math.max(1, Math.min(limit, 200));
+                String stdin = readStdin(512);
+                int nl = stdin.indexOf('\n');
+                String addr = (nl >= 0 ? stdin.substring(0, nl) : stdin).trim();
+                res = smsThread(ctx, addr, beforeSec, beforeId, limit);
+            } else if ("send-sms".equals(args[0])) {
+                int subId = 0;
+                if (args.length > 1) try { subId = Integer.parseInt(args[1]); } catch (NumberFormatException ignored) { }
+                String stdin = readStdin(16384);
+                int nl = stdin.indexOf('\n');
+                String to = (nl >= 0 ? stdin.substring(0, nl) : stdin).trim();
+                String body = nl >= 0 ? stdin.substring(nl + 1) : "";
+                if (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
+                res = sendSms(ctx, subId, to, body);
+            }
+        } catch (Throwable t) {
+            Throwable root = t;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            put(res, "ok", false);
+            put(res, "error", (root instanceof SecurityException) ? "permission-denied" : "probe-failed");
+            put(res, "detail", short_(root).replaceAll("\\d{7,}", "<digits>"));
+        }
+        System.out.println(res.toString());
+        System.out.flush();
+        System.exit(0);
+    }
+
+    static String readStdin(int maxChars) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        char[] buf = new char[1024];
+        int n;
+        while ((n = br.read(buf)) > 0 && sb.length() < maxChars) {
+            sb.append(buf, 0, Math.min(n, maxChars - sb.length()));
+        }
+        return sb.toString();
+    }
+
+    static boolean smsAddrMatch(String a, String b) {
+        if (a == null || b == null) return false;
+        String ta = a.trim(), tb = b.trim();
+        if (ta.isEmpty() || tb.isEmpty()) return false;
+        if (ta.equalsIgnoreCase(tb)) return true;
+        String na = stripPhoneSep(ta), nb = stripPhoneSep(tb);
+        if (na.equalsIgnoreCase(nb)) return true;
+        String da = digitsOnly(na), db = digitsOnly(nb);
+        if (da == null || db == null) return false;
+        if (da.equals(db)) return true;
+        boolean intlA = na.startsWith("+") || na.startsWith("00");
+        boolean intlB = nb.startsWith("+") || nb.startsWith("00");
+        if (intlA && intlB) return false;
+        int minLen = Math.min(da.length(), db.length());
+        if (minLen >= 8) {
+            int cmp = Math.min(10, minLen);
+            return da.regionMatches(da.length() - cmp, db, db.length() - cmp, cmp);
+        }
+        return false;
+    }
+
+    static String stripPhoneSep(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != ' ' && c != '-' && c != '(' && c != ')' && c != '.' && c != '\u00a0') sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    static String digitsOnly(String s) {
+        if (s.isEmpty()) return null;
+        int i = 0;
+        if (s.charAt(0) == '+') i = 1;
+        while (i < s.length() && s.charAt(i) == '0') i++;
+        if (i >= s.length()) return null;
+        StringBuilder sb = new StringBuilder(s.length() - i);
+        for (; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return null;
+            sb.append(c);
+        }
+        return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    static JSONObject smsThread(Context ctx, final String addr, final long beforeSec, final long beforeId, final int limit) throws Throwable {
+        if (addr == null || addr.isEmpty()) {
+            JSONObject r = new JSONObject();
+            put(r, "ok", false);
+            put(r, "error", "bad-address");
+            return r;
+        }
+        return queryContent(ctx, "content://sms",
+                new String[]{"_id", "address", "date", "type", "read", "sub_id", "body", "thread_id"},
+                null, "date DESC, _id DESC", 0, c -> {
+                    JSONObject res = new JSONObject();
+                    if (c == null) {
+                        put(res, "ok", false);
+                        put(res, "error", "null-cursor");
+                        return res;
+                    }
+                    put(res, "ok", true);
+                    JSONArray items = new JSONArray();
+                    boolean more = false;
+                    Set<Long> tids = new HashSet<>();
+                    while (c.moveToNext()) {
+                        String rowAddr = str(c.getString(1));
+                        long tid = c.isNull(7) ? -1L : c.getLong(7);
+                        if (tid > 0 && smsAddrMatch(addr, rowAddr)) tids.add(tid);
+                    }
+                    c.moveToPosition(-1);
+                    int estBytes = 64;
+                    while (c.moveToNext()) {
+                        String rowAddr = str(c.getString(1));
+                        long tid = c.isNull(7) ? -1L : c.getLong(7);
+                        if (smsAddrMatch(addr, rowAddr) || (tid > 0 && tids.contains(tid))) {
+                            long rowId = c.getLong(0);
+                            long atSec = c.getLong(2) / 1000;
+                            if (beforeSec > 0) {
+                                if (beforeId > 0) {
+                                    if (atSec > beforeSec || (atSec == beforeSec && rowId >= beforeId)) continue;
+                                } else if (atSec >= beforeSec) {
+                                    continue;
+                                }
+                            }
+                            String body = cut(c.getString(6), 4000);
+                            int rowBytes = 180 + (body != null ? body.length() * 3 : 0);
+                            if (items.length() >= limit || (items.length() > 0 && estBytes + rowBytes > 650_000)) {
+                                more = true;
+                                break;
+                            }
+                            JSONObject m = new JSONObject();
+                            put(m, "id", rowId);
+                            put(m, "address", rowAddr);
+                            put(m, "at", atSec);
+                            int tp = c.getInt(3);
+                            put(m, "kind", tp == 1 ? "inbox" : tp == 2 ? "sent" : tp == 3 ? "draft" : tp == 4 ? "outbox" : String.valueOf(tp));
+                            put(m, "read", c.getInt(4) != 0);
+                            if (!c.isNull(5)) put(m, "sub_id", c.getInt(5));
+                            put(m, "body", body);
+                            if (tid > 0) put(m, "thread_id", tid);
+                            items.put(m);
+                            estBytes += rowBytes;
+                        }
+                    }
+                    put(res, "items", items);
+                    if (more) put(res, "has_more", true);
+                    return res;
+                });
+    }
+
+    @SuppressWarnings("deprecation")
+    static JSONObject sendSms(Context ctx, int askedSubId, String to, String body) throws Throwable {
+        JSONObject res = new JSONObject();
+        if (to == null || to.isEmpty()) {
+            put(res, "ok", false);
+            put(res, "error", "bad-address");
+            return res;
+        }
+        if (body == null || body.trim().isEmpty()) {
+            put(res, "ok", false);
+            put(res, "error", "empty-body");
+            return res;
+        }
+        int subId = askedSubId;
+        if (subId <= 0) {
+            try {
+                int def = SubscriptionManager.getDefaultSmsSubscriptionId();
+                if (def != SubscriptionManager.INVALID_SUBSCRIPTION_ID && def > 0) subId = def;
+            } catch (Throwable ignored) { }
+        }
+        if (subId <= 0) {
+            try {
+                SubscriptionManager smgr = SubscriptionManager.class.getConstructor(Context.class).newInstance(ctx);
+                List<SubscriptionInfo> subs = smgr.getActiveSubscriptionInfoList();
+                if (subs != null && !subs.isEmpty()) subId = subs.get(0).getSubscriptionId();
+            } catch (Throwable ignored) { }
+        }
+
+        // Pre-check radio and SIM state so offline slots fail fast and honestly.
+        try {
+            TelephonyManager tm = TelephonyManager.class.getConstructor(Context.class).newInstance(ctx);
+            if (subId > 0) tm = tm.createForSubscriptionId(subId);
+            int simSt = tm.getSimState();
+            if (simSt == TelephonyManager.SIM_STATE_ABSENT) {
+                put(res, "ok", false);
+                put(res, "error", "no-sim");
+                return res;
+            }
+            ServiceState ss = tm.getServiceState();
+            if (ss != null) {
+                int vst = ss.getState();
+                if (vst == ServiceState.STATE_POWER_OFF) {
+                    put(res, "ok", false);
+                    put(res, "error", "radio-off");
+                    return res;
+                }
+                if (vst == ServiceState.STATE_OUT_OF_SERVICE) {
+                    boolean dataIn = false;
+                    try {
+                        Method dr = ServiceState.class.getMethod("getDataRegState");
+                        dataIn = ((Integer) dr.invoke(ss)) == ServiceState.STATE_IN_SERVICE;
+                    } catch (Throwable ignored) { }
+                    if (!dataIn) {
+                        put(res, "ok", false);
+                        put(res, "error", "no-service");
+                        return res;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+
+        SmsManager smsMgr = null;
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                smsMgr = ctx.getSystemService(SmsManager.class);
+                if (smsMgr != null && subId > 0) smsMgr = smsMgr.createForSubscriptionId(subId);
+            } catch (Throwable ignored) { }
+        }
+        if (smsMgr == null) {
+            if (subId > 0) smsMgr = SmsManager.getSmsManagerForSubscriptionId(subId);
+            else smsMgr = SmsManager.getDefault();
+        }
+        if (smsMgr == null) {
+            put(res, "ok", false);
+            put(res, "error", "sms-unavailable");
+            return res;
+        }
+        ArrayList<String> parts = smsMgr.divideMessage(body);
+        int n = (parts == null || parts.isEmpty()) ? 1 : parts.size();
+        if (n <= 1) {
+            smsMgr.sendTextMessage(to, null, body, null, null);
+        } else {
+            smsMgr.sendMultipartTextMessage(to, null, parts, null, null);
+        }
+        put(res, "ok", true);
+        put(res, "parts", n);
+        if (subId > 0) put(res, "sub_id", subId);
+        return res;
+    }
+
     /* 16. SMS & MMS messages via ContentProvider. */
     static JSONObject sms(Context ctx, JSONObject errs) throws Throwable {
         JSONObject o = queryContent(ctx, "content://sms",
@@ -2050,6 +2320,521 @@ public final class Main {
             } catch (Throwable t) {
                 err(errs, "apps.packages", short_(t));
             }
+        }
+        return o;
+    }
+
+    /* 23. Per-app cellular & Wi-Fi data traffic (foreground vs background). */
+    static String[] resolveUid(PackageManager pm, Map<Integer, String[]> cache, int uid) {
+        String[] hit = cache.get(uid);
+        if (hit != null) return hit;
+        String pkg = null, label = null;
+        switch (uid) {
+            case 0: pkg = "root"; label = "Root / Kernel"; break;
+            case 1000: pkg = "android"; label = "Android System"; break;
+            case 1001: pkg = "com.android.phone"; label = "Phone / Modem"; break;
+            case 1002: pkg = "com.android.bluetooth"; label = "Bluetooth"; break;
+            case 1010: pkg = "wifi"; label = "Wi-Fi"; break;
+            case 1041: pkg = "audioserver"; label = "Audio Server"; break;
+            case 1046: pkg = "mediaserver"; label = "Media Server"; break;
+            case 1051: pkg = "netd"; label = "Network Daemon"; break;
+            case 2000: pkg = "com.android.shell"; label = "Shell / Helper"; break;
+            case NetworkStats.Bucket.UID_REMOVED: pkg = "removed"; label = "Removed apps"; break;
+            case NetworkStats.Bucket.UID_TETHERING: pkg = "tethering"; label = "Hotspot"; break;
+            default: break;
+        }
+        if (pkg == null && pm != null && uid > 0) {
+            try {
+                String[] pkgs = pm.getPackagesForUid(uid);
+                if (pkgs != null && pkgs.length > 0) {
+                    String best = pkgs[0];
+                    for (String cand : pkgs) {
+                        if (cand != null && cand.length() < best.length()) best = cand;
+                    }
+                    pkg = best;
+                    try {
+                        ApplicationInfo ai = pm.getApplicationInfo(best, 0);
+                        if (ai != null) {
+                            CharSequence cs = pm.getApplicationLabel(ai);
+                            if (cs != null && cs.length() > 0) label = cut(cs.toString(), 64);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            } catch (Throwable ignored) { }
+        }
+        if (pkg == null) {
+            if (uid >= 10000) {
+                int u = uid / 100000;
+                int a = (uid % 100000) - 10000;
+                pkg = a >= 0 ? ("u" + u + "a" + a) : ("uid:" + uid);
+            } else {
+                pkg = "uid:" + uid;
+            }
+        }
+        if (label == null || label.isEmpty()) label = pkg;
+        String[] res = new String[]{pkg, label};
+        cache.put(uid, res);
+        return res;
+    }
+
+    static NetworkStatsManager getNetworkStatsManager(Context ctx) {
+        try {
+            NetworkStatsManager m = (NetworkStatsManager) ctx.getSystemService(Context.NETWORK_STATS_SERVICE);
+            if (m != null) return m;
+        } catch (Throwable ignored) { }
+        try {
+            Object inss = asInterface("android.net.INetworkStatsService$Stub", service("netstats"));
+            if (inss != null) {
+                for (Constructor<?> c : NetworkStatsManager.class.getDeclaredConstructors()) {
+                    Class<?>[] p = c.getParameterTypes();
+                    if (p.length == 2 && p[0] == Context.class && p[1].isInstance(inss)) {
+                        c.setAccessible(true);
+                        return (NetworkStatsManager) c.newInstance(ctx, inss);
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    static JSONObject trafficWindow(NetworkStatsManager nsm, PackageManager pm, Map<Integer, String[]> uidCache,
+                                    long startMs, long endMs, String errTag, JSONObject errs) {
+        Map<Integer, long[]> byUid = new HashMap<>();
+        long totCellRx = 0, totCellTx = 0, totCellBg = 0;
+        long totWifiRx = 0, totWifiTx = 0, totWifiBg = 0;
+        boolean anyOk = false;
+        int[] types = {ConnectivityManager.TYPE_MOBILE, ConnectivityManager.TYPE_WIFI};
+        for (int nt : types) {
+            NetworkStats stats = null;
+            try {
+                stats = nsm.querySummary(nt, null, startMs, endMs);
+                if (stats != null) {
+                    anyOk = true;
+                    NetworkStats.Bucket b = new NetworkStats.Bucket();
+                    while (stats.hasNextBucket()) {
+                        if (!stats.getNextBucket(b)) break;
+                        if (b.getTag() != NetworkStats.Bucket.TAG_NONE) continue;
+                        long rx = Math.max(0L, b.getRxBytes());
+                        long tx = Math.max(0L, b.getTxBytes());
+                        if (rx == 0 && tx == 0) continue;
+                        boolean bg = b.getState() == NetworkStats.Bucket.STATE_DEFAULT;
+                        long sum = rx + tx;
+                        int uid = b.getUid();
+                        long[] cur = byUid.get(uid);
+                        if (cur == null) { cur = new long[6]; byUid.put(uid, cur); }
+                        if (nt == ConnectivityManager.TYPE_MOBILE) {
+                            cur[0] += rx; cur[1] += tx; if (bg) cur[2] += sum;
+                            totCellRx += rx; totCellTx += tx; if (bg) totCellBg += sum;
+                        } else {
+                            cur[3] += rx; cur[4] += tx; if (bg) cur[5] += sum;
+                            totWifiRx += rx; totWifiTx += tx; if (bg) totWifiBg += sum;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Throwable root = t;
+                while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+                if (root instanceof SecurityException) {
+                    err(errs, "traffic." + errTag + (nt == ConnectivityManager.TYPE_MOBILE ? ".cell" : ".wifi"), short_(root));
+                }
+            } finally {
+                if (stats != null) try { stats.close(); } catch (Throwable ignored) { }
+            }
+            try {
+                NetworkStats.Bucket dev = nsm.querySummaryForDevice(nt, null, startMs, endMs);
+                if (dev != null) {
+                    anyOk = true;
+                    long drx = Math.max(0L, dev.getRxBytes()), dtx = Math.max(0L, dev.getTxBytes());
+                    if (nt == ConnectivityManager.TYPE_MOBILE) {
+                        if (drx > totCellRx) totCellRx = drx;
+                        if (dtx > totCellTx) totCellTx = dtx;
+                    } else {
+                        if (drx > totWifiRx) totWifiRx = drx;
+                        if (dtx > totWifiTx) totWifiTx = dtx;
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+
+        if (!anyOk) return null;
+
+        List<Map.Entry<Integer, long[]>> nonZero = new ArrayList<>();
+        for (Map.Entry<Integer, long[]> e : byUid.entrySet()) {
+            long[] v = e.getValue();
+            if ((v[0] + v[1] + v[3] + v[4]) >= 1024L) nonZero.add(e);
+        }
+        List<Map.Entry<Integer, long[]>> byCell = new ArrayList<>(nonZero);
+        Collections.sort(byCell, (a, z) -> Long.compare(z.getValue()[0] + z.getValue()[1], a.getValue()[0] + a.getValue()[1]));
+        List<Map.Entry<Integer, long[]>> byTot = new ArrayList<>(nonZero);
+        Collections.sort(byTot, (a, z) -> Long.compare(
+                z.getValue()[0] + z.getValue()[1] + z.getValue()[3] + z.getValue()[4],
+                a.getValue()[0] + a.getValue()[1] + a.getValue()[3] + a.getValue()[4]));
+
+        Set<Integer> keepUids = new LinkedHashSet<>();
+        for (int i = 0; i < Math.min(12, byCell.size()); i++) {
+            long[] v = byCell.get(i).getValue();
+            if (v[0] + v[1] > 0) keepUids.add(byCell.get(i).getKey());
+        }
+        for (int i = 0; i < byTot.size() && keepUids.size() < 20; i++) {
+            keepUids.add(byTot.get(i).getKey());
+        }
+        List<Map.Entry<Integer, long[]>> picked = new ArrayList<>();
+        for (Map.Entry<Integer, long[]> e : byTot) {
+            if (keepUids.contains(e.getKey())) picked.add(e);
+        }
+
+        JSONObject w = new JSONObject();
+        put(w, "since", startMs / 1000);
+        put(w, "cell_rx", totCellRx);
+        put(w, "cell_tx", totCellTx);
+        if (totCellBg > 0) put(w, "cell_bg", totCellBg);
+        put(w, "wifi_rx", totWifiRx);
+        put(w, "wifi_tx", totWifiTx);
+        if (totWifiBg > 0) put(w, "wifi_bg", totWifiBg);
+        if (!picked.isEmpty()) {
+            JSONArray items = new JSONArray();
+            for (Map.Entry<Integer, long[]> e : picked) {
+                int uid = e.getKey();
+                long[] v = e.getValue();
+                String[] id = resolveUid(pm, uidCache, uid);
+                JSONObject it = new JSONObject();
+                put(it, "uid", uid);
+                put(it, "pkg", id[0]);
+                if (!id[1].equals(id[0])) put(it, "label", id[1]);
+                if (v[0] > 0) put(it, "cell_rx", v[0]);
+                if (v[1] > 0) put(it, "cell_tx", v[1]);
+                if (v[2] > 0) put(it, "cell_bg", v[2]);
+                if (v[3] > 0) put(it, "wifi_rx", v[3]);
+                if (v[4] > 0) put(it, "wifi_tx", v[4]);
+                if (v[5] > 0) put(it, "wifi_bg", v[5]);
+                items.put(it);
+            }
+            put(w, "items", items);
+        }
+        return w;
+    }
+
+    static JSONObject traffic(Context ctx, boolean includeMonth, Map<Integer, String[]> uidCache, JSONObject errs) {
+        NetworkStatsManager nsm = getNetworkStatsManager(ctx);
+        if (nsm == null) return null;
+        PackageManager pm = null;
+        try { pm = ctx.getPackageManager(); } catch (Throwable ignored) { }
+        long now = System.currentTimeMillis();
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(now);
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        long todayStart = cal.getTimeInMillis();
+
+        JSONObject o = new JSONObject();
+        JSONObject today = trafficWindow(nsm, pm, uidCache, todayStart, now + 60_000L, "today", errs);
+        if (today != null) put(o, "today", today);
+        if (includeMonth) {
+            cal.set(Calendar.DAY_OF_MONTH, 1);
+            long monthStart = cal.getTimeInMillis();
+            JSONObject month = trafficWindow(nsm, pm, uidCache, monthStart, now + 60_000L, "month", errs);
+            if (month != null) put(o, "month", month);
+        }
+        return o.length() > 0 ? o : null;
+    }
+
+    /* 24. Battery drain & partial wakelock ranking since last charge (full mode). */
+    static final Pattern DUR_PART_RE = Pattern.compile("(\\d+)\\s*(d|h|m(?!s)|s|ms)");
+    static final Pattern UID_POWER_RE = Pattern.compile("^(?:Uid|UID)\\s+([A-Za-z0-9_]+)\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)(.*)$");
+    static final Pattern KV_FLOAT_RE = Pattern.compile("([A-Za-z_]+)=([0-9]+(?:\\.[0-9]+)?)");
+    static final Pattern WAKELOCK_END_RE = Pattern.compile(":\\s*([^:()]+?)\\s*\\((\\d+)\\s+times\\)");
+
+    static long parseLeadingBattDurSec(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        int comma = s.indexOf(',');
+        if (comma >= 0) s = s.substring(0, comma);
+        int paren = s.indexOf('(');
+        if (paren >= 0) s = s.substring(0, paren);
+        return parseBattDurSec(s);
+    }
+
+    static long parseBattDurSec(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        Matcher m = DUR_PART_RE.matcher(s);
+        long sec = 0, ms = 0;
+        boolean hit = false;
+        while (m.find()) {
+            hit = true;
+            long v = Long.parseLong(m.group(1));
+            String u = m.group(2);
+            if ("d".equals(u)) sec += v * 86400L;
+            else if ("h".equals(u)) sec += v * 3600L;
+            else if ("m".equals(u)) sec += v * 60L;
+            else if ("s".equals(u)) sec += v;
+            else if ("ms".equals(u)) ms += v;
+        }
+        if (!hit) return 0;
+        return sec + (ms >= 500 ? 1 : 0);
+    }
+
+    static Integer parseBattUid(String tok) {
+        if (tok == null || tok.isEmpty()) return null;
+        try {
+            if (tok.charAt(0) >= '0' && tok.charAt(0) <= '9') return Integer.parseInt(tok);
+            if (tok.startsWith("u")) {
+                int ai = tok.indexOf('a', 1);
+                if (ai > 1) {
+                    int user = Integer.parseInt(tok.substring(1, ai));
+                    int app = Integer.parseInt(tok.substring(ai + 1));
+                    return user * 100000 + 10000 + app;
+                }
+                int si = tok.indexOf('s', 1);
+                if (si > 1) {
+                    int user = Integer.parseInt(tok.substring(1, si));
+                    int sys = Integer.parseInt(tok.substring(si + 1));
+                    return user * 100000 + sys;
+                }
+                int ii = tok.indexOf('i', 1);
+                if (ii > 1) {
+                    int user = Integer.parseInt(tok.substring(1, ii));
+                    int iso = Integer.parseInt(tok.substring(ii + 1));
+                    return user * 100000 + 99000 + iso;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    static String dumpBinderService(IBinder b, String[] args, int maxChars) throws Throwable {
+        if (b == null) return null;
+        android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+        final StringBuilder sb = new StringBuilder();
+        Thread reader = new Thread(() -> {
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0]), StandardCharsets.UTF_8))) {
+                char[] buf = new char[8192];
+                int n;
+                while ((n = br.read(buf)) > 0) {
+                    int room = maxChars - sb.length();
+                    if (room > 0) sb.append(buf, 0, Math.min(n, room));
+                }
+            } catch (Throwable ignored) { }
+        });
+        reader.start();
+        try {
+            b.dump(pipe[1].getFileDescriptor(), args);
+        } finally {
+            try { pipe[1].close(); } catch (Throwable ignored) { }
+        }
+        reader.join(5000);
+        String text = sb.toString();
+        if (text.startsWith("Permission Denial")) throw new SecurityException(text.trim());
+        return text;
+    }
+
+    static final class UidDrain {
+        final int uid;
+        double mah, bgMah, cpuMah, wakeMah, mobileMah, wifiMah, gpsMah;
+        long wakeS, topWakeS;
+        int wakeCount;
+        String topWake;
+        UidDrain(int uid) { this.uid = uid; }
+    }
+
+    static JSONObject powerUse(Context ctx, Map<Integer, String[]> uidCache, JSONObject errs) throws Throwable {
+        String text = dumpBinderService(service("batterystats"), new String[]{"--charged"}, 2 << 20);
+        if (text == null || text.isEmpty()) return null;
+
+        PackageManager pm = null;
+        try { pm = ctx.getPackageManager(); } catch (Throwable ignored) { }
+
+        long onBatteryS = 0, screenOnS = 0;
+        double capacityMah = 0, computedMah = 0, screenMah = 0, idleMah = 0;
+        Map<Integer, UidDrain> drains = new HashMap<>();
+
+        int section = 0;
+        String[] lines = text.split("\n");
+        for (String rawLine : lines) {
+            String s = rawLine.trim();
+            if (s.isEmpty()) continue;
+
+            if (s.startsWith("Time on battery:")) {
+                onBatteryS = parseLeadingBattDurSec(s.substring("Time on battery:".length()));
+                continue;
+            }
+            if (s.startsWith("Screen on:") && screenOnS == 0) {
+                screenOnS = parseLeadingBattDurSec(s.substring("Screen on:".length()));
+                continue;
+            }
+            if (s.startsWith("Estimated power use (mAh):")) {
+                section = 1;
+                continue;
+            }
+            if (s.startsWith("All partial wake locks:")) {
+                section = 2;
+                continue;
+            }
+            if (!rawLine.startsWith("  ") && !s.startsWith("Uid ") && !s.startsWith("UID ") && !s.startsWith("Wake lock ")) {
+                section = 0;
+            }
+
+            if (section == 1) {
+                if (s.startsWith("Capacity:")) {
+                    for (String part : s.split(",")) {
+                        String p = part.trim();
+                        int ci = p.indexOf(':');
+                        if (ci < 0) continue;
+                        String k = p.substring(0, ci).trim().toLowerCase(Locale.US);
+                        String v = p.substring(ci + 1).trim();
+                        int sp = v.indexOf('-');
+                        if (sp > 0) v = v.substring(0, sp).trim();
+                        try {
+                            double dv = Double.parseDouble(v);
+                            if (k.equals("capacity")) capacityMah = dv;
+                            else if (k.contains("computed drain")) computedMah = dv;
+                        } catch (Throwable ignored) { }
+                    }
+                    continue;
+                }
+                String low = s.toLowerCase(Locale.US);
+                if (low.startsWith("screen:")) {
+                    try { screenMah = Double.parseDouble(s.substring(7).trim().split("\\s+")[0]); } catch (Throwable ignored) { }
+                    continue;
+                }
+                if (low.startsWith("idle:")) {
+                    try { idleMah = Double.parseDouble(s.substring(5).trim().split("\\s+")[0]); } catch (Throwable ignored) { }
+                    continue;
+                }
+                Matcher um = UID_POWER_RE.matcher(s);
+                if (um.matches()) {
+                    Integer uid = parseBattUid(um.group(1));
+                    if (uid == null) continue;
+                    double mah = Double.parseDouble(um.group(2));
+                    if (mah <= 0.01) continue;
+                    UidDrain d = drains.get(uid);
+                    if (d == null) { d = new UidDrain(uid); drains.put(uid, d); }
+                    d.mah += mah;
+                    String rest = um.group(3);
+                    if (rest != null && !rest.isEmpty()) {
+                        Matcher km = KV_FLOAT_RE.matcher(rest);
+                        while (km.find()) {
+                            String kk = km.group(1).toLowerCase(Locale.US);
+                            double kv = Double.parseDouble(km.group(2));
+                            if ("cpu".equals(kk)) d.cpuMah += kv;
+                            else if ("wake".equals(kk) || "wakelock".equals(kk)) d.wakeMah += kv;
+                            else if ("mobile".equals(kk) || "radio".equals(kk) || "cellular".equals(kk)) d.mobileMah += kv;
+                            else if ("wifi".equals(kk)) d.wifiMah += kv;
+                            else if ("gps".equals(kk) || "gnss".equals(kk)) d.gpsMah += kv;
+                            else if ("bg".equals(kk) || "background".equals(kk)) d.bgMah += kv;
+                        }
+                    }
+                }
+            } else if (section == 2) {
+                if (s.startsWith("Wake lock ")) {
+                    String rest = s.substring("Wake lock ".length()).trim();
+                    int sp = rest.indexOf(' ');
+                    if (sp <= 0) continue;
+                    Integer uid = parseBattUid(rest.substring(0, sp));
+                    if (uid == null) continue;
+                    String afterUid = rest.substring(sp + 1);
+                    Matcher wm = WAKELOCK_END_RE.matcher(afterUid);
+                    int lastStart = -1;
+                    String durStr = null, cntStr = null;
+                    while (wm.find()) {
+                        lastStart = wm.start();
+                        durStr = wm.group(1);
+                        cntStr = wm.group(2);
+                    }
+                    if (lastStart <= 0 || durStr == null) continue;
+                    String tag = afterUid.substring(0, lastStart).trim();
+                    long ws = parseBattDurSec(durStr);
+                    int wc = 0;
+                    try { wc = Integer.parseInt(cntStr); } catch (Throwable ignored) { }
+                    if (ws <= 0 && wc <= 0) continue;
+                    UidDrain d = drains.get(uid);
+                    if (d == null) { d = new UidDrain(uid); drains.put(uid, d); }
+                    d.wakeS += ws;
+                    d.wakeCount += wc;
+                    if (ws > d.topWakeS || d.topWake == null) {
+                        d.topWakeS = ws;
+                        String cleanTag = tag.replaceAll("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", "<acct>")
+                                .replaceAll("\\d{7,}", "<id>");
+                        d.topWake = cut(cleanTag, 72);
+                    }
+                }
+            }
+        }
+
+        Map<String, Long> fgByPkg = new HashMap<>();
+        try {
+            UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm != null) {
+                long now = System.currentTimeMillis();
+                long spanMs = onBatteryS > 0 ? Math.min(onBatteryS * 1000L, 7L * 86_400_000L) : 86_400_000L;
+                List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - Math.max(spanMs, 86_400_000L), now);
+                if (stats != null) {
+                    for (UsageStats u : stats) {
+                        long fg = u.getTotalTimeInForeground() / 1000L;
+                        if (fg > 0) {
+                            Long cur = fgByPkg.get(u.getPackageName());
+                            fgByPkg.put(u.getPackageName(), (cur == null ? 0L : cur) + fg);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+
+        List<UidDrain> all = new ArrayList<>();
+        for (UidDrain d : drains.values()) {
+            if (d.mah >= 0.1 || d.wakeS >= 5) all.add(d);
+        }
+        List<UidDrain> byMah = new ArrayList<>(all);
+        Collections.sort(byMah, (a, z) -> Double.compare(z.mah, a.mah));
+        List<UidDrain> byWake = new ArrayList<>(all);
+        Collections.sort(byWake, (a, z) -> Long.compare(z.wakeS, a.wakeS));
+
+        Set<Integer> keep = new LinkedHashSet<>();
+        for (int i = 0; i < Math.min(14, byMah.size()); i++) {
+            if (byMah.get(i).mah >= 0.1) keep.add(byMah.get(i).uid);
+        }
+        for (int i = 0; i < byWake.size() && keep.size() < 20; i++) {
+            if (byWake.get(i).wakeS >= 5) keep.add(byWake.get(i).uid);
+        }
+        List<UidDrain> picked = new ArrayList<>();
+        for (UidDrain d : all) if (keep.contains(d.uid)) picked.add(d);
+        Collections.sort(picked, (a, z) -> {
+            int c = Double.compare(z.mah, a.mah);
+            return c != 0 ? c : Long.compare(z.wakeS, a.wakeS);
+        });
+
+        JSONObject o = new JSONObject();
+        if (onBatteryS > 0) put(o, "on_battery_s", onBatteryS);
+        if (screenOnS > 0) put(o, "screen_on_s", screenOnS);
+        if (capacityMah > 0) put(o, "capacity_mah", round1(capacityMah));
+        if (computedMah > 0) put(o, "computed_mah", round1(computedMah));
+        if (screenMah > 0) put(o, "screen_mah", round1(screenMah));
+        if (idleMah > 0) put(o, "idle_mah", round1(idleMah));
+        if (!picked.isEmpty()) {
+            JSONArray items = new JSONArray();
+            for (UidDrain d : picked) {
+                String[] id = resolveUid(pm, uidCache, d.uid);
+                JSONObject it = new JSONObject();
+                put(it, "uid", d.uid);
+                put(it, "pkg", id[0]);
+                if (!id[1].equals(id[0])) put(it, "label", id[1]);
+                if (d.mah > 0) put(it, "mah", round1(d.mah));
+                if (d.bgMah > 0) put(it, "bg_mah", round1(d.bgMah));
+                if (d.cpuMah > 0) put(it, "cpu_mah", round1(d.cpuMah));
+                if (d.wakeMah > 0) put(it, "wake_mah", round1(d.wakeMah));
+                if (d.mobileMah > 0) put(it, "mobile_mah", round1(d.mobileMah));
+                if (d.wifiMah > 0) put(it, "wifi_mah", round1(d.wifiMah));
+                if (d.gpsMah > 0) put(it, "gps_mah", round1(d.gpsMah));
+                if (d.wakeS > 0) put(it, "wake_s", d.wakeS);
+                if (d.wakeCount > 0) put(it, "wake_count", d.wakeCount);
+                if (d.topWake != null) put(it, "top_wake", d.topWake);
+                Long fg = fgByPkg.get(id[0]);
+                if (fg != null && fg > 0) put(it, "fg_s", fg);
+                items.put(it);
+            }
+            put(o, "items", items);
         }
         return o;
     }

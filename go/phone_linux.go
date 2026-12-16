@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,7 @@ const (
 	phoneProbeShared  = "/data/local/tmp/subnsub-probe.dex"
 	androidAppProcess = "/system/bin/app_process"
 	androidCmd        = "/system/bin/cmd"
+	androidScreencap  = "/system/bin/screencap"
 )
 
 // The shell user's groups, as adbd gives them, for a root helper that runs
@@ -190,6 +192,17 @@ func carryFullCatalog(dst, full *Phone) {
 	if dst.Cameras == nil {
 		dst.Cameras = full.Cameras
 	}
+	if dst.PowerUse == nil {
+		dst.PowerUse = full.PowerUse
+	}
+	if full.Traffic != nil && full.Traffic.Month != nil {
+		if dst.Traffic == nil {
+			cp := *full.Traffic
+			dst.Traffic = &cp
+		} else if dst.Traffic.Month == nil {
+			dst.Traffic.Month = full.Traffic.Month
+		}
+	}
 	if full.AppsDetail != nil {
 		if dst.AppsDetail == nil {
 			cp := *full.AppsDetail
@@ -207,7 +220,7 @@ func carryFullCatalog(dst, full *Phone) {
 		}
 	}
 	for k, v := range full.Errors {
-		if k == "contacts" || k == "calendar" || k == "cameras" || k == "apps.packages" || strings.HasPrefix(k, "media_store.") {
+		if k == "contacts" || k == "calendar" || k == "cameras" || k == "apps.packages" || k == "power_use" || strings.HasPrefix(k, "traffic.month.") || strings.HasPrefix(k, "media_store.") {
 			if dst.Errors == nil {
 				dst.Errors = make(map[string]string)
 			}
@@ -238,6 +251,7 @@ func phoneRead(fix int, full bool) *Phone {
 	uid := os.Geteuid()
 	p.UID = &uid
 	phoneEnrichSys(p)
+	phoneEnrichRootDB(p)
 	p.State = phoneState(p)
 	if p.Location != nil && p.State != nil && p.State.LocationOn == nil {
 		p.State.LocationOn = p.Location.Enabled
@@ -534,4 +548,170 @@ func phoneCount(args ...string) *int {
 		}
 	}
 	return &n
+}
+
+var androidMMSSMSPaths = []string{
+	"/data/user_de/0/com.android.providers.telephony/databases/mmssms.db",
+	"/data/data/com.android.providers.telephony/databases/mmssms.db",
+	"/data/user/0/com.android.providers.telephony/databases/mmssms.db",
+}
+
+var androidCallLogPaths = []string{
+	"/data/data/com.android.providers.contacts/databases/calllog.db",
+	"/data/user/0/com.android.providers.contacts/databases/calllog.db",
+	"/data/user_de/0/com.android.providers.contacts/databases/calllog.db",
+	"/data/data/com.android.providers.contacts/databases/contacts2.db",
+}
+
+// phoneEnrichRootDB fills SMS and CallLog straight from Android's SQLite files
+// when a root helper runs on a ROM that blocks com.android.shell ContentProvider reads.
+func phoneEnrichRootDB(p *Phone) {
+	if os.Geteuid() != 0 || p == nil {
+		return
+	}
+	if p.SMS == nil || (p.SMS.Count == 0 && p.Errors["sms"] != "") {
+		if box, _, err := phoneReadSQLiteSMS(androidMMSSMSPaths, "", 0, 0, 25); err == nil && box != nil {
+			p.SMS = box
+			delete(p.Errors, "sms")
+		}
+	}
+	if p.Calls == nil || (p.Calls.Count == 0 && p.Errors["calls"] != "") {
+		if box, err := phoneReadSQLiteCalls(androidCallLogPaths, 25); err == nil && box != nil {
+			p.Calls = box
+			delete(p.Errors, "calls")
+		}
+	}
+	if len(p.Errors) == 0 {
+		p.Errors = nil
+	}
+}
+
+func phoneProbeSub(subArgs []string, stdin string, timeout time.Duration) ([]byte, error) {
+	root := os.Geteuid() == 0
+	dex := filepath.Join(configDir(), "phone-probe.dex")
+	if root {
+		dex = phoneProbeShared
+	}
+	if err := phoneDexHere(dex, root); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args := append([]string{"/system/bin", "com.subnsub.probe.Main"}, subArgs...)
+	cmd := exec.CommandContext(ctx, androidAppProcess, args...)
+	cmd.Env = append(os.Environ(), "CLASSPATH="+dex)
+	cmd.Dir = "/"
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	if root {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 2000, Gid: 2000, Groups: androidShellGroups}}
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &limitedBuffer{b: &out, max: 1 << 20}
+	if err := cmd.Run(); err != nil && out.Len() == 0 {
+		return nil, err
+	}
+	line := bytes.TrimSpace(out.Bytes())
+	if i := bytes.LastIndexByte(line, '\n'); i >= 0 {
+		line = line[i+1:]
+	}
+	return line, nil
+}
+
+func phoneThreadSMS(addr string, before, beforeID int64, limit int) (*PhoneSMSThread, error) {
+	if !onAndroid() {
+		return nil, errNotAPhone
+	}
+	raw, err := phoneProbeSub([]string{"sms-thread", strconv.FormatInt(before, 10), strconv.Itoa(limit), strconv.FormatInt(beforeID, 10)}, addr+"\n", 15*time.Second)
+	if err == nil && len(raw) > 0 {
+		var resp struct {
+			OK      bool       `json:"ok"`
+			Items   []PhoneSMS `json:"items"`
+			HasMore bool       `json:"has_more"`
+		}
+		if json.Unmarshal(raw, &resp) == nil && resp.OK {
+			for i := range resp.Items {
+				m := &resp.Items[i]
+				m.Address = phoneStr(m.Address)
+				m.Kind = phoneStr(m.Kind)
+				m.Body = phoneTextN(m.Body, 4000)
+			}
+			return &PhoneSMSThread{Items: resp.Items, HasMore: resp.HasMore}, nil
+		}
+	}
+	if os.Geteuid() == 0 {
+		if _, th, serr := phoneReadSQLiteSMS(androidMMSSMSPaths, addr, before, beforeID, limit); serr == nil && th != nil {
+			return th, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, os.ErrPermission
+}
+
+func phoneSendSMSExec(subID int, to, body string) (string, string) {
+	raw, err := phoneProbeSub([]string{"send-sms", strconv.Itoa(subID)}, to+"\n"+body, 20*time.Second)
+	if err != nil || len(raw) == 0 {
+		return "", "probe-failed"
+	}
+	var resp struct {
+		OK     bool   `json:"ok"`
+		Parts  int    `json:"parts"`
+		SubID  int    `json:"sub_id"`
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return "", "bad-probe-reply"
+	}
+	if !resp.OK {
+		code := phoneStrN(resp.Error, 40)
+		if code == "" {
+			code = "send-failed"
+		}
+		return "", code
+	}
+	go func() {
+		time.Sleep(450 * time.Millisecond)
+		phoneOnce(0)
+		wakePush()
+	}()
+	out, _ := json.Marshal(struct {
+		Parts int `json:"parts"`
+		SubID int `json:"sub_id,omitempty"`
+	}{Parts: max(1, resp.Parts), SubID: resp.SubID})
+	return string(out), ""
+}
+
+func phoneScreencapOnce(asShell bool) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, androidScreencap, "-p")
+	cmd.Dir = "/"
+	if asShell {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 2000, Gid: 2000, Groups: androidShellGroups}}
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &limitedBuffer{b: &out, max: 24 << 20}
+	err := cmd.Run()
+	return out.Bytes(), err
+}
+
+func phoneScreencapExec() ([]byte, string) {
+	if !onAndroid() {
+		return nil, "unsupported"
+	}
+	if _, err := os.Stat(androidScreencap); err != nil {
+		return nil, "unsupported"
+	}
+	raw, _ := phoneScreencapOnce(false)
+	if !hasPNGHeader(raw) && os.Geteuid() == 0 {
+		raw, _ = phoneScreencapOnce(true)
+	}
+	if !hasPNGHeader(raw) {
+		return nil, "screencap-blocked"
+	}
+	return raw, ""
 }
