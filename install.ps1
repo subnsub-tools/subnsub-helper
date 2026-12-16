@@ -86,6 +86,10 @@ param(
     # coordinates the others (its --primary). The Dashboard's line carries
     # both where they are needed.
     [switch]$Direct,
+    # Whether this computer's readings are kept on the relay (install.sh's
+    # --relay-store): -RelayStore for on, -RelayStore:$false for off. Written
+    # only when given.
+    [switch]$RelayStore,
     [string]$Primary = $env:MON_PRIMARY,
     [switch]$Uninstall,
     # Install from a binary you already have, for testing a build before it is
@@ -593,6 +597,13 @@ if ($Join) {
 # The same shape as the console's switch: existence is the setting, written
 # only when asked for and removed only when given as off (-Direct:$false).
 Set-Switch 'direct' 'Direct'
+# Readings kept on the relay, or not: the word itself, since no file means a
+# computer from before the switch, which reported.
+if ($PSBoundParameters.ContainsKey('RelayStore')) {
+    $f = Join-Path $ConfDir 'relay-store'
+    Write-TextFile $f ($(if ($RelayStore) { 'on' } else { 'off' }) + "`n")
+    Protect-File $f
+}
 # The address changes if the tunnel's identity does, and an old one would be
 # shown as though it were current.
 if ($script:Given.ContainsKey('Direct') -and $script:Given['Direct']) {

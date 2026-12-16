@@ -511,6 +511,10 @@ SYNC_ARG=""
 # DERP map of your own. Keys accumulate — each --allow is one browser — and
 # are APPENDED to the machine's list, never used to replace it.
 DIRECT_ARG=""
+# Whether this machine's readings are kept on the relay (helper seal.go):
+# written only when the line says, so an install from a line that says
+# nothing goes on as that machine was.
+STORE_ARG=""
 ALLOW_KEYS=""
 DERPMAP_ARG="${MON_DERPMAP:-}"
 # The self-hosted page's pairing token (helper/go/pairing.go): for the last
@@ -530,6 +534,8 @@ SECOND_ARG="${MON_SECOND:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
       --second) SECOND_ARG=on; shift ;;
+      --relay-store|--relay-store=on|--relay-store=yes|--relay-store=1) STORE_ARG=on; shift ;;
+      --relay-store=off|--relay-store=no|--relay-store=0) STORE_ARG=off; shift ;;
       --direct) DIRECT_ARG=on; shift ;;
       --direct=on|--direct=yes|--direct=1) DIRECT_ARG=on; shift ;;
       --direct=off|--direct=no|--direct=0) DIRECT_ARG=off; shift ;;
@@ -1344,6 +1350,19 @@ fi
 case "$DIRECT_ARG" in
   on)  : > "$conf/direct"; chmod 0600 "$conf/direct" ;;
   off) rm -f "$conf/direct" ;;
+esac
+# Readings kept on the relay, or not: the word itself, since no file means a
+# machine from before the switch, which reported.
+case "$STORE_ARG" in
+  on|off)
+    # Written beside and moved into place: a file cut short would be read
+    # as neither word. Not written at all, the install stops: no file means
+    # readings are kept, which is not what was asked.
+    rm -f "$conf/relay-store.new"
+    ( umask 077; printf '%s\n' "$STORE_ARG" > "$conf/relay-store.new" ) &&
+      mv -f "$conf/relay-store.new" "$conf/relay-store" ||
+      die "could not write $conf/relay-store"
+    ;;
 esac
 # The browsers allowed in. APPENDED, never overwritten, for the same reason
 # trusted-keys is: a second browser's line must not revoke the first.
