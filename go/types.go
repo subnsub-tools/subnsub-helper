@@ -526,17 +526,21 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 	// relay's 90-second offline threshold — a machine marked dead for being
 	// thorough. Each collector still serialises against ITSELF (every one has
 	// a mutex over its cache), so two pushes racing costs nothing extra.
-	results := make([]Provider, len(collectors))
+	//
+	// Their answers are taken as they land (early.go gatherQuota): all of
+	// them, or after a refresh pressed on the page what has landed in a
+	// moment, the slow ones as last read until they answer.
+	ids := make([]string, len(collectors))
+	provCh := make(chan provLanded, len(collectors))
 	var services []Service
 	var serviceSources []ServiceSource
 	var wg sync.WaitGroup
 	for i, c := range collectors {
-		wg.Add(1)
+		ids[i] = c.id
 		go func(i int, id string, fn func() Provider) {
-			defer wg.Done()
 			p := safeCollect(id, fn)
 			p.Collector = collectorProvenance(id, p.Source)
-			results[i] = p
+			provCh <- provLanded{i, p}
 		}(i, c.id, c.fn)
 	}
 	wg.Add(1)
@@ -551,12 +555,8 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 		defer wg.Done()
 		custom, customSources = collectCustom()
 	}()
-	var cpa cpaResult
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		cpa = collectCPA()
-	}()
+	cpaCh := make(chan cpaResult, 1)
+	go func() { cpaCh <- collectCPA() }()
 	// The transcripts' token counts: at most one pass a minute, the last
 	// answer between (tokens.go), so the tunnel's rate costs nothing here.
 	var tokens *TokenUsage
@@ -565,6 +565,7 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 		defer wg.Done()
 		tokens = tokenSnapshot()
 	}()
+	results, cpa := gatherQuota(ids, provCh, cpaCh)
 	wg.Wait()
 	snap.Tokens = tokens
 	snap.Providers = mergeCPA(results, cpa)

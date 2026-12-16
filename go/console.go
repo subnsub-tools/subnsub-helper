@@ -407,6 +407,7 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 			continue
 		}
 
+		asked := time.Now()
 		poll, err := consoleAsk(client, pollURL, id, token)
 		if err != nil {
 			fails++
@@ -422,6 +423,20 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 			// The relay held the line for somebody at a prompt and nothing
 			// came in time: straight back, so the next line lands in the
 			// time a keystroke takes (econ.go).
+			continue
+		}
+		if !poll.Open && poll.Hold {
+			// Held for a page that may ask this machine for something at
+			// any moment — the Dashboard's Agent usage card on screen, whose
+			// refresh used to wait out this loop's sleep before the machine
+			// heard of it — and nothing came in time: back at once, so the
+			// press lands while the line is held. It still selects no work,
+			// only when this loop asks, and never sooner than consoleMinWait
+			// after the last ask: a relay that answers `hold` at once gets
+			// the floor every pacing hint gets, not a spinning loop.
+			if d := time.Since(asked); d < consoleMinWait {
+				time.Sleep(consoleMinWait - d)
+			}
 			continue
 		}
 		if !poll.Open {

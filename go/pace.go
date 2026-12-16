@@ -185,6 +185,9 @@ func noteCPATiles(ids []string) {
 // quotaForceFor is the press as it arrives: everything, or the one provider
 // named.
 func quotaForceFor(id string) {
+	// Somebody is waiting on this one: the readings that follow leave
+	// without the slowest vendor (early.go).
+	earlyPress()
 	if id == "" {
 		quotaForce()
 		return

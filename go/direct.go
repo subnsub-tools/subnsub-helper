@@ -670,6 +670,9 @@ type directHandler struct {
 		sync.Mutex
 		at   time.Time
 		body []byte
+		// The late answers this frame was built after (early.go earlyGen):
+		// one landing since puts the memo out of date.
+		gen uint64
 		// How many tiles the last frame left out (transport.go tilesLeftOut).
 		left int
 	}
@@ -1393,9 +1396,10 @@ func (h *directHandler) snapshotFrame(fresh bool, only string) ([]byte, error) {
 		// and the answer is not the one cached for the next tab. With
 		// `only`, the one provider whose tile was pressed.
 		quotaForceFor(only)
-	} else if h.snap.body != nil && time.Since(h.snap.at) < directSnapshotCache {
+	} else if h.snap.body != nil && time.Since(h.snap.at) < directSnapshotCache && h.snap.gen == earlyGen() {
 		return h.snap.body, nil
 	}
+	gen := earlyGen()
 	// The relay push consumes the sampler's series; this path must not, or
 	// the two would starve each other of the thirty seconds each expects.
 	snap := collectAllOpts(false)
@@ -1421,6 +1425,7 @@ func (h *directHandler) snapshotFrame(fresh bool, only string) ([]byte, error) {
 	tilesLeftOut(&h.snap.left, "direct", left, len(snap.Custom), directBodyBudget)
 	h.snap.at = time.Now()
 	h.snap.body = b
+	h.snap.gen = gen
 	return b, nil
 }
 
@@ -1551,10 +1556,18 @@ func (h *directHandler) events(w http.ResponseWriter, r *http.Request) {
 	defer snapT.Stop()
 	gateT := time.NewTicker(directAllowPoll)
 	defer gateT.Stop()
+	// A vendor that answered after a pressed refresh's reading had gone
+	// (early.go): the reading again, now, and not at the next tick.
+	lateC, lateEnd := earlyWatch()
+	defer lateEnd()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-lateC:
+			if b, err := h.snapshotFrame(false, ""); err == nil && !emit(b) {
+				return
+			}
 		case <-sysT.C:
 			if b, err := systemFrame(); err == nil && !emit(b) {
 				return
