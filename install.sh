@@ -151,7 +151,7 @@ BASE="${MON_BASE:-https://tools.subnsub.com/monitor}"   # where the binaries liv
 # files anybody can check against the source. BASE above when GitHub cannot
 # be reached — the checksums below decide either way (user 2026-11-06).
 GITHUB_RELEASES=https://github.com/subnsub-tools/subnsub-helper/releases
-RELEASE=2026.12.17.1   # stamped by release.sh
+RELEASE=2026.12.17.2   # stamped by release.sh
 NAME=subnsub-helper
 BINDIR="${MON_BINDIR:-$HOME/.local/bin}"
 LABEL=com.subnsub.helper   # shows up in `launchctl list`; brand domain there too
@@ -170,14 +170,14 @@ OLD_LABEL=com.subnsub.monitor
 # script that publishes the binaries. A binary that does not match is not installed, and a swapped binary
 # would otherwise be free to read ~/.claude/.credentials.json and post it
 # somewhere, which no amount of care in the Go source can prevent.
-SUM_linux_amd64=63f9180a35093e706afbf7bb6058d494830ecba7f8ddf6e0fa997286819fa26a
-SUM_linux_arm64=cc06fece38ff917fd5a98b4222910064821f9833ef3df84cc2a0d991f013c6f2
-SUM_linux_arm=fc62e0ec11b8e68c10e9965815cb4ba9a6e3f5e3592f85d90d8c9e3c612431af
-SUM_darwin_amd64=b59a7eaf6efb3cce1cb4a746f68adfea5dee7c4050b9edc9357536de3f422f5d
-SUM_darwin_arm64=608d030d5ece99d57828b83a8b8835beea7a7e4f1e5558309e4286e0c9882f3b
-SUM_freebsd_amd64=8da5dfda4647d8c3858126886e750278b901a8faddb56df552d89639b14d726d
-SUM_freebsd_arm64=9d2c730adc73748edec0668bfebf7c80989e1501d8b9ad21494453a84564f27d
-SUM_android_arm64=662875b8c56006671fb5e1834fc41f0b9360694f680791f7adf7f457063a034c
+SUM_linux_amd64=ae220cf87b9fda30761b1c74b675b14719dd08a5b2d9f904fd3a01df7b50e898
+SUM_linux_arm64=8dff92f951b1712b1ad6713d5245d7c686fd40c7d5b66275bf369a393d655937
+SUM_linux_arm=fc276cff7dcf2386b28078d5fae24d0be78a0214e4a0184c6e4db9707fd8985d
+SUM_darwin_amd64=2a3037f37c8c7940adfdf4b95e57cebdf37e5deb89260736a75866686ac5d410
+SUM_darwin_arm64=c65dc5805d38584a4337b6fabad5eb35051eee9da8f0bcdf6f3da769c5ea205e
+SUM_freebsd_amd64=45387ff042b5d7df0a3e50c5381d72de0b6b648802fdc4612f45bda0f7b306b4
+SUM_freebsd_arm64=145acdd87d835edbcd18a67877fa8c2621ff7c43eb10194cda3497b0caaa00f2
+SUM_android_arm64=4e0b40715d56fec35fe8f559534652664d3fc8a3dbb7d1210e67a0e748c7580b
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
