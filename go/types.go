@@ -583,6 +583,9 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 	results, cpa := gatherQuota(ids, provCh, cpaCh, wait)
 	wg.Wait()
 	snap.Tokens = tokens
+	// The native readings' accounts first: the merge keeps one beside CPA's
+	// by its account (ownBeside).
+	stampAccountKeys(results)
 	snap.Providers = mergeCPA(results, cpa)
 	snap.Services = services
 	snap.ServiceSources = serviceSources
@@ -636,9 +639,42 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 	return snap
 }
 
+// ownSuffix marks the machine's own reading of a vendor kept beside CPA's
+// (mergeCPA): `antigravity@0`. CPA's accounts count from the plain id and
+// `@2`, so the two never meet, and a press on it is the native collector's
+// (quotaForceOne).
+const ownSuffix = "@0"
+
+// ownBeside reports whether the machine's own reading of a vendor is of an
+// account CPA does not hold, so worth keeping beside CPA's: a live reading
+// (not the local log's, which is no account's for certain) whose account key
+// is known and differs from the key of every credential CPA reported. A CPA
+// credential whose account cannot be told keeps the old rule: it might be
+// the same one, and one account must not make two tiles.
+func ownBeside(p Provider, cp []Provider) bool {
+	if !p.OK || p.Source == "local-log" || p.AccountKey == "" {
+		return false
+	}
+	for _, c := range cp {
+		key := c.AccountKey
+		if key == "" {
+			key = accountKey(vendorOfID(c.ID), c.Account)
+		}
+		if key == "" || key == p.AccountKey {
+			return false
+		}
+	}
+	return true
+}
+
 // The CPA rung folded into the native readings, in the registry's order.
 // A vendor CPA holds a credential for is CPA's to report — its readings, all
-// of them, stand where the native one stood and the native one is set aside.
+// of them, stand where the native one stood. The native one is set aside
+// when it is of an account CPA holds too, and kept after them as `<id>@0`
+// when it is of another (ownBeside): measured 2026-12-17, a machine whose
+// agy was signed in to one account and whose CPA held another ran agy at
+// every press and threw the answer away, and that account was left to a
+// machine that took twice as long to read it.
 // A vendor CPA knows nothing about keeps its native collector. When CPA
 // itself could not be asked, nothing native moves and nothing is added: the
 // proxy is a channel, and its trouble goes to this program's log (cpaSay),
@@ -673,6 +709,10 @@ func mergeCPA(native []Provider, c cpaResult) []Provider {
 		if cp, ok := byVendor[p.ID]; ok {
 			out = append(out, cp...)
 			delete(byVendor, p.ID)
+			if ownBeside(p, cp) {
+				p.ID += ownSuffix
+				out = append(out, p)
+			}
 			continue
 		}
 		out = append(out, p)

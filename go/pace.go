@@ -164,6 +164,10 @@ func quotaForceOne(id string) {
 	}
 	if pace.viaCPA[id] {
 		id = cpaMark(id)
+	} else {
+		// The machine's own reading kept beside CPA's (mergeCPA) is the
+		// native collector's, which answers to the vendor's plain id.
+		id = strings.TrimSuffix(id, ownSuffix)
 	}
 	pace.forceOne[id]++
 	pace.Unlock()

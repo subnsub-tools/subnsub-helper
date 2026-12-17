@@ -1512,3 +1512,63 @@ func TestAdapterWrappedBooleanIsNoFigure(t *testing.T) {
 		t.Errorf("a wrapped percentage = %v %v, want 42", f, ok)
 	}
 }
+
+// The machine's own reading stays beside CPA's when it is of another account,
+// under its own id, and a press on that id is the native collector's; the
+// same account, an account that cannot be told and the local log's reading
+// are set aside as before.
+func TestMergeCPAKeepsAnotherAccount(t *testing.T) {
+	setAccountRoom("room-for-the-merge-test")
+	t.Cleanup(func() {
+		setAccountRoom("")
+		noteCPATiles(nil)
+		// The press made below is this test's alone.
+		pace.Lock()
+		delete(pace.forceOne, "antigravity")
+		pace.Unlock()
+	})
+	own := accountKey("antigravity", "own@example.com")
+	if own == "" {
+		t.Fatal("no account key in the test room")
+	}
+	cpa := cpaResult{configured: true, providers: []Provider{
+		{ID: "antigravity", OK: true, Source: "cpa", Account: "pool@example.com"},
+	}}
+	ids := func(ps []Provider) string {
+		out := []string{}
+		for _, p := range ps {
+			out = append(out, p.ID)
+		}
+		return joinIDs(out)
+	}
+	native := []Provider{{ID: "antigravity", OK: true, Source: "cli", AccountKey: own}, {ID: "amp", OK: true}}
+	got := mergeCPA(native, cpa)
+	if s := ids(got); s != "antigravity,antigravity@0,amp" {
+		t.Fatalf("another account: %s", s)
+	}
+	if got[0].Source != "cpa" || got[1].Source != "cli" || got[1].AccountKey != own {
+		t.Errorf("which is which: %+v", got[:2])
+	}
+	if !forceTargets("antigravity@0") {
+		t.Error("the kept reading's id cannot be pressed")
+	}
+	before := forceGen("antigravity")
+	quotaForceOne("antigravity@0")
+	if forceGen("antigravity") != before+1 {
+		t.Error("a press on the kept reading did not reach the native collector")
+	}
+	for name, n := range map[string]Provider{
+		"the same account": {ID: "antigravity", OK: true, Source: "cli", AccountKey: accountKey("antigravity", "Pool@example.com")},
+		"no account":       {ID: "antigravity", OK: true, Source: "cli"},
+		"the local log":    {ID: "antigravity", OK: true, Source: "local-log", AccountKey: own},
+		"a failed reading": {ID: "antigravity", OK: false, Source: "cli", AccountKey: own},
+	} {
+		if s := ids(mergeCPA([]Provider{n}, cpa)); s != "antigravity" {
+			t.Errorf("%s: %s, want CPA's alone", name, s)
+		}
+	}
+	unnamed := cpaResult{configured: true, providers: []Provider{{ID: "antigravity", OK: true, Source: "cpa"}}}
+	if s := ids(mergeCPA(native[:1], unnamed)); s != "antigravity" {
+		t.Errorf("CPA's account unknown: %s, want CPA's alone", s)
+	}
+}

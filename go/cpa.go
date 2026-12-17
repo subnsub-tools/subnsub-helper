@@ -24,8 +24,9 @@ package main
 // here downloads a credential file, and nothing here writes one.
 //
 // Precedence: a vendor CPA holds a credential for is
-// read through CPA and the native collector's reading for that vendor is set
-// aside; a vendor CPA has no credential for keeps its native collector. CPA
+// read through CPA, and the native collector's reading for that vendor is set
+// aside when it is of an account CPA holds too, kept beside CPA's when it is
+// of another; a vendor CPA has no credential for keeps its native collector. CPA
 // itself being unreachable or refusing the key costs nothing native — the
 // natives run regardless — and shows as one failed `cpa` tile that names what
 // to fix. See mergeCPA in types.go.
