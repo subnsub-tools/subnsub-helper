@@ -195,6 +195,15 @@ func TestPhoneViewRequiresAllowlistedPeer(t *testing.T) {
 	req2 = req2.WithContext(transport.WithPeer(req2.Context(), f.brows))
 	rec2 := httptest.NewRecorder()
 	f.h.ServeHTTP(rec2, req2)
+	// On an Android host (the android workflow runs these tests on an
+	// emulator) the helper is a phone and answers from the device: all that
+	// is held there is that the allowlist let the owner key through.
+	if onAndroid() {
+		if rec2.Code == http.StatusForbidden {
+			t.Fatalf("allowed peer on a phone got 403: %s", rec2.Body.String())
+		}
+		return
+	}
 	// On a non-Android test host phoneFullCurrent() is nil -> 404 not-a-phone.
 	if rec2.Code != http.StatusNotFound || !strings.Contains(rec2.Body.String(), "not-a-phone") {
 		t.Fatalf("allowed peer on non-phone got %d: %s", rec2.Code, rec2.Body.String())
@@ -352,6 +361,12 @@ func TestPhoneSMSViewAndCommandValidation(t *testing.T) {
 	r3 = r3.WithContext(transport.WithPeer(r3.Context(), f.brows))
 	w3 := httptest.NewRecorder()
 	f.h.ServeHTTP(w3, r3)
+	if onAndroid() { // a phone answers from the device, as above
+		if w3.Code == http.StatusForbidden {
+			t.Fatalf("allowed peer on a phone /v1/phone/sms got 403: %s", w3.Body.String())
+		}
+		return
+	}
 	if w3.Code != http.StatusNotFound || !strings.Contains(w3.Body.String(), "not-a-phone") {
 		t.Fatalf("allowed peer on non-phone /v1/phone/sms got %d: %s", w3.Code, w3.Body.String())
 	}

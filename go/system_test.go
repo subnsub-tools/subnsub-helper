@@ -239,6 +239,12 @@ func TestSnapshotCarriesNoIdentity(t *testing.T) {
 		// device, a number from 0 to 6, and the battery's level, state and
 		// temperature (androidsys.go). Nothing of either names a unit.
 		"thermal_status": true, "battery": true,
+		// 2026-12-15, Android only, asked for by the operator: what the phone
+		// reads about itself (phone.go). The direct tunnel to the owner's own
+		// keys carries forStream(); a push to the relay carries only
+		// forRelay(), which names no one and places no one
+		// (TestPhoneForRelayKeepsNothingThatNamesOrPlaces).
+		"phone": true,
 	}
 	for _, k := range topLevelKeys(blob) {
 		if !allowed[k] {

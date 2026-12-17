@@ -103,10 +103,12 @@ func TestUninstallOnlyUnderAPinnedKeyOverTheTunnel(t *testing.T) {
 func TestReadManifestTakesOnlyWhatItKnows(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "manifest")
-	os.WriteFile(f, []byte("INSTALLED_BIN=/home/u/.local/bin/subnsub-helper\nINSTALLED_LABEL=com.subnsub.helper\n"+
+	// An absolute path on this system: "/home/u/..." is not one on Windows.
+	bin := filepath.Join(dir, "bin", "subnsub-helper")
+	os.WriteFile(f, []byte("INSTALLED_BIN="+bin+"\nINSTALLED_LABEL=com.subnsub.helper\n"+
 		"INSTALLED_RELAY=https://monitor.subnsub.com\nOTHER=/etc\n"), 0o600)
 	m := readManifest(f)
-	if m["INSTALLED_BIN"] != "/home/u/.local/bin/subnsub-helper" || m["INSTALLED_LABEL"] != "com.subnsub.helper" ||
+	if m["INSTALLED_BIN"] != bin || m["INSTALLED_LABEL"] != "com.subnsub.helper" ||
 		m["INSTALLED_RELAY"] != "https://monitor.subnsub.com" || len(m) != 3 {
 		t.Fatalf("%v", m)
 	}
