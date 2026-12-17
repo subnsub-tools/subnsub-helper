@@ -174,6 +174,23 @@ var tokOut struct {
 	at   float64
 }
 
+// tokenSnapshotHeld is tokenSnapshot for a reading somebody is waiting on:
+// the last pass's answer at once, and the pass that is due made behind it,
+// for the reading after. Before any pass has answered it waits for the
+// first, as tokenSnapshot does: a reading does not go without its counts.
+func tokenSnapshotHeld() *TokenUsage {
+	tokOut.Lock()
+	last, at := tokOut.last, tokOut.at
+	tokOut.Unlock()
+	if at == 0 {
+		return tokenSnapshot()
+	}
+	if now()-at >= tokEvery {
+		go tokenSnapshot()
+	}
+	return last
+}
+
 // The token reading for this collect: the last pass's answer, after a new
 // pass when that one is a minute old and no other pass is running.
 func tokenSnapshot() *TokenUsage {

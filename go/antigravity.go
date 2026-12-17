@@ -43,6 +43,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -111,8 +112,42 @@ func fetchAgyReport(bin string) Provider {
 		p.failWith(err, code, arg...)
 		return p
 	}
+	// A CLI that said it was signed out is asked that alone until it says
+	// otherwise: signed out, the report waits for a sign-in nobody is there
+	// to make and ends on the deadline (45 s on a Mac, 2026-12-17), where
+	// the status line answers in a fifth of a second.
+	if agySignedOut.Load() {
+		if _, out := agyStatus(bin); out {
+			return fail("not-signed-in", "cli-signin", "agy")
+		}
+		agySignedOut.Store(false)
+	}
+	// Whose quota it is. The report names no account, so machines signed in
+	// to one account could not be told from machines signed in to several;
+	// the CLI's own status line can (agyStatus). Asked beside the report
+	// and not after it: the two runs do not wait for each other (both end as
+	// they do alone, seen on macOS and Linux 2026-12-17), and the name used
+	// to add its half second to a report that takes four to six.
+	type status struct {
+		account string
+		out     bool
+	}
+	said := make(chan status, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				said <- status{}
+			}
+		}()
+		a, out := agyStatus(bin)
+		said <- status{a, out}
+	}()
 	out, exited, err := agyRun(bin)
 	if err != nil {
+		if st := <-said; st.out {
+			agySignedOut.Store(true)
+			return fail("not-signed-in", "cli-signin", "agy")
+		}
 		// Never err.Error(): exec errors quote the path being run, which
 		// carries the local username onto every watcher's screen.
 		if err == errAmpTimeout {
@@ -121,12 +156,16 @@ func fetchAgyReport(bin string) Provider {
 		return fail("cli-failed", "cli-failed", "agy")
 	}
 	p = parseAgyReport(p, out, exited)
+	st := <-said
 	if p.OK {
-		// Whose quota it is. The report names no account, so machines signed
-		// in to one account could not be told from machines signed in to
-		// several; the CLI's own status line can (agyAccount). Asked only
-		// beside a report that was read, so it is never a run of its own.
-		p.Account = agyAccount(bin)
+		// Kept only beside a report that was read.
+		p.Account = st.account
+	} else if st.out {
+		agySignedOut.Store(true)
+		if p.Error != "not-signed-in" {
+			p = Provider{ID: "antigravity", Name: "Antigravity", Source: "cli", CapturedAt: p.CapturedAt}
+			p.failWith("not-signed-in", "cli-signin", "agy")
+		}
 	}
 	return p
 }
@@ -142,11 +181,26 @@ func fetchAgyReport(bin string) Provider {
 // shape not known here all give "", and the reading is published without a
 // name as before.
 func agyAccount(bin string) string {
+	a, _ := agyStatus(bin)
+	return a
+}
+
+// Whether the last status line said the CLI is signed out (fetchAgyReport).
+var agySignedOut atomic.Bool
+
+// agyStatus is the status line read: the account, and whether the CLI said
+// in so many words that it is signed out — a failing exit alone is not that
+// (an agy from before the flag fails too, and is asked for its report as
+// before).
+func agyStatus(bin string) (account string, signedOut bool) {
 	out, exited, err := agyExec(bin, agyStatusTimeout, "login", "--status")
-	if err != nil || exited {
-		return ""
+	if err != nil {
+		return "", false
 	}
-	return parseAgyAccount(out)
+	if exited {
+		return "", agySignedOutRE.MatchString(ansiRE.ReplaceAllString(out, ""))
+	}
+	return parseAgyAccount(out), false
 }
 
 var agySignedInAsRE = regexp.MustCompile(`(?im)^[ \t]*signed in as[ \t]+(\S+)`)

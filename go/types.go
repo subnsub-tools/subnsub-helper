@@ -531,7 +531,9 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 	//
 	// Their answers are taken as they land (early.go gatherQuota): all of
 	// them, or after a refresh pressed on the page what has landed in a
-	// moment, the slow ones as last read until they answer.
+	// moment, the slow ones as last read until they answer. The tunnel's
+	// reading (consumeSeries false) takes the short moment, since its page
+	// is sent each late answer as it lands; the push takes the long one.
 	ids := make([]string, len(collectors))
 	provCh := make(chan provLanded, len(collectors))
 	var services []Service
@@ -561,13 +563,24 @@ func collectAllOpts(consumeSeries bool) Snapshot {
 	go func() { cpaCh <- collectCPA() }()
 	// The transcripts' token counts: at most one pass a minute, the last
 	// answer between (tokens.go), so the tunnel's rate costs nothing here.
+	// A pass takes seconds where the transcripts are many (0.5 to 3.7 s on
+	// one machine, 2026-12-17), and the tunnel's reading does not wait for
+	// one: it takes the last answer, and the pass that is due runs behind it.
 	var tokens *TokenUsage
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		tokens = tokenSnapshot()
+		if consumeSeries {
+			tokens = tokenSnapshot()
+		} else {
+			tokens = tokenSnapshotHeld()
+		}
 	}()
-	results, cpa := gatherQuota(ids, provCh, cpaCh)
+	wait := earlyWait
+	if consumeSeries {
+		wait = earlyWaitPush
+	}
+	results, cpa := gatherQuota(ids, provCh, cpaCh, wait)
 	wg.Wait()
 	snap.Tokens = tokens
 	snap.Providers = mergeCPA(results, cpa)

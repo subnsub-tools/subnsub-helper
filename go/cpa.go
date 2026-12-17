@@ -67,7 +67,9 @@ const (
 	// so which credentials make the cut is stable across pushes.
 	cpaMaxPerVendor = 6
 	cpaMaxCreds     = 18
-	cpaParallel     = 4
+	// Every credential of a usual machine at once: seven read four at a time
+	// took two rounds, 2.5 to 3.2 s (2026-12-17).
+	cpaParallel = 8
 )
 
 // The hosts an adapter may name. The table can move a path, a header or a
