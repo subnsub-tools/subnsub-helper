@@ -376,7 +376,7 @@ The helper collects AI coding quotas using three methods, plus custom quota scri
 |---|---|---|---|
 | **Vendor CLI** | Codex (`codex app-server`, JSON-RPC over stdio), Amp (`amp usage`), Antigravity (`agy -p /usage --output-format json`) | Runs the official CLI and parses its output; network requests are made by the vendor CLI itself | None |
 | **Local credential file** | Claude Code (`~/.claude/.credentials.json` or macOS Keychain), GitHub Copilot (`~/.config/github-copilot/apps.json`), Kimi (`~/.kimi-code/credentials/kimi-code.json`), Grok (`~/.grok/auth.json`), Kilo (`~/.local/share/kilo/auth.json`) | Reads the access token stored by the CLI and queries the vendor's official usage endpoint directly (read-only) | Held in memory for a single HTTPS request to the vendor |
-| **CLI Proxy API** | Any credential managed by CLI Proxy API | Queries the proxy's local management API (see [CLI Proxy API](#cli-proxy-api)) | Proxy management key only |
+| **CLI Proxy API** | Any credential managed by CLI Proxy API | Off by default: only when you give the helper the proxy's management key, it queries the proxy's local management API (see [CLI Proxy API](#cli-proxy-api)) | Proxy management key only |
 
 For **Antigravity**, apart from accounts held by CLI Proxy API, the CLI (`agy`) is the only source: the helper (2026.12.02.2 and later) never reads Antigravity's sign-in token and never connects to its local language server, as Antigravity's terms (2026-12-01) permit running the unmodified CLI headless but not using its credentials in other software. `agy` runs only on request from a dashboard, or once when the helper starts, never on the ten-minute automatic schedule.
 
@@ -735,6 +735,15 @@ See [`metrics.d.examples/`](metrics.d.examples/) for ready-to-copy configuration
 ## CLI Proxy API
 
 If the host runs [CLI Proxy API](https://github.com/router-for-me/CLIProxyAPI), the helper can query quotas for every credential managed by the proxy (Claude, Codex, Antigravity, Kimi, and Grok — one tile per account) through the proxy's management API without the credentials ever entering the helper process:
+
+**Off unless you turn it on.** The helper does not look for CLI Proxy API and
+never contacts it by itself, whether or not the proxy is installed or running on
+the machine. It reads through the proxy only after you give it the proxy's
+management key (`MON_CPA_KEY`) at install. With neither variable set, the
+proxy's port is never opened and every vendor is read by the helper's own
+collectors. To turn it off again, run `install.sh` once more with
+`MON_CPA_KEY=` and `MON_CPA_URL=` set to empty: the saved values are dropped.
+Reading quota is the only thing the helper uses the proxy for.
 
 ```sh
 export MON_CPA_URL='http://127.0.0.1:8317'   # default loopback address
