@@ -753,9 +753,11 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		// The copy of out's History (history_archive.go) is read and
+		// The copy of out's History (history_archive.go), its Shelf list
+		// (shelf_list.go) and its settings (settings_sync.go) are read and
 		// written; each path's own method is checked there.
-		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, harchPrefix) {
+		if r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, harchPrefix) ||
+			strings.HasPrefix(r.URL.Path, shelfPrefix) || r.URL.Path == settingsPath) {
 			break
 		}
 		if r.Method != http.MethodGet {
