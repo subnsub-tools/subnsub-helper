@@ -1,6 +1,6 @@
 {
-  "version": 15,
-  "min_helper": "2026.10.14.2",
+  "version": 16,
+  "min_helper": "2026.12.17.7",
   "_": [
     "The quota adapters behind the CPA rung — see adapter.go for the vocabulary.",
     "Protocol per the CLI Proxy API Management Center's quota page at the commit",
@@ -55,7 +55,10 @@
     "it: Antigravity's Additional Terms (section 6, rewritten 2026-12-01) forbid using its credentials, such as OAuth tokens, in",
     "third-party software outside the official runtime. With no `credential`, an older helper goes straight to its native road",
     "(the CLI's own /usage report; before the helper of 2026-12-02, the IDE's local server first). The proxy's channel is unchanged.",
-    "No new key, no new host."
+    "No new key, no new host.",
+    "v16 (2026.12.17.7): `run` — a request that is a command (tabled.go), for the vendors read by their own CLI; rows for",
+    "Copilot and Kilo (local rung) and for Amp and Antigravity by their CLIs. Each is asked where its collector could not read",
+    "what came back, or first where the row says `prefer`; reset formats after_h, after_d and a bare date."
   ],
   "vendors": {
     "claude": {
@@ -887,6 +890,235 @@
           "from": "status",
           "path": "userStatus.planStatus.planEnd",
           "format": "iso"
+        }
+      ]
+    },
+    "copilot": {
+      "provider": "copilot",
+      "name": "Copilot",
+      "credential": {
+        "files": [
+          "~/.config/github-copilot/apps.json",
+          "~/.config/github-copilot/hosts.json"
+        ],
+        "token": "*.oauth_token",
+        "signin": "Copilot"
+      },
+      "requests": [
+        {
+          "id": "user",
+          "method": "GET",
+          "url": "https://api.github.com/copilot_internal/user",
+          "headers": {
+            "Authorization": "token $TOKEN$",
+            "Editor-Version": "vscode/1.96.2",
+            "Editor-Plugin-Version": "copilot-chat/0.26.7",
+            "X-Github-Api-Version": "2025-04-01"
+          }
+        }
+      ],
+      "windows": [
+        {
+          "from": "user",
+          "base": "quota_snapshots.premium_interactions",
+          "when": {
+            "path": "unlimited",
+            "ne": "true"
+          },
+          "key": "premium",
+          "label": "month",
+          "used_kind": "remaining_percent",
+          "used": "percent_remaining",
+          "limit": "entitlement",
+          "remaining": "remaining",
+          "resets": "$.quota_reset_date"
+        },
+        {
+          "from": "user",
+          "base": "quota_snapshots.chat",
+          "when": {
+            "path": "unlimited",
+            "ne": "true"
+          },
+          "key": "chat",
+          "label": "month",
+          "used_kind": "remaining_percent",
+          "used": "percent_remaining",
+          "limit": "entitlement",
+          "remaining": "remaining",
+          "resets": "$.quota_reset_date"
+        }
+      ],
+      "plan": {
+        "from": "user",
+        "path": "copilot_plan"
+      }
+    },
+    "kilo": {
+      "provider": "kilo",
+      "name": "Kilo",
+      "credential": {
+        "files": [
+          "~/.local/share/kilo/auth.json"
+        ],
+        "token": "kilo.access",
+        "signin": "kilo auth"
+      },
+      "requests": [
+        {
+          "id": "state",
+          "method": "GET",
+          "url": "https://app.kilo.ai/api/trpc/user.getCreditBlocks,kiloPass.getState,user.getAutoTopUpPaymentMethod?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%7D%2C%221%22%3A%7B%22json%22%3Anull%7D%2C%222%22%3A%7B%22json%22%3Anull%7D%7D",
+          "headers": {
+            "Authorization": "Bearer $TOKEN$",
+            "Accept": "application/json"
+          }
+        }
+      ],
+      "windows": [
+        {
+          "from": "state",
+          "base": "[1].result.data.json",
+          "key": "kilo_pass",
+          "label": "plan",
+          "used_kind": "ratio",
+          "used": "currentPeriodUsageUsd",
+          "limit": "currentPeriodBaseCreditsUsd",
+          "unit": "usd",
+          "resets": "nextBillingAt|nextRenewalAt|renewsAt|renewAt|currentPeriodEnd"
+        }
+      ]
+    },
+    "amp-cli": {
+      "provider": "amp",
+      "name": "Amp",
+      "requests": [
+        {
+          "id": "usage",
+          "run": {
+            "tool": "amp",
+            "args": [
+              "usage"
+            ],
+            "timeout_s": 15,
+            "format": "text",
+            "signed_out": "(?i)not (?:signed|logged) in|please (?:sign|log) in|run ['\\\"`]?amp login",
+            "fields": {
+              "free_left": "(?im)^[ \\t*]*Amp Free:[ \\t*]*([0-9][0-9.,]*)[ \\t]*%[ \\t]+remaining",
+              "sub_left": "(?im)^[ \\t*]*(?:Subscription[ \\t]+[^:\\r\\n]+|Amp[ \\t]+[^:\\r\\n]+[ \\t]+Subscription):[ \\t*]*([0-9][0-9.,]*)[ \\t]*%[ \\t]+other[ \\t]+usage",
+              "orb_left": "(?i)other[ \\t]+usage[ \\t]+and[ \\t]+([0-9][0-9.,]*)[ \\t]*%[ \\t]+orb[ \\t]+usage[ \\t]+remaining",
+              "agent_left": "(?i)agent[ \\t]+usage[ \\t]+\\$([0-9][0-9.,]*)[ \\t]+of[ \\t]+\\$[0-9][0-9.,]*[ \\t]+remaining",
+              "agent_total": "(?i)agent[ \\t]+usage[ \\t]+\\$[0-9][0-9.,]*[ \\t]+of[ \\t]+\\$([0-9][0-9.,]*)[ \\t]+remaining",
+              "orb_hours_left": "(?i)orb[ \\t]+usage[ \\t]+([0-9][0-9.,]*)h[ \\t]+of[ \\t]+[0-9][0-9.,]*h",
+              "orb_hours_total": "(?i)orb[ \\t]+usage[ \\t]+[0-9][0-9.,]*h[ \\t]+of[ \\t]+([0-9][0-9.,]*)h",
+              "renew_days": "(?i)resets[ \\t]+upon[ \\t]+renewal[ \\t]+in[ \\t]+([0-9]+)[ \\t]+days?\\b",
+              "plan": "(?im)^[ \\t*]*Amp[ \\t]+([^:\\r\\n*]+?)[ \\t]+Tier:"
+            }
+          }
+        }
+      ],
+      "windows": [
+        {
+          "from": "usage",
+          "key": "free",
+          "label": "1d",
+          "used_kind": "remaining_percent",
+          "used": "free_left"
+        },
+        {
+          "from": "usage",
+          "key": "subscription",
+          "used_kind": "remaining_percent",
+          "used": "sub_left",
+          "resets": "renew_days",
+          "resets_format": "after_d"
+        },
+        {
+          "from": "usage",
+          "key": "subscription",
+          "used_kind": "ratio",
+          "limit": "agent_total",
+          "remaining": "agent_left",
+          "unit": "usd",
+          "resets": "renew_days",
+          "resets_format": "after_d"
+        },
+        {
+          "from": "usage",
+          "key": "orb",
+          "used_kind": "remaining_percent",
+          "used": "orb_left",
+          "resets": "renew_days",
+          "resets_format": "after_d"
+        },
+        {
+          "from": "usage",
+          "key": "orb",
+          "used_kind": "ratio",
+          "limit": "orb_hours_total",
+          "remaining": "orb_hours_left",
+          "resets": "renew_days",
+          "resets_format": "after_d"
+        }
+      ],
+      "plan": {
+        "from": "usage",
+        "path": "plan"
+      }
+    },
+    "antigravity-cli": {
+      "provider": "antigravity",
+      "name": "Antigravity",
+      "requests": [
+        {
+          "id": "quota",
+          "run": {
+            "tool": "agy",
+            "timeout_s": 45,
+            "args": [
+              "-p",
+              "/usage",
+              "--output-format",
+              "json",
+              "--print-timeout",
+              "30s",
+              "--log-file",
+              "{log}"
+            ],
+            "signed_out": "(?i)not logged in|not signed in|unauthenticated|authentication required|login required"
+          }
+        }
+      ],
+      "windows": [
+        {
+          "from": "quota",
+          "each": "command.data.groups[].buckets[]",
+          "when": {
+            "path": "disabled",
+            "ne": "true"
+          },
+          "key": "{bucketId|bucket_id|id|window}",
+          "label": "{window|bucketId|bucket_id|id}",
+          "label_map": {
+            "5h": "5h",
+            "five-hour": "5h",
+            "five_hour": "5h",
+            "weekly": "7d",
+            "week": "7d",
+            "daily": "1d",
+            "day": "1d",
+            "session": "5h",
+            "5-hour": "5h",
+            "five hour": "5h",
+            "gemini-5h": "5h",
+            "3p-5h": "5h",
+            "gemini-weekly": "7d",
+            "3p-weekly": "7d"
+          },
+          "used_kind": "remaining_fraction",
+          "used": "remainingFraction|remaining_fraction|remaining.remainingFraction|remaining.remaining_fraction",
+          "resets": "resetTime|reset_time",
+          "scope": "{^displayName|^display_name|^name}"
         }
       ]
     }

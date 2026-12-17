@@ -84,6 +84,10 @@ var cpaHostSuffixes = []string{
 	"api.x.ai",
 	// Devin's seat-management service, read through CPA (2026.10.07.2).
 	"server.codeium.com",
+	// Copilot's and Kilo's quota endpoints, read by rows of the local rung
+	// since 2026.12.17.7 (tabled.go); their collectors asked them before.
+	"api.github.com",
+	"app.kilo.ai",
 }
 
 func cpaHostAllowed(raw string) bool {
@@ -625,6 +629,26 @@ func adapterFetch(p Provider, ad *vendorAdapter, cred map[string]any, channel st
 	credCtx := adapterCtx{cred}
 	for _, r := range ad.Requests {
 		if r.Channel != "" && r.Channel != channel {
+			continue
+		}
+		// A command is run on the "cli" channel, where nothing is sent, and
+		// skipped on the others (tabled.go).
+		if r.Run != nil {
+			if channel != "cli" {
+				continue
+			}
+			doc, cmdFail := tableCommandRun(p, r.Run)
+			if cmdFail != nil {
+				if r.Optional {
+					noteErr(cmdFail.Error, cmdFail.DetailCode, cmdFail.DetailArg)
+					continue
+				}
+				return *cmdFail
+			}
+			docs[r.ID] = doc
+			continue
+		}
+		if channel == "cli" {
 			continue
 		}
 		// Anything the template could not fill is not sent half-filled.

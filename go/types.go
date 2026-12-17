@@ -443,17 +443,20 @@ var collectors = []struct {
 	{"codex", collectCodex},
 	// Antigravity: the CLI's own report and nothing else — never its token
 	// (antigravity.go).
-	{"antigravity", collectAntigravity},
-	{"amp", collectAmp},
+	{"antigravity", func() Provider { return collectNativeOr("antigravity", collectAntigravity) }},
+	{"amp", func() Provider { return collectNativeOr("amp", collectAmp) }},
 	// Claude, Kimi and Grok read by the table (local.go) when it knows their
 	// credential file, and by their native collector otherwise or when the
 	// table's answer held nothing — the first three to move; the rest follow
 	// as their rows are written.
 	{"claude", func() Provider { return collectLocalOr("claude", collectClaude) }},
-	{"copilot", collectCopilot},
+	// Read by their collectors, and by a row of the table where a collector
+	// could not read what came back (tabled.go collectNativeOr) — Antigravity
+	// and Amp above likewise.
+	{"copilot", func() Provider { return collectNativeOr("copilot", collectCopilot) }},
 	{"kimi", func() Provider { return collectLocalOr("kimi", collectKimi) }},
 	{"grok", func() Provider { return collectLocalOr("grok", collectGrok) }},
-	{"kilo", collectKilo},
+	{"kilo", func() Provider { return collectNativeOr("kilo", collectKilo) }},
 }
 
 const codexBarReferenceCommit = "7749f7b94ae8f1b84b9ffb2046643cec810f4078"

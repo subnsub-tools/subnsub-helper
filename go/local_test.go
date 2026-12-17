@@ -268,7 +268,7 @@ func TestCollectLocalOrFallsBackToNative(t *testing.T) {
 		t.Errorf("missing file should be reported by the table path: %+v", p)
 	}
 	// A vendor the table has no row for goes straight to the native collector.
-	p = collectLocalOr("copilot", native)
+	p = collectLocalOr("zz-none", native)
 	if !p.OK || p.Name != "native" {
 		t.Errorf("no table row: %+v", p)
 	}

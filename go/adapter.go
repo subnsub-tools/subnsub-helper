@@ -12,7 +12,10 @@ package main
 // binary embeds today and (the next step, see cpa.go) will be able to swap for
 // a signed newer copy without a rebuild. The table is deliberately NOT a
 // programme: it can name fields and formats, and it cannot name a host outside
-// the allow-list in cpa.go, run a command, or say where a credential goes.
+// the allow-list in cpa.go or say where a credential goes. Since 2026.12.17.7
+// a request may be a command instead (`run`), for the vendors read by their
+// own CLI: one of the tools tabled.go names, with arguments it bounds — that
+// file says what a row may and may not start.
 //
 // The vocabulary, kept small on purpose:
 //
@@ -53,6 +56,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed adapters.json
@@ -97,6 +101,11 @@ type vendorAdapter struct {
 	// the local rung (local.go): the same requests and windows, with the
 	// token read from this file instead of filled in by a proxy.
 	Credential *adapterCredential `json:"credential,omitempty"`
+	// For a vendor a collector reads as well (tabled.go collectNativeOr):
+	// the row is asked first, and the collector where the row read nothing.
+	// Without it the collector is, and the row where the collector could
+	// not read what came back.
+	Prefer bool `json:"prefer,omitempty"`
 }
 
 type adapterCredential struct {
@@ -132,6 +141,9 @@ type adapterRequest struct {
 	// profile call that fills Claude's plan chip is the proxy's — the local
 	// rung reads the plan out of the credential file instead.
 	Channel string `json:"channel,omitempty"`
+	// A command in place of the URL (tabled.go): run on the "cli" channel
+	// and on no other, its output the request's document.
+	Run *adapterCommand `json:"run,omitempty"`
 	// Headers laid over `headers` for one channel. Found the hard way
 	// (2026-09-09): `anthropic-beta: oauth-2025-04-20`, which the console
 	// sends through the proxy, is answered 429 when sent with the token
@@ -433,6 +445,14 @@ func parseAdapters(raw []byte) (*adapterSet, error) {
 			return nil, errors.New("adapters: vendor " + vendor + " is incomplete")
 		}
 		for _, r := range ad.Requests {
+			if r.Run != nil {
+				// A command and no URL, and only one this program may run
+				// as written (tabled.go).
+				if r.URL != "" || len(r.Fallback) > 0 || !r.Run.valid() {
+					return nil, errors.New("adapters: " + vendor + " names a command this helper does not run")
+				}
+				continue
+			}
 			for _, u := range append([]string{r.URL}, r.Fallback...) {
 				if !cpaHostAllowed(u) {
 					return nil, errors.New("adapters: " + vendor + " names a host off the allow-list")
@@ -697,6 +717,10 @@ func adapterReset(v any, format string, at float64) float64 {
 			if e := isoToEpoch(strings.TrimSpace(s)); e > 0 {
 				return e
 			}
+			// A date alone (Copilot's quota_reset_date): its first instant.
+			if t, err := time.Parse("2006-01-02", strings.TrimSpace(s)); err == nil {
+				return float64(t.Unix())
+			}
 			if n, ok := adapterNum(s); ok {
 				return adapterReset(n, "auto", at)
 			}
@@ -736,6 +760,16 @@ func adapterReset(v any, format string, at float64) float64 {
 	case "after_ms":
 		if n, ok := adapterNum(v); ok && n >= 0 {
 			return at + n/1000
+		}
+	// A count of hours or days from now, as a CLI's text says it ("resets
+	// upon renewal in 23 days").
+	case "after_h":
+		if n, ok := adapterNum(v); ok && n >= 0 {
+			return at + n*3600
+		}
+	case "after_d":
+		if n, ok := adapterNum(v); ok && n >= 0 {
+			return at + n*86400
 		}
 	}
 	return 0

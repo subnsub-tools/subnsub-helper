@@ -16,8 +16,11 @@ package main
 // than anyone granted. This is a timer, so the difference has to be argued,
 // not assumed. Three things make a table a different object from a binary:
 //
-//   - it cannot run. adapter.go reads field names and formats out of it and
-//     nothing else; there is no instruction in the vocabulary.
+//   - it cannot run anything of its own. adapter.go reads field names and
+//     formats out of it; the one thing it can start is a vendor's CLI that
+//     this program already runs, with arguments tabled.go bounds to flags
+//     and plain words (since 2026.12.17.7) — never a program it names, a
+//     prompt or a path.
 //   - it cannot move a credential. Every URL it names must sit under a host
 //     in cpa.go's compiled-in allow-list, and CPA — not this program — holds
 //     the token that goes with the request.
