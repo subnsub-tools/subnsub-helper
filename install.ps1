@@ -109,7 +109,7 @@ $Base     = if ($env:MON_BASE)  { $env:MON_BASE }  else { 'https://tools.subnsub
 # files anybody can check against the source. $Base when GitHub cannot be
 # reached; the checksums below decide either way.
 $GitHubReleases = 'https://github.com/subnsub-tools/subnsub-helper/releases'
-$Release = '2026.12.17.9'   # stamped by the release
+$Release = '2026.12.17.10'   # stamped by the release
 $AppName  = 'subnsub-helper'
 $TaskName = 'subnsub-helper'
 $BinDir   = if ($env:MON_BINDIR) { $env:MON_BINDIR } else { Join-Path $HOME '.local\bin' }
@@ -130,8 +130,8 @@ $ConfDir  = Join-Path $HOME '.config\subnsub-helper'
 # installed, and a swapped binary would otherwise be free to read
 # ~/.claude/.credentials.json and post it somewhere, which no amount of care in
 # the Go source can prevent.
-$SUM_windows_amd64 = '3ab60dff6f26c9fd390f586298418b7cd782c0d266b2e205bcc48a2a1d853291'
-$SUM_windows_arm64 = 'b697179d7116a431dd38f783b2f04e5f57a38b4f0efb8f414c769369da633f36'
+$SUM_windows_amd64 = '2ce9133ad5097be0adcff50fed723a2e81aa71aa1498dfd894342f529ddacee3'
+$SUM_windows_arm64 = 'bf7b41b98b790734086432ab8e4818c96b90b4471b2cf5927e2296c17776d968'
 
 function Say([string]$m) { Write-Host $m }
 # Run as the Dashboard's line runs it -- fetched and run in the PowerShell
