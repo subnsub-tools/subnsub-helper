@@ -374,7 +374,7 @@ The helper collects AI coding quotas using three methods, plus custom quota scri
 
 | Collection method | Providers | How it works | Credentials read by helper |
 |---|---|---|---|
-| **Vendor CLI** | Codex (`codex app-server`, JSON-RPC over stdio), Amp (`amp usage`), Kiro (`kiro-cli chat --no-interactive /usage`), Antigravity (`agy -p /usage --output-format json`) | Runs the official CLI and parses its output; network requests are made by the vendor CLI itself, except that before running `kiro-cli` the helper sends one credential-less `HEAD` to each of `codewhisperer.us-east-1.amazonaws.com` and `q.eu-central-1.amazonaws.com` and skips the CLI when neither answers (offline, `kiro-cli` opens sign-in pages in a browser) | None |
+| **Vendor CLI** | Codex (`codex app-server`, JSON-RPC over stdio), Amp (`amp usage`), Antigravity (`agy -p /usage --output-format json`) | Runs the official CLI and parses its output; network requests are made by the vendor CLI itself | None |
 | **Local credential file** | Claude Code (`~/.claude/.credentials.json` or macOS Keychain), GitHub Copilot (`~/.config/github-copilot/apps.json`), Kimi (`~/.kimi-code/credentials/kimi-code.json`), Grok (`~/.grok/auth.json`), Kilo (`~/.local/share/kilo/auth.json`) | Reads the access token stored by the CLI and queries the vendor's official usage endpoint directly (read-only) | Held in memory for a single HTTPS request to the vendor |
 | **CLI Proxy API** | Any credential managed by CLI Proxy API | Queries the proxy's local management API (see [CLI Proxy API](#cli-proxy-api)) | Proxy management key only |
 
@@ -386,9 +386,9 @@ Every reading reports the quota windows (used percentage, window duration, reset
 
 ### Subprocess execution rules
 
-For collectors that invoke a local CLI (`codex`, `amp`, `kiro-cli`, `agy`), the helper enforces strict execution boundaries (`go/clirun.go`):
+For collectors that invoke a local CLI (`codex`, `amp`, `agy`), the helper enforces strict execution boundaries (`go/clirun.go`):
 
-- Binaries are resolved against a fixed list of known installation paths and standard package manager prefixes rather than trusting an arbitrary `PATH` entry first (`MON_AMP_BIN`, `MON_AGY_BIN`, `MON_CODEX_BIN`, and `MON_KIRO_BIN` override the path; an invalid override fails closed).
+- Binaries are resolved against a fixed list of known installation paths and standard package manager prefixes rather than trusting an arbitrary `PATH` entry first (`MON_AMP_BIN`, `MON_AGY_BIN` and `MON_CODEX_BIN` override the path; an invalid override fails closed).
 - World-writable binaries and parent directories are refused.
 - Subprocesses run with `stdin` connected to `/dev/null`, a strict execution timeout, bounded output buffers, and a minimal environment.
 - Error messages never echo the executable file path, preventing local OS usernames in home directory paths from appearing in published error states.
@@ -558,7 +558,7 @@ subnsub-helper autoupdate on|off
 
 ## Coding-agent sessions
 
-When `--console` is enabled, the dashboard can search and read local transcripts from **Claude Code, Codex, Cursor, Grok, Kiro, and Amp** on demand (`go/sessions.go`, `go/sessionsread.go`). Transcripts are scanned directly in place — no background indexer daemon is started, no database is built, and only matching redacted snippets or requested message pages leave the machine:
+When `--console` is enabled, the dashboard can search and read local transcripts from **Claude Code, Codex, Cursor, Grok, and Amp** on demand (`go/sessions.go`, `go/sessionsread.go`). Transcripts are scanned directly in place — no background indexer daemon is started, no database is built, and only matching redacted snippets or requested message pages leave the machine:
 
 ```sh
 subnsub-helper sessions search <query>
@@ -834,7 +834,7 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 | `MON_TOKENS` | Set `off` to disable reporting coding-agent token counts |
 | `MON_CPA_URL`, `MON_CPA_KEY` | CLI Proxy API management base URL and secret key |
 | `MON_COPILOT_TOKEN`, `MON_GROK_TOKEN`, `MON_KILO_TOKEN`, `MON_KIMI_TOKEN` | Provide a vendor token via environment instead of reading the CLI's file |
-| `MON_AMP_BIN`, `MON_AGY_BIN`, `MON_CODEX_BIN`, `MON_KIRO_BIN` | Explicit absolute path to the respective vendor CLI binary |
+| `MON_AMP_BIN`, `MON_AGY_BIN`, `MON_CODEX_BIN` | Explicit absolute path to the respective vendor CLI binary |
 | `MON_AUTOSTART` | Set `off` on OpenWrt to prevent creating `/etc/init.d/subnsub-helper` |
 | `MON_DNS` | Android: comma-separated DNS resolver IPs when the system resolver is restricted |
 | `MON_PUBKEY`, `MON_PASSKEY`, `MON_JOIN`, `MON_RELAY`, `MON_BASE`, `MON_BINDIR` | Used by `install.sh` during installation |
