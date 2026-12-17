@@ -30,8 +30,8 @@ package main
 //   - Grok Build's own installer: ~/.grok/bin/grok-<version>;
 //   - uv and pipx: the tool's venv holds <dist>-<version>.dist-info.
 //
-// A program that keeps no version beside it — Amp's, Kiro's and Antigravity's
-// own installers drop a bare binary, and each keeps itself current — is
+// A program that keeps no version beside it — Amp's and Antigravity's own
+// installers drop a bare binary, and each keeps itself current — is
 // reported as installed with no version, which the page says as such rather
 // than guessing.
 //
@@ -109,7 +109,6 @@ var cliTools = []cliTool{
 		extra:  func(home string) []string { return []string{filepath.Join(home, ".grok", "bin", "grok")} },
 		native: grokNativeVersion},
 	{id: "kilo", names: []string{"kilo", "kilocode"}, npm: "@kilocode/cli"},
-	{id: "kiro", names: []string{"kiro-cli"}, env: kiroBinEnv},
 }
 
 const (

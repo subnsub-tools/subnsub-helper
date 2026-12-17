@@ -65,7 +65,7 @@ package main
 //	antigravity
 //	         the reading's own Account: the address `agy login --status`
 //	         prints (antigravity.go agyAccount)
-//	kiro, the operator's own commands
+//	the operator's own commands
 //	         nothing this build can read; no key
 //
 // Every reader is bounded, opens nothing but a regular file, and decodes

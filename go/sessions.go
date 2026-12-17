@@ -223,9 +223,9 @@ func sessCompile(pat string) (*regexp.Regexp, error) {
 }
 
 // When one message was written, in RFC3339, or "" when the transcript does
-// not say. Three spellings, because the tools genuinely disagree: a top-level
+// not say. Two spellings, because the tools genuinely disagree: a top-level
 // `timestamp` string (claude, codex), unix MILLISECONDS under the message's
-// own meta (amp), unix SECONDS under a nested one (kiro).
+// own meta (amp).
 //
 // Without this every hit in a session shares the FILE's mtime, which for a
 // thread spanning months puts every message in it at the same minute — the one
@@ -240,13 +240,6 @@ func sessMsgTime(raw map[string]any) string {
 	if meta, ok := raw["meta"].(map[string]any); ok {
 		if ms, ok := meta["sentAt"].(float64); ok {
 			return sessEpoch(ms / 1000)
-		}
-	}
-	if data, ok := raw["data"].(map[string]any); ok {
-		if meta, ok := data["meta"].(map[string]any); ok {
-			if s, ok := meta["timestamp"].(float64); ok {
-				return sessEpoch(s)
-			}
 		}
 	}
 	return ""
@@ -268,17 +261,6 @@ func sessEpoch(sec float64) string {
 // many kilobytes that mentions nearly every word a person might search for; a
 // search that counted it would return every session that tool ever opened, for
 // almost any query.
-// The {kind, data} kinds that hold a tool's plumbing rather than anything
-// said. Named rather than inferred: the format's whole point is that `kind`
-// says what `data` is, so the honest reading is to believe it.
-func sessPlumbingKind(kind string) bool {
-	switch kind {
-	case "toolUse", "toolResult":
-		return true
-	}
-	return false
-}
-
 func sessIsSystem(m map[string]any) bool {
 	if t, _ := m["type"].(string); t == "system" {
 		return true
@@ -973,12 +955,6 @@ func sessCapRunes(s string, n int) string {
 // base64 payloads under other names — is structure to walk through, not text
 // to quote. Keys are visited in sorted order so the same line always yields
 // the same joined text, which is what keeps snippets stable between runs.
-//
-// `data` is the awkward one and is why this looks at a sibling: Kiro writes
-// every piece of a message as {kind, data}, where data is the text when kind
-// says "text" and a nest of tool plumbing when it says anything else. Reading
-// it by key alone would either miss every Kiro message or quote every tool
-// argument as if somebody had said it.
 func sessCollectText(v any, depth int, out *[]string) {
 	if depth > sessMaxDepth {
 		return
@@ -990,23 +966,9 @@ func sessCollectText(v any, depth int, out *[]string) {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		kind, _ := t["kind"].(string)
 		for _, k := range keys {
 			val := t[k]
 			switch k {
-			case "data":
-				if s, ok := val.(string); ok {
-					if kind == "text" && s != "" {
-						*out = append(*out, s)
-					}
-				} else if !sessPlumbingKind(kind) {
-					// Walked only when the kind does not already say this is
-					// machinery. A tool call's arguments really do contain keys
-					// called `text` and `content` — an editor's replacement
-					// string, a fetch's prompt — and quoting those would answer
-					// searches with things nobody said.
-					sessCollectText(val, depth+1, out)
-				}
 			case "text", "thinking":
 				if s, ok := val.(string); ok && s != "" {
 					*out = append(*out, s)

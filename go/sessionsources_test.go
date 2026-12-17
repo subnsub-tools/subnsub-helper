@@ -38,17 +38,6 @@ func grokLine(kind, text string) string {
 	return string(b)
 }
 
-func kiroLine(kind, text string) string {
-	b, _ := json.Marshal(map[string]any{
-		"version": "v1", "kind": kind,
-		"data": map[string]any{
-			"message_id": "m",
-			"content":    []any{map[string]any{"kind": "text", "data": text}},
-		},
-	})
-	return string(b)
-}
-
 func ampDoc(t *testing.T, cwd string, texts ...string) string {
 	t.Helper()
 	msgs := make([]any, 0, len(texts))
@@ -106,12 +95,6 @@ func sessNewWorld(t *testing.T) (base string, sources []sessSource) {
 	sessWrite(t, filepath.Join(grok, "%2Fhome%2Ftester%2Fwidgets", "prompt_history.jsonl"), old,
 		`{"timestamp":"2026-08-01T12:00:00Z","prompt":"grok was asked about the kettle"}`)
 
-	kiro := filepath.Join(base, "kiro-cli")
-	sessWrite(t, filepath.Join(kiro, "33333333-2222-3333-4444-555555555555.jsonl"), old,
-		kiroLine("Prompt", "kiro heard about the kettle"))
-	side, _ := json.Marshal(map[string]any{"session_id": "x", "cwd": "/home/tester/widgets"})
-	sessWrite(t, filepath.Join(kiro, "33333333-2222-3333-4444-555555555555.json"), old, string(side))
-
 	amp := filepath.Join(base, "amp-threads")
 	sessWrite(t, filepath.Join(amp, "T-44444444-2222-3333-4444-555555555555.json"), old,
 		ampDoc(t, "/home/tester/widgets", "amp was told the kettle boiled", "amp agreed"))
@@ -143,7 +126,6 @@ func sessNewWorld(t *testing.T) (base string, sources []sessSource) {
 				}
 				return sessUnescapePath(p[0])
 			}},
-		{agent: "kiro", root: kiro, match: sessSuffixMatch(".jsonl"), cwd: sessKiroCwd},
 		{agent: "amp", root: amp,
 			match: func(rel string) bool {
 				n := filepath.Base(rel)
@@ -167,7 +149,7 @@ func TestEveryNewToolIsSearchable(t *testing.T) {
 	for _, m := range rep.Matches {
 		seen[m.Agent]++
 	}
-	for _, want := range []string{"cursor", "grok", "kiro", "amp"} {
+	for _, want := range []string{"cursor", "grok", "amp"} {
 		if seen[want] == 0 {
 			t.Errorf("no hit from %s: %+v", want, rep.Matches)
 		}
@@ -366,31 +348,6 @@ func TestADifferentThreadAtTheSamePathStartsOver(t *testing.T) {
 	}
 }
 
-func TestKiroTextLivesUnderDataNotText(t *testing.T) {
-	var out []string
-	var m map[string]any
-	if err := json.Unmarshal([]byte(kiroLine("Prompt", "hello there")), &m); err != nil {
-		t.Fatal(err)
-	}
-	sessCollectText(m, 0, &out)
-	if strings.Join(out, "|") != "hello there" {
-		t.Fatalf("collected %q", out)
-	}
-	// A `data` that is NOT text must stay plumbing — otherwise every tool
-	// argument reads as something somebody said.
-	var tool map[string]any
-	if err := json.Unmarshal([]byte(
-		`{"kind":"AssistantMessage","data":{"content":[{"kind":"toolUse","data":{"name":"web_fetch","url":"http://x"}}]}}`,
-	), &tool); err != nil {
-		t.Fatal(err)
-	}
-	out = nil
-	sessCollectText(tool, 0, &out)
-	if len(out) != 0 {
-		t.Fatalf("tool plumbing was quoted as text: %q", out)
-	}
-}
-
 func TestCursorTitleIsWhatWasTypedNotTheWrapper(t *testing.T) {
 	_, sources := sessNewWorld(t)
 	rep := sessionsRecent(sources, 20, sessFilter{}, time.Now().Add(sessBudget))
@@ -455,57 +412,7 @@ func TestPercentDecodingIsForFilenamesNotURLs(t *testing.T) {
 	}
 }
 
-func TestASourceCannotBeReadOutsideItsTree(t *testing.T) {
-	// The oldest promise in this file, re-made for the sidecar read the new
-	// sources brought in: a sidecar that points out of the tree is not read.
-	base := t.TempDir()
-	root := filepath.Join(base, "kiro")
-	outside := filepath.Join(base, "outside.json")
-	sessWrite(t, filepath.Join(root, "a.jsonl"), time.Now(), kiroLine("Prompt", "hi"))
-	sessWrite(t, outside, time.Now(), `{"cwd":"/somewhere/else"}`)
-	if err := os.Symlink(outside, filepath.Join(root, "a.json")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	r, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	if got := sessKiroCwd(r, "a.jsonl"); got != "" {
-		t.Fatalf("a sidecar outside the tree was read: %q", got)
-	}
-}
-
 /* ── what the 2026-08-19 review turned up ─────────────────────────── */
-
-func TestToolPlumbingIsNotQuotedAsSomethingSaid(t *testing.T) {
-	// A tool call's arguments really do carry keys called `text` and
-	// `content`. The kind says the whole item is machinery, and that has to be
-	// believed before the keys inside it are read.
-	for _, line := range []string{
-		`{"kind":"toolUse","data":{"text":"needle","name":"edit"}}`,
-		`{"kind":"toolUse","data":{"input":{"content":"needle"}}}`,
-		`{"kind":"toolResult","data":{"content":[{"kind":"text","data":"needle"}]}}`,
-	} {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(line), &m); err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		sessCollectText(m, 0, &out)
-		if len(out) != 0 {
-			t.Errorf("%s collected %q", line, out)
-		}
-	}
-	// And the thing that IS text still comes through.
-	var m map[string]any
-	json.Unmarshal([]byte(kiroLine("Prompt", "needle")), &m)
-	var out []string
-	sessCollectText(m, 0, &out)
-	if strings.Join(out, "") != "needle" {
-		t.Errorf("real text lost: %q", out)
-	}
-}
 
 func TestFileURLBecomesAPath(t *testing.T) {
 	for in, want := range map[string]string{
@@ -535,8 +442,6 @@ func TestArchivedRowsOfPathShapedToolsCarryTheirProject(t *testing.T) {
 			"11111111-2222-3333-4444-555555555555.jsonl"), "widgets", "the kettle is boiling"},
 		{"grok", filepath.Join(base, "grok-sessions", "%2Fhome%2Ftester%2Fwidgets",
 			"22222222-2222-3333-4444-555555555555", "chat_history.jsonl"), "widgets", "grok was asked about the kettle"},
-		{"kiro", filepath.Join(base, "kiro-cli",
-			"33333333-2222-3333-4444-555555555555.jsonl"), "widgets", "kiro heard about the kettle"},
 	} {
 		_, _, fs := syncScanOne(t, sources, c.path, st)
 		if fs.Proj != c.project {
@@ -554,7 +459,8 @@ func TestAFullyReadTranscriptStillLearnsItsProject(t *testing.T) {
 	// once and never appended to again would otherwise keep an empty project
 	// for as long as it existed.
 	base, sources := sessNewWorld(t)
-	path := filepath.Join(base, "kiro-cli", "33333333-2222-3333-4444-555555555555.jsonl")
+	path := filepath.Join(base, "grok-sessions", "%2Fhome%2Ftester%2Fwidgets",
+		"22222222-2222-3333-4444-555555555555", "chat_history.jsonl")
 	st := syncTestState()
 	b, _, fs := syncScanOne(t, sources, path, st)
 	if b == nil {

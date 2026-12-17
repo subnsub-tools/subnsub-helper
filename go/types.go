@@ -454,9 +454,6 @@ var collectors = []struct {
 	{"kimi", func() Provider { return collectLocalOr("kimi", collectKimi) }},
 	{"grok", func() Provider { return collectLocalOr("grok", collectGrok) }},
 	{"kilo", collectKilo},
-	// CLI subprocesses last: they are the heaviest, and concurrency means
-	// their cost is hidden behind the network collectors rather than added.
-	{"kiro", collectKiro},
 }
 
 const codexBarReferenceCommit = "7749f7b94ae8f1b84b9ffb2046643cec810f4078"
@@ -477,7 +474,6 @@ var codexBarReferenceRoles = map[string]string{
 	"kimi":        "protocol-reference",
 	"grok":        "parser-reference",
 	"kilo":        "parser-reference",
-	"kiro":        "parser-reference",
 }
 
 func collectorProvenance(providerID, method string) *CollectorProvenance {

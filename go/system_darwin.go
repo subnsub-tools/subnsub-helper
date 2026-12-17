@@ -24,8 +24,8 @@ package main
 // this file reported disk and nothing else and named the rest missing, on the
 // reasoning that a fabricated number is worse than an absent one. That
 // reasoning is still right; the conclusion drawn from it was too broad.
-// Running a subprocess is not a new capability here — the Amp and Kiro
-// collectors have always done it — and these five are Apple's, on
+// Running a subprocess is not a new capability here — the Amp collector
+// has always done it — and these five are Apple's, on
 // the read-only system volume, addressed by absolute path, handed a
 // four-variable environment, bounded, deadlined, and parsed by something that
 // refuses everything it does not fully recognise (see macstats.go). The bar

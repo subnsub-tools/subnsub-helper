@@ -2,8 +2,7 @@ package main
 
 // Shared plumbing for the CLI-rung collectors that came after Amp. Amp wrote
 // the rules (amp.go's header tells the whole story); this file is those rules
-// with the Amp-specific names factored out, so Kiro does not re-learn
-// them:
+// with the Amp-specific names factored out:
 //
 //   - the binary comes from a fixed list of absolute paths or an explicit
 //     override, never from PATH;
@@ -99,21 +98,6 @@ func vendorEnv(envPrefixes []string) []string {
 		}
 	}
 	return env
-}
-
-// Run one vendor CLI to completion. Returns its text output, whether it
-// exited non-zero, and an error only when there is nothing usable to parse.
-// `envPrefixes` names the vendor's own variable families to pass through, on
-// top of the shared allowlist (ampEnvKeys — the list is not Amp-specific,
-// only its name is).
-func runVendorCLI(bin string, args []string, envPrefixes []string, deadline time.Duration) (string, bool, error) {
-	return runVendorCLIEnv(bin, args, vendorEnv(envPrefixes), deadline)
-}
-
-// The same run with an environment the caller built — vendorEnv plus what
-// one CLI needs on top (Antigravity's browser stubs, antigravity.go).
-func runVendorCLIEnv(bin string, args []string, env []string, deadline time.Duration) (string, bool, error) {
-	return runVendorCLIWith(bin, args, env, deadline, false)
 }
 
 // The same run for a CLI that starts children of its own — agy boots a

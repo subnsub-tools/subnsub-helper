@@ -474,15 +474,6 @@ func sessRole(raw map[string]any) string {
 	if r, _ := raw["role"].(string); r == "user" || r == "assistant" {
 		return r
 	}
-	// Kiro names the KIND of message instead of who sent it.
-	switch k, _ := raw["kind"].(string); k {
-	case "Prompt":
-		return "user"
-	case "AssistantMessage":
-		return "assistant"
-	case "ToolResults":
-		return "tool"
-	}
 	return ""
 }
 

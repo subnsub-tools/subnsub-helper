@@ -86,7 +86,7 @@ func serve(port int) {
 		rc := http.NewResponseController(w)
 		for {
 			// Collect first, then arm the deadline: it bounds the WRITE, and
-			// a collection that runs a vendor's CLI (kiro-cli 30 s, agy 45 s)
+			// a collection that runs a vendor's CLI (agy 45 s)
 			// would otherwise spend the window before the first byte went out
 			// and close a healthy stream (direct.go's
 			// stream already orders it this way).

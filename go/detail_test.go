@@ -94,11 +94,11 @@ func TestDetailTextSplicesAndRefusesUnknownCodes(t *testing.T) {
 
 func TestFailWithFillsBothForms(t *testing.T) {
 	var p Provider
-	p.failWith("not-installed", "cli-missing", "kiro-cli")
-	if p.Error != "not-installed" || p.DetailCode != "cli-missing" || p.DetailArg != "kiro-cli" {
+	p.failWith("not-installed", "cli-missing", "amp")
+	if p.Error != "not-installed" || p.DetailCode != "cli-missing" || p.DetailArg != "amp" {
 		t.Fatalf("failWith left a field unset: %+v", p)
 	}
-	if p.Detail != "no usable kiro-cli command was found" {
+	if p.Detail != "no usable amp command was found" {
 		t.Errorf("sentence and code disagree: %q", p.Detail)
 	}
 	// No argument is a normal case, and must not leave a hole behind.

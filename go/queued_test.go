@@ -1,6 +1,6 @@
 package main
 
-// The 2026-08 additions still shipped, tested at the parse seam. Kiro and Grok also got
+// The 2026-08 additions still shipped, tested at the parse seam. Grok also got
 // a live run against the real CLI/endpoint on the machine this was built on;
 // these pin the shapes that live run cannot cover (older CLI vintages, the
 // protobuf scan, the tRPC fallbacks) and that a refactor could break quietly.
@@ -10,37 +10,7 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
-	"time"
 )
-
-// ── Kiro ──────────────────────────────────────────────────────────────────
-
-func TestKiroResetRollsMMDDForward(t *testing.T) {
-	// A bare MM/DD in the past rolls to next year; yyyy-MM-dd is taken as-is.
-	iso := kiroReset("2099-01-15")
-	if iso == nil {
-		t.Fatal("iso date should parse")
-	}
-	past := time.Now().AddDate(0, 0, -2)
-	mmdd := past.Format("01/02")
-	got := kiroReset(mmdd)
-	if got == nil {
-		t.Fatalf("MM/DD %q should parse", mmdd)
-	}
-	if *got <= float64(time.Now().Unix()) {
-		t.Fatal("a past MM/DD must roll forward to the future")
-	}
-}
-
-func TestKiroDisplayPlan(t *testing.T) {
-	for in, want := range map[string]string{
-		"KIRO FREE": "Kiro Free", "KIRO PRO": "Kiro Pro", "": "",
-	} {
-		if got := kiroDisplayPlan(in); got != want {
-			t.Errorf("kiroDisplayPlan(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
 
 // ── Kilo ──────────────────────────────────────────────────────────────────
 
@@ -371,91 +341,5 @@ func TestKiloFallbackTriesCentsAndMicro(t *testing.T) {
 	ctx = map[string]any{"balance_mUsd": 2_500_000.0}
 	if v, ok := kiloMoney(ctx, []string{"balanceCents"}, []string{"balance_mUsd"}, nil); !ok || v != 2.5 {
 		t.Fatalf("micro family: want 2.5, got %v ok=%v", v, ok)
-	}
-}
-
-// The credits window is the calendar month ending on the reset date
-// (CodexBar KiroStatusProbe / KiroProviderDescriptor, steipete/CodexBar@3386b0ad),
-// as long as that month really is: 31 days to Sep 1, 28 to Mar 31 of a
-// common year (Feb 31 is Feb 28), and none at all without a reset.
-func TestKiroWindowIsTheCalendarMonth(t *testing.T) {
-	days := func(from, to string) float64 {
-		a, _ := time.ParseInLocation("2006-01-02", from, time.Local)
-		b, _ := time.ParseInLocation("2006-01-02", to, time.Local)
-		return b.Sub(a).Minutes()
-	}
-	for _, c := range []struct{ reset, from string }{
-		{"2026-09-01", "2026-08-01"},
-		{"2026-03-31", "2026-02-28"},
-		{"2026-07-01", "2026-06-01"},
-		{"2026-01-15", "2025-12-15"},
-	} {
-		got := kiroMonthWindow(kiroReset(c.reset))
-		if got == nil || *got != days(c.from, c.reset) {
-			t.Errorf("%s: want the month from %s (%v min), got %v", c.reset, c.from, days(c.from, c.reset), got)
-		}
-	}
-	if kiroMonthWindow(nil) != nil {
-		t.Error("no reset, no window")
-	}
-	p := parseKiroUsage(Provider{ID: "kiro", Source: "cli"}, "Estimated Usage | resets on 2026-09-01 | KIRO FREE\nCredits (0.00 of 50 covered in plan)\n", false)
-	if len(p.Limits) != 1 || p.Limits[0].WindowMinutes == nil || *p.Limits[0].WindowMinutes != days("2026-08-01", "2026-09-01") ||
-		p.Limits[0].WindowLabel == nil || *p.Limits[0].WindowLabel != "plan" {
-		t.Errorf("the credits window carries its month: %+v", p.Limits)
-	}
-	p = parseKiroUsage(Provider{ID: "kiro", Source: "cli"}, "Plan: KIRO PRO MAX | 1 usage breakdowns\nCredits (0 of 5000 covered in plan)\n", false)
-	if len(p.Limits) != 1 || p.Limits[0].WindowMinutes != nil {
-		t.Errorf("no reset date, no window length: %+v", p.Limits)
-	}
-}
-
-func TestKiroMMDDRejectsImpossibleDates(t *testing.T) {
-	if kiroReset("02/31") != nil {
-		t.Fatal("02/31 normalises to March under time.Date and must be refused")
-	}
-	if kiroReset("13/01") != nil {
-		t.Fatal("month 13 must be refused")
-	}
-}
-
-// The newer CLI opens with a summary line; a managed plan may print nothing
-// else. The plan is the reading then — not a 0% gauge, not a failure
-// (CodexBar KiroStatusProbe, steipete/CodexBar@28b8dcbe8d).
-func TestKiroSummaryLineIsAPlanNotAGauge(t *testing.T) {
-	parse := func(out string) Provider {
-		return parseKiroUsage(Provider{ID: "kiro", Name: "Kiro", Source: "cli", CapturedAt: 1000}, out, false)
-	}
-	p := parse("\x1b[32mPlan: KIRO PRO MAX | 1 usage breakdowns\x1b[0m\n")
-	if !p.OK || len(p.Limits) != 0 || p.Credits != nil {
-		t.Fatalf("summary alone: %+v", p)
-	}
-	if p.PlanType == nil || *p.PlanType != "Kiro Pro Max" {
-		t.Errorf("plan stops at the pipe and is title-cased: %v", p.PlanType)
-	}
-	// With a credits line under it, the gauge is read as before.
-	p = parse("Plan: KIRO PRO MAX | 1 usage breakdowns\nCredits (0 of 5000 covered in plan)\n")
-	if !p.OK || len(p.Limits) != 1 || p.Limits[0].UsedPercent != 0 || p.Credits == nil || p.Credits.Balance != "5000 / 5000" {
-		t.Fatalf("summary with credits: %+v", p)
-	}
-	// "Credits used" under "Overages" is overage spend, not plan usage: a
-	// summary with only that still reads as plan-only; without a summary it
-	// is no reading at all.
-	p = parse("Plan: KIRO PRO MAX | 1 usage breakdowns\nOverages: Enabled  billed at $0.04 per request\nCredits used: 40.29\nEst. cost: $1.61 USD\n")
-	if !p.OK || len(p.Limits) != 0 || p.Credits != nil {
-		t.Fatalf("overage spend must not become the plan's usage: %+v", p)
-	}
-	p = parse("Overages: Enabled\nCredits used: 40.29\n")
-	if p.OK || p.DetailCode != "cli-nolines" {
-		t.Fatalf("overage spend alone is no reading: %+v", p)
-	}
-	// The older "Plan: Q Developer Pro" shape still names the plan, and the
-	// classic header still wins over both.
-	p = parse("Plan: Q Developer Pro\n████████ 40%\n")
-	if !p.OK || p.PlanType == nil || *p.PlanType != "Q Developer Pro" || len(p.Limits) != 1 {
-		t.Fatalf("plain plan line: %+v", p)
-	}
-	p = parse("Estimated Usage | resets on 2026-09-01 | KIRO FREE\nPlan: KIRO PRO MAX | 1 usage breakdowns\nCredits (0.00 of 50 covered in plan)\n")
-	if p.PlanType == nil || *p.PlanType != "Kiro Free" {
-		t.Fatalf("the header's plan wins: %+v", p)
 	}
 }

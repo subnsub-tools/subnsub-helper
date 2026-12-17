@@ -298,7 +298,7 @@ func TestStampAccountKeysUsesTheAccountThenTheReader(t *testing.T) {
 		{ID: "claude", OK: false, Error: "not-signed-in"},
 		{ID: "amp", AccountKey: "deadbeefcafe"},
 		{ID: customProviderPrefix + "bill", Account: "x"},
-		{ID: "kiro", OK: true},
+		{ID: "devin", OK: true},
 	}
 	stampAccountKeys(ps)
 	if ps[0].AccountKey != accountKey("codex", "acct_1") {
@@ -384,7 +384,7 @@ func TestStampAccountNames(t *testing.T) {
 		{ID: "codex", OK: true},
 		{ID: "claude", OK: true},
 		{ID: "claude@2", Account: "cpa@example.com", OK: true},
-		{ID: "kiro", OK: true},
+		{ID: "devin", OK: true},
 		{ID: customProviderPrefix + "bill"},
 	}
 	stampAccountKeys(ps)

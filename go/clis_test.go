@@ -26,7 +26,7 @@ func cliMachine(t *testing.T) (home, sys string) {
 	old := cliSystemDirs
 	cliSystemDirs = []string{filepath.Join(sys, "usr", "local", "bin"), filepath.Join(sys, "opt", "homebrew", "bin")}
 	t.Cleanup(func() { cliSystemDirs = old })
-	for _, k := range []string{"APPDATA", "VOLTA_HOME", codexBinEnv, ampBinEnv, agyBinEnv, kiroBinEnv, cliOffEnv} {
+	for _, k := range []string{"APPDATA", "VOLTA_HOME", codexBinEnv, ampBinEnv, agyBinEnv, cliOffEnv} {
 		t.Setenv(k, "")
 	}
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -122,9 +122,6 @@ func TestCLIsReadEachLayoutsOwnRecord(t *testing.T) {
 	cliLink(t, filepath.Join(kiloPkg, "bin", "kilo"), filepath.Join(home, ".npm-global", "bin", "kilo"))
 	cliLink(t, filepath.Join(kiloPkg, "bin", "kilo"), filepath.Join(home, ".npm-global", "bin", "kilocode"))
 
-	// Kiro's installer: a bare binary in ~/.local/bin.
-	cliProgram(t, filepath.Join(home, ".local", "bin", "kiro-cli"), mark)
-
 	got := scanCLIs(home)
 	want := map[string][]CLI{
 		"codex":  {{ID: "codex", Version: "0.153.3", Source: "nvm", Node: "22.19.0"}},
@@ -133,7 +130,6 @@ func TestCLIsReadEachLayoutsOwnRecord(t *testing.T) {
 		"grok":   {{ID: "grok", Version: "1.0.62", Source: "native"}},
 		"kimi":   {{ID: "kimi", Version: "1.52.0", Source: "uv"}},
 		"kilo":   {{ID: "kilo", Version: "7.8.12", Source: "npm"}},
-		"kiro":   {{ID: "kiro", Source: "native"}},
 	}
 	for id, w := range want {
 		g := cliOf(got, id)
@@ -300,14 +296,14 @@ func TestCLISnapshotHeldAndSwitchedOff(t *testing.T) {
 	if got := cliSnapshot(); len(got) != 0 {
 		t.Fatalf("an empty machine says nothing: %+v", got)
 	}
-	cliProgram(t, filepath.Join(home, ".local", "bin", "kiro-cli"), filepath.Join(t.TempDir(), "ran"))
+	cliProgram(t, filepath.Join(home, ".local", "bin", "agy"), filepath.Join(t.TempDir(), "ran"))
 	if got := cliSnapshot(); len(got) != 0 {
 		t.Fatalf("one look stands for %v: %+v", cliEvery, got)
 	}
 	cliMem.Lock()
 	cliMem.at = time.Now().Add(-cliEvery - time.Second)
 	cliMem.Unlock()
-	if got := cliSnapshot(); len(got) != 1 || got[0].ID != "kiro" {
+	if got := cliSnapshot(); len(got) != 1 || got[0].ID != "antigravity" {
 		t.Fatalf("an old look is taken again: %+v", got)
 	}
 	t.Setenv(cliOffEnv, "off")

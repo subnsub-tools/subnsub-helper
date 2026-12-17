@@ -189,14 +189,13 @@ func TestPatternLengthIsCountedInCharactersNotBytes(t *testing.T) {
 }
 
 func TestAMessageKeepsItsOwnClockWhereverItIsWritten(t *testing.T) {
-	// Three spellings, because the tools disagree. Without all three, every
+	// Two spellings, because the tools disagree. Without both, every
 	// hit in a session shares the file's mtime — for a thread spanning months
 	// that puts every message at the one minute it last moved.
 	at := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
 	for name, line := range map[string]string{
 		"claude/codex, a top-level string": `{"timestamp":"2026-08-01T09:00:00Z","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}`,
 		"amp, unix milliseconds":           `{"role":"user","meta":{"sentAt":1785574800000},"content":[{"type":"text","text":"hi"}]}`,
-		"kiro, unix seconds":               `{"kind":"Prompt","data":{"meta":{"timestamp":1785574800},"content":[{"kind":"text","data":"hi"}]}}`,
 	} {
 		m, _, ok := sessParseMsg([]byte(line), 1)
 		if !ok {
@@ -212,7 +211,7 @@ func TestAMessageKeepsItsOwnClockWhereverItIsWritten(t *testing.T) {
 	// a listing sorts by this column.
 	for _, line := range []string{
 		`{"role":"user","meta":{"sentAt":3},"content":[{"type":"text","text":"hi"}]}`,
-		`{"kind":"Prompt","data":{"meta":{"timestamp":99999999999},"content":[{"kind":"text","data":"hi"}]}}`,
+		`{"role":"user","meta":{"sentAt":99999999999999999},"content":[{"type":"text","text":"hi"}]}`,
 		`{"role":"user","meta":{"sentAt":"yesterday"},"content":[{"type":"text","text":"hi"}]}`,
 	} {
 		if m, _, ok := sessParseMsg([]byte(line), 1); ok && m.Time != "" {

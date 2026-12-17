@@ -9,7 +9,7 @@ package main
 // file. Every tool added since disagrees with at least one of those. Grok names
 // every transcript chat_history.jsonl and puts the session id on the directory
 // above it. Cursor and Grok both record the working directory in the PATH
-// rather than in the file. Kiro writes it into a sidecar. Amp does not write
+// rather than in the file. Amp does not write
 // lines at all — a thread is one pretty-printed JSON document.
 //
 // So a source is now the tool's name, its tree, and up to four small hooks for
@@ -147,14 +147,6 @@ func sessSources() []sessSource {
 			},
 		},
 		{
-			// One transcript per session, with everything else about it —
-			// including the working directory — in a .json of the same stem.
-			agent: "kiro",
-			root:  filepath.Join(home, ".kiro", "sessions", "cli"),
-			match: sessSuffixMatch(".jsonl"),
-			cwd:   sessKiroCwd,
-		},
-		{
 			// A thread is one pretty-printed JSON document, so this is the one
 			// source with a `doc` hook. XDG first because that is what Amp
 			// itself honours.
@@ -254,30 +246,6 @@ func sessCursorCwd(home string) func(*os.Root, string) string {
 		}
 		return name
 	}
-}
-
-// Kiro keeps the working directory in a sidecar of the same stem. The read
-// goes through the transcript's own root, so a sidecar that has been replaced
-// by a link out of the tree is refused exactly like a transcript would be.
-func sessKiroCwd(root *os.Root, rel string) string {
-	if root == nil {
-		return ""
-	}
-	side := strings.TrimSuffix(rel, filepath.Ext(rel)) + ".json"
-	if side == rel {
-		return ""
-	}
-	b, ok := sessReadCapped(root, side, 1<<20)
-	if !ok {
-		return ""
-	}
-	var meta struct {
-		Cwd string `json:"cwd"`
-	}
-	if json.Unmarshal(b, &meta) != nil {
-		return ""
-	}
-	return meta.Cwd
 }
 
 // One Amp thread. The messages are the document's own list, left raw so the
