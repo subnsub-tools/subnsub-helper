@@ -1058,7 +1058,13 @@ func TestMusicBrowseAndAddDir(t *testing.T) {
 		t.Fatalf("home: %+v", home)
 	}
 	music := browse(f.music)
-	if strings.Join(music.Dirs, ",") != "Band,Other" || music.Shared != "" {
+	// Where links are not looked through ahead (a Mac), one is listed as a
+	// folder and looked at when it is opened (musicBrowse).
+	wantDirs := "Band,Other"
+	if !musicLookAhead {
+		wantDirs = "Band,escape.mp3,Other"
+	}
+	if strings.Join(music.Dirs, ",") != wantDirs || music.Shared != "" {
 		t.Fatalf("hidden and NAS folders are not listed, and nothing is shared yet: %+v", music)
 	}
 	album := browse(filepath.Join(f.music, "Band", "Album"))

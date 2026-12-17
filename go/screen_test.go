@@ -67,6 +67,7 @@ func closedPort(t *testing.T) string {
 }
 
 func TestScreenOpenGates(t *testing.T) {
+	screenNeedsNoOut(t)
 	peer := key.NewNode().Public()
 	addr, _ := fakeVNC(t, "RFB 003.008\n")
 	hub := newScreenHub()
@@ -131,6 +132,7 @@ func TestScreenAddrs(t *testing.T) {
 
 // A session whose page has gone quiet, or once the console is off, is ended.
 func TestScreenSweep(t *testing.T) {
+	screenNeedsNoOut(t)
 	t.Setenv(consoleEnvVar, "1")
 	addr, gone := fakeVNC(t, "RFB 003.008\n")
 	hub := newScreenHub()
@@ -167,6 +169,7 @@ func TestScreenSweep(t *testing.T) {
 // The streams as the page uses them, for the peer that opened the session and
 // nobody else; one reader, and the session over when that reader lets go.
 func TestScreenStreamsOverTheHandler(t *testing.T) {
+	screenNeedsNoOut(t)
 	scratchHome(t)
 	t.Setenv(consoleEnvVar, "1")
 	owner, other := key.NewNode().Public(), key.NewNode().Public()
@@ -290,6 +293,7 @@ func TestScreenStreamsOverTheHandler(t *testing.T) {
 
 // A reader that goes away takes the session with it: VNC cannot resume.
 func TestScreenReaderGoneEndsSession(t *testing.T) {
+	screenNeedsNoOut(t)
 	scratchHome(t)
 	t.Setenv(consoleEnvVar, "1")
 	owner := key.NewNode().Public()
@@ -349,6 +353,19 @@ func TestScreenNotOnTheMailbox(t *testing.T) {
 }
 
 // A Mac's screen is shown only where out is installed.
+// screenNeedsNoOut runs a test as a machine where out does not run, so the
+// screen needs none: these tests are about VNC, and on a Mac without out
+// installed every one of them was refused before it began (no-out; seen the
+// first time the tests ran on a Mac, 2026-12-18). TestScreenOnAMac is the
+// one about out.
+func screenNeedsNoOut(t *testing.T) {
+	t.Helper()
+	was := putSupported
+	putSupported = false
+	putReset()
+	t.Cleanup(func() { putSupported = was; putReset() })
+}
+
 func TestScreenOnAMac(t *testing.T) {
 	t.Setenv(consoleEnvVar, "1")
 	home := t.TempDir()

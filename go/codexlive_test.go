@@ -534,3 +534,25 @@ func TestCodexLiveReadsTheMonthlyCreditPool(t *testing.T) {
 		}
 	}
 }
+
+// A sign-in the vendor refuses is not a reason to read the log: the CLI ran,
+// and the log's figure is from before the sign-in went. Any other refusal
+// still falls back.
+func TestCodexSignedOutDoesNotReadTheLog(t *testing.T) {
+	home := testHome(t)
+	writeRollout(t, home)
+	fakeCodexBinary(t, `{"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; body={\"error\":{\"code\":\"token_revoked\"}}"}}`)
+	resetCodexLiveCache(t)
+	t.Cleanup(func() { resetCodexLiveCache(t) })
+	p := collectCodex()
+	if p.OK || p.Error != "token-expired" || p.Source != "cli" || len(p.Limits) != 0 {
+		t.Fatalf("a refused sign-in must fail as one, without the log's figure: %+v", p)
+	}
+
+	fakeCodexBinary(t, `{"id":2,"error":{"code":-32603,"message":"internal error"}}`)
+	resetCodexLiveCache(t)
+	p = collectCodex()
+	if !p.OK || p.Source != "local-log" {
+		t.Fatalf("another refusal still reads the log: %+v", p)
+	}
+}

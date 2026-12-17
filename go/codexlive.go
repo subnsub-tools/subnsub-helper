@@ -39,10 +39,17 @@ package main
 // this comment.
 //
 // Upstream marks the app-server experimental, so this is a PREFERENCE and never
-// a requirement. No binary, a protocol that moved, a machine that is signed out
-// — every one of them falls through to the log scan, which is unchanged. The
-// fallback is not decoration: on a box with no Codex binary in a place this is
-// willing to run from, it is the only leg there is.
+// a requirement. No binary, a protocol that moved — each falls through to the
+// log scan, which is unchanged. The fallback is not decoration: on a box with
+// no Codex binary in a place this is willing to run from, it is the only leg
+// there is.
+//
+// A sign-in the vendor refuses is not one of them (2026.12.18.1). The CLI ran
+// and said so, and the log then holds only what the account read before its
+// sign-in went: seen 2026-12-17, a machine whose refresh token was revoked
+// went on showing the log's figure as if it were the account's. That reading
+// fails as every other vendor's does (token-expired), and the log is left
+// alone until the CLI can ask again.
 
 import (
 	"bufio"
@@ -54,6 +61,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -270,6 +278,8 @@ var (
 	errCodexTimeout  = errors.New("app-server timed out")
 	errCodexProtocol = errors.New("app-server answered in an unknown shape")
 	errCodexRefused  = errors.New("app-server refused the request")
+	// The request reached the vendor and the account's sign-in was refused.
+	errCodexSignedOut = errors.New("the account's sign-in was refused")
 )
 
 // Where the Codex CLI is allowed to be.
@@ -413,6 +423,11 @@ func codexEnv(bin string) []string {
 // else is holding the pipe open. Closing stdin then gives the grandchild the
 // EOF a stdio server shuts down on, which is what actually collects it —
 // killing Node alone would leave it running.
+// What the app-server's error says when the vendor refused the account's
+// sign-in, as it was seen (2026-12-17: `... failed: 401 Unauthorized; ...
+// "code": "token_revoked"`) and as the CLI words the same thing elsewhere.
+var codexSignedOutRE = regexp.MustCompile(`(?i)401 unauthorized|token_revoked|token_expired|invalidated oauth token|not logged in|not signed in|sign in again`)
+
 func codexAskRateLimits(bin string) (*codexLiveResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), codexRPCTimeout)
 	defer cancel()
@@ -520,6 +535,10 @@ func codexAskRateLimits(bin string) (*codexLiveResult, error) {
 				// Deliberately not quoting it. This travels to the relay and is
 				// published, and an error from somebody's account endpoint is
 				// the last thing that should be repeated verbatim on a page.
+				// Read for one thing only: whether it is the sign-in.
+				if codexSignedOutRE.Match(m.Error) {
+					return nil, errCodexSignedOut
+				}
 				return nil, errCodexRefused
 			}
 			if len(m.Result) == 0 {
@@ -758,6 +777,8 @@ func codexLiveFetch() Provider {
 		switch err {
 		case errCodexTimeout:
 			p.failWith("unreachable", "cli-timeout", "codex app-server")
+		case errCodexSignedOut:
+			p.failWith("token-expired", "cli-signin", "codex login")
 		case errCodexRefused:
 			p.failWith("cli-failed", "cli-exit", "codex app-server")
 		case errCodexProtocol:
@@ -846,6 +867,11 @@ func collectCodex() Provider {
 func collectCodexQuota() Provider {
 	live := codexLiveCache.collect(codexLiveFetch)
 	if !live.OK {
+		if live.Error == "token-expired" {
+			// The CLI ran and the vendor refused the sign-in: the log's
+			// figure is from before that, and is nobody's reading now.
+			return live
+		}
 		return collectCodexLog()
 	}
 	if live.RecordedAt != nil {

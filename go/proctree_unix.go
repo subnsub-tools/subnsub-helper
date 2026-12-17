@@ -41,8 +41,24 @@ func killProcessTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	if pgid, err := syscall.Getpgid(cmd.Process.Pid); err == nil && pgid == cmd.Process.Pid {
+	pid := cmd.Process.Pid
+	pgid, err := syscall.Getpgid(pid)
+	if err == nil && pgid == pid {
 		if syscall.Kill(-pgid, syscall.SIGKILL) == nil {
+			return
+		}
+	}
+	// macOS cannot say the group of a child that has ended and has not been
+	// waited for (ESRCH), where Linux still can. That is the usual state
+	// here: the deadline that brings this call also has the runtime kill the
+	// child (exec.CommandContext), and whichever comes first wins. Seen on a
+	// Mac 2026-12-18: the child was gone, the group could not be asked, the
+	// one process was "killed" again and what it had started ran on. The
+	// group is the child's own all the same — setProcessGroup asked for it
+	// and Start fails when that is refused — and its number cannot have been
+	// handed to anything else while the child is not yet reaped.
+	if err == syscall.ESRCH && cmd.ProcessState == nil && cmd.SysProcAttr != nil && cmd.SysProcAttr.Setpgid {
+		if syscall.Kill(-pid, syscall.SIGKILL) == nil {
 			return
 		}
 	}
