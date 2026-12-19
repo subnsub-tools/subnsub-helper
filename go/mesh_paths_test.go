@@ -51,7 +51,7 @@ func TestMeshPathsTo(t *testing.T) {
 		"mid": {"far": leg(92, 40, 0, 2), "hop": leg(96, 20, 0, 1)},
 		"hop": {"mid": leg(96, 20, 0, 1), "far": leg(20, 350, 6, 50)},
 	}
-	got := meshPathsTo("far", mine, far)
+	got := meshPathsTo("far", mine, far, meshPathsMost)
 	if len(got) != 3 {
 		t.Fatalf("%d paths: %+v", len(got), got)
 	}
@@ -66,10 +66,10 @@ func TestMeshPathsTo(t *testing.T) {
 	}
 	// A computer that has said nothing gives no path; none goes through the
 	// destination or back through itself.
-	if got := meshPathsTo("alone", mine, far); len(got) != 0 {
+	if got := meshPathsTo("alone", mine, far, meshPathsMost); len(got) != 0 {
 		t.Fatalf("to a computer nobody reported: %+v", got)
 	}
-	for _, p := range meshPathsTo("mid", mine, far) {
+	for _, p := range meshPathsTo("mid", mine, far, meshPathsMost) {
 		if strings.Contains(strings.Join(p.Via, ">"), "mid") {
 			t.Fatalf("through the destination: %+v", p)
 		}
@@ -133,7 +133,15 @@ func TestMeshQualityAnswerCarriesPaths(t *testing.T) {
 	meshFar.m = map[string]meshFarView{"mid": {at: time.Now(), links: map[string]meshScore{"far": leg(92, 40, 0, 2)}}}
 	meshFar.Unlock()
 	t.Cleanup(func() { meshFar.Lock(); meshFar.m = nil; meshFar.Unlock() })
-	meshPathsFill(links, time.Now())
+	// A computer that has not said it carries gives no path.
+	meshPathsFill(links, time.Now(), meshPathsMost)
+	if len(links[0].Paths) != 0 {
+		t.Fatalf("through a computer that does not carry: %+v", links[0].Paths)
+	}
+	meshFar.Lock()
+	meshFar.m["mid"] = meshFarView{at: time.Now(), carries: true, links: map[string]meshScore{"far": leg(92, 40, 0, 2)}}
+	meshFar.Unlock()
+	meshPathsFill(links, time.Now(), meshPathsMost)
 	if len(links[0].Paths) != 1 || !links[0].Paths[0].Better || links[0].Paths[0].Via[0] != "mid" {
 		t.Fatalf("far: %+v", links[0].Paths)
 	}
@@ -197,12 +205,12 @@ func TestMeshPathsOrderIsTheSameEveryTime(t *testing.T) {
 			}
 		}
 	}
-	first := meshPathsTo("dst", mine, far)
+	first := meshPathsTo("dst", mine, far, meshPathsMost)
 	if len(first) != 3 || cap(first) != 3 || first[0].Via[0] != "c1" || first[2].Via[0] != "c3" {
 		t.Fatalf("%+v (cap %d)", first, cap(first))
 	}
 	for i := 0; i < 30; i++ {
-		again := meshPathsTo("dst", mine, far)
+		again := meshPathsTo("dst", mine, far, meshPathsMost)
 		for j := range again {
 			if strings.Join(again[j].Via, ">") != strings.Join(first[j].Via, ">") {
 				t.Fatalf("order changed: %+v then %+v", first, again)

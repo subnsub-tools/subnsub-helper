@@ -244,13 +244,19 @@ func meshLocalOpen(c net.Conn, r *bufio.Reader, ask meshAskLocal) {
 	}
 	defer meshStreamEnd()
 	// With no road named, the one the page chose for that computer.
-	via := ask.Via
-	if len(via) == 0 && !ask.Direct {
-		if d, ok := meshPeerByAgent(ask.Agent); ok && d.live() {
-			via = d.Via
-		}
+	via, auto := ask.Via, false
+	d, held := meshPeerByAgent(ask.Agent)
+	if len(via) == 0 && !ask.Direct && held && d.live() {
+		via, auto = meshRouteFor(d)
 	}
-	o, code := meshOpen(ask.Agent, via, ask.Svc)
+	var o *meshOpened
+	var code string
+	if auto && meshSvcOpens(ask.Svc) {
+		// The road the scores chose; straight there if it does not open.
+		o, code, via = meshOpenRouted(d, via, true, meshSvcAsk{Svc: ask.Svc})
+	} else {
+		o, code = meshOpen(ask.Agent, via, ask.Svc)
+	}
 	if code != "" {
 		fail(code)
 		return
@@ -610,7 +616,7 @@ func runCarryCLI(args []string) int {
 		if meshCarryOn() {
 			fmt.Println("on: this machine carries connections between your other computers, for those the Monitor page lets ask")
 		} else {
-			fmt.Println("off: this machine carries no connection between your other computers")
+			fmt.Println("off: this machine carries only as 'measure' has it: between your computers that measure, while it measures ('subnsub-helper measure')")
 		}
 		return 0
 	case len(args) == 1 && (args[0] == "on" || args[0] == "off"):
@@ -621,7 +627,7 @@ func runCarryCLI(args []string) int {
 		if args[0] == "on" {
 			fmt.Println("on: the traffic carried is counted on this machine's connection; what goes through stays encrypted between the two ends")
 		} else {
-			fmt.Println("off; connections being carried end within a few seconds")
+			fmt.Println("off; connections carried by this switch end within a few seconds. While this machine measures it still carries between your computers that measure: 'subnsub-helper measure off' ends that")
 		}
 		return 0
 	}

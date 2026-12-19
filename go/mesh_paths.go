@@ -56,6 +56,8 @@ type meshFarLink struct {
 
 type meshFarAnswer struct {
 	Links []meshFarLink `json:"links"`
+	// It carries streams between computers that measure (mesh_route.go).
+	Carries bool `json:"carries,omitempty"`
 }
 
 var meshFar struct {
@@ -64,8 +66,9 @@ var meshFar struct {
 }
 
 type meshFarView struct {
-	at    time.Time
-	links map[string]meshScore
+	at      time.Time
+	links   map[string]meshScore
+	carries bool
 }
 
 // meshAnswerQuality tells a peer that measures this computer's scores.
@@ -78,7 +81,7 @@ func meshAnswerQuality(tc io.Writer, origin, door meshPeer) {
 	if meshWriteLine(tc, meshSvcAnswer{OK: true}) != nil {
 		return
 	}
-	var out meshFarAnswer
+	out := meshFarAnswer{Carries: true}
 	// The scores alone: the paths are the asker's to work out.
 	for _, l := range meshQualityNow(false, false).Links {
 		out.Links = append(out.Links, meshFarLink{Agent: l.Agent, Score: l.Score})
@@ -107,7 +110,7 @@ func meshFarAsk(p meshPeer) bool {
 	if json.Unmarshal(line, &ans) != nil || len(ans.Links) > 2*meshMaxPeers {
 		return false
 	}
-	view := meshFarView{at: time.Now(), links: map[string]meshScore{}}
+	view := meshFarView{at: time.Now(), links: map[string]meshScore{}, carries: ans.Carries}
 	for _, l := range ans.Links {
 		if putAgentRE.MatchString(l.Agent) && meshScoreSane(l.Score) {
 			view.links[l.Agent] = l.Score
@@ -272,7 +275,9 @@ func meshPathScore(legs []meshScore) (meshVia, bool) {
 
 // meshPathsTo are the best roads to dst through one or two of the computers
 // in mine (this computer's own scores) that said their scores in far.
-func meshPathsTo(dst string, mine map[string]meshScore, far map[string]map[string]meshScore) []meshVia {
+// most: how many are given, best first; 0, all of them (the choice of a road
+// looks at every one, mesh_route.go).
+func meshPathsTo(dst string, mine map[string]meshScore, far map[string]map[string]meshScore, most int) []meshVia {
 	var out []meshVia
 	for c, first := range mine {
 		if c == dst {
@@ -310,16 +315,36 @@ func meshPathsTo(dst string, mine map[string]meshScore, far map[string]map[strin
 		}
 		return slices.Compare(out[i].Via, out[j].Via) < 0
 	})
-	if len(out) > meshPathsMost {
+	if most > 0 && len(out) > most {
 		// Copied: the rest is let go.
-		out = slices.Clone(out[:meshPathsMost])
+		out = slices.Clone(out[:most])
 	}
 	return out
 }
 
-// meshPathsFill sets each link's paths beside its own score.
-func meshPathsFill(links []meshQualityLink, now time.Time) {
+// meshFarCarriers are the peers that last said they carry.
+func meshFarCarriers(now time.Time) map[string]bool {
+	meshFar.Lock()
+	defer meshFar.Unlock()
+	out := map[string]bool{}
+	for agent, v := range meshFar.m {
+		if v.carries && now.Sub(v.at) <= meshFarFresh {
+			out[agent] = true
+		}
+	}
+	return out
+}
+
+// meshPathsFill sets each link's paths beside its own score: through the
+// computers that carry, and no other.
+func meshPathsFill(links []meshQualityLink, now time.Time, most int) {
 	far := meshFarNow(now)
+	carriers := meshFarCarriers(now)
+	for agent := range far {
+		if !carriers[agent] {
+			delete(far, agent)
+		}
+	}
 	if len(far) == 0 {
 		return
 	}
@@ -328,7 +353,7 @@ func meshPathsFill(links []meshQualityLink, now time.Time) {
 		mine[l.Agent] = l.Score
 	}
 	for i := range links {
-		paths := meshPathsTo(links[i].Agent, mine, far)
+		paths := meshPathsTo(links[i].Agent, mine, far, most)
 		for j := range paths {
 			paths[j].Better = paths[j].Score >= links[i].Score.Score+meshPathBetter
 		}

@@ -477,6 +477,9 @@ type meshQualityLink struct {
 	Hours  []meshHour  `json:"hours,omitempty"`
 	// The best roads there through other computers (mesh_paths.go).
 	Paths []meshVia `json:"paths,omitempty"`
+	// The computers a new stream there goes through now, by the scores'
+	// choice (mesh_route.go); none: straight there, or by a rule's road.
+	Using []string `json:"using,omitempty"`
 }
 
 // meshQualityView is the score of each peer in names that has a record,

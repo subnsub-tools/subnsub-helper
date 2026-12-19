@@ -135,11 +135,15 @@ func meshReleaseDial(ctx context.Context, agent, host string) (net.Conn, error) 
 	type opened struct {
 		o    *meshOpened
 		code string
+		via  []string // the road it is on
 	}
 	done := make(chan opened, 1)
+	// By the road a stream to that computer takes: a rule's, the scores'
+	// choice, or straight; straight when a chosen one does not open.
+	via, auto := meshRouteFor(p)
 	go func() {
-		o, code := meshOpenAsk(agent, p.Via, meshSvcAsk{Svc: meshSvcRelease, Host: host})
-		done <- opened{o, code}
+		o, code, used := meshOpenRouted(p, via, auto, meshSvcAsk{Svc: meshSvcRelease, Host: host})
+		done <- opened{o, code, used}
 	}()
 	select {
 	case r := <-done:
@@ -154,8 +158,8 @@ func meshReleaseDial(ctx context.Context, agent, host string) (net.Conn, error) 
 			return ok && meshReleasePeer(now) && meshMeasuring() && r.o.still()
 		}
 		first := agent
-		if len(p.Via) > 0 {
-			first = p.Via[0]
+		if len(r.via) > 0 {
+			first = r.via[0]
 		}
 		untrack := meshTrack(still, []string{agent, first}, r.o.conn)
 		c := &releaseConn{Conn: r.o.conn, release: func() { untrack(); r.o.release(); meshStreamEnd() }}

@@ -39,6 +39,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -279,7 +280,16 @@ func meshProbeLoop() {
 	rounds := 0
 	for {
 		began := time.Now()
-		if meshMeasuring() && meshProbeOnce() > 0 {
+		measured := meshMeasuring() && meshProbeOnce() > 0
+		// The road new streams take follows the scores (mesh_route.go), every
+		// path looked at; with nothing measured there is no road to keep.
+		var scored []meshQualityLink
+		if measured {
+			scored = meshQualityNow(false, false).Links
+			meshPathsFill(scored, time.Now(), 0)
+		}
+		meshRouteUpdate(scored)
+		if measured {
 			if rounds++; rounds%meshProbeSaveEvery == 0 {
 				meshQualitySave(time.Now())
 			}
@@ -330,7 +340,12 @@ func meshQualityNow(history, paths bool) meshQualityAnswer {
 	sort.Strings(out.Silent)
 	out.Links = meshQualityView(names, history, time.Now())
 	if paths {
-		meshPathsFill(out.Links, time.Now())
+		meshPathsFill(out.Links, time.Now(), meshPathsMost)
+		for i := range out.Links {
+			if p, ok := meshPeerByAgent(out.Links[i].Agent); ok && len(p.Via) == 0 {
+				out.Links[i].Using = meshRouteAuto(p.Agent)
+			}
+		}
 	}
 	return out
 }
@@ -470,17 +485,46 @@ func runLinksCLI(args []string) int {
 		}
 		fmt.Printf("  %-18s %5.0f  %8.1f %5.1f%% %7.1f  %-10s %s / %s / %s%s\n", name, s.Score, s.Ms, s.LossPct, s.JitterMs, road, part(s.Now), part(s.Hour), part(s.Week), mark)
 	}
+	named := func(via []string) string {
+		out := make([]string, len(via))
+		for i, agent := range via {
+			out[i] = agent
+			for _, o := range v.Links {
+				if o.Agent == agent && o.Name != "" {
+					out[i] = o.Name
+				}
+			}
+		}
+		return strings.Join(out, " then ")
+	}
 	for _, l := range v.Links {
+		if len(l.Using) > 0 {
+			name := l.Name
+			if name == "" {
+				name = l.Agent
+			}
+			fmt.Printf("\nnew connections to %s go through %s now\n", name, named(l.Using))
+		}
 		for _, p := range l.Paths {
-			if !p.Better {
+			if !p.Better || slices.Equal(p.Via, l.Using) {
 				continue
 			}
 			name := l.Name
 			if name == "" {
 				name = l.Agent
 			}
+			// The computers in between by name: each is one of the lines above.
+			via := make([]string, len(p.Via))
+			for i, agent := range p.Via {
+				via[i] = agent
+				for _, o := range v.Links {
+					if o.Agent == agent && o.Name != "" {
+						via[i] = o.Name
+					}
+				}
+			}
 			fmt.Printf("\n%s would score %.0f through %s (%.1f ms, %.1f%% lost) against %.0f straight there\n",
-				name, p.Score, strings.Join(p.Via, " then "), p.Ms, p.LossPct, l.Score.Score)
+				name, p.Score, strings.Join(via, " then "), p.Ms, p.LossPct, l.Score.Score)
 			break
 		}
 	}

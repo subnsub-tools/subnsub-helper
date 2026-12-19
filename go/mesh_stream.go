@@ -543,15 +543,18 @@ func (h *directHandler) meshCarry(w http.ResponseWriter, p meshPeer, route []str
 		meshStreamEnd()
 		h.refuse(w, status, code)
 	}
-	if !p.may(meshSvcCarry) {
-		fail(http.StatusForbidden, "not-allowed")
-		return
-	}
-	if !meshCarrying() {
-		fail(http.StatusForbidden, "carry-off")
-		return
-	}
 	next, ok := meshPeerByAgent(route[0])
+	// By the owner's rule and this machine's carry switch, or, with neither,
+	// between computers that measure as this one does (mesh_route.go).
+	byRule := p.may(meshSvcCarry) && meshCarrying()
+	if !byRule && !(ok && meshCarriesFor(p, next)) {
+		if p.may(meshSvcCarry) {
+			fail(http.StatusForbidden, "carry-off")
+		} else {
+			fail(http.StatusForbidden, "not-allowed")
+		}
+		return
+	}
 	if !ok || next.Addr == "" || !next.live() || next.Agent == p.Agent {
 		fail(http.StatusBadGateway, "no-route")
 		return
@@ -574,11 +577,11 @@ func (h *directHandler) meshCarry(w http.ResponseWriter, p meshPeer, route []str
 	}
 	still := func() bool {
 		d, has := meshPeerForNode(p.node)
-		if !has || !d.may(meshSvcCarry) || !meshCarrying() {
+		n, there := meshPeerByAgent(next.Agent)
+		if !has || !there || !n.live() || n.Addr != next.Addr {
 			return false
 		}
-		n, has := meshPeerByAgent(next.Agent)
-		return has && n.live() && n.Addr == next.Addr
+		return d.may(meshSvcCarry) && meshCarrying() || meshCarriesFor(d, n)
 	}
 	untrack := meshTrack(still, []string{p.Agent, next.Agent}, conn, nc)
 	if !still() {
@@ -883,6 +886,14 @@ func meshOpen(dst string, via []string, svc string) (*meshOpened, string) {
 
 // meshOpenAsk is meshOpen with the request as it goes to the other end.
 func meshOpenAsk(dst string, via []string, ask meshSvcAsk) (*meshOpened, string) {
+	var sent bool
+	return meshOpenAskAt(dst, via, ask, &sent)
+}
+
+// meshOpenAskAt also says whether the request had gone to the destination
+// when it failed: before that the road failed, after it the destination
+// answered (or may have begun to).
+func meshOpenAskAt(dst string, via []string, ask meshSvcAsk, sent *bool) (*meshOpened, string) {
 	if !meshOn() {
 		return nil, "mesh-off"
 	}
@@ -948,6 +959,7 @@ func meshOpenAsk(dst string, via []string, ask meshSvcAsk) (*meshOpened, string)
 		}
 		return fail("unreachable")
 	}
+	*sent = true
 	if meshWriteLine(tc, ask) != nil {
 		return fail("unreachable")
 	}
