@@ -281,7 +281,7 @@ func TestAgentLsGlobGrep(t *testing.T) {
 	}
 	// A pipe nobody writes to is not a file, and holds nothing up.
 	if err := syscall.Mkfifo(filepath.Join(proj, "pipe"), 0o600); err != nil {
-		t.Fatal(err)
+		t.Skip("no FIFO here:", err)
 	}
 	if a := c.ask(agentAsk{Op: "read", Path: "pipe"}); a.Error != "not-file" {
 		t.Fatalf("read of a pipe: %+v", a)
