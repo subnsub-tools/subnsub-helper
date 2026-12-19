@@ -70,6 +70,8 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
                                          reads and searches the files on another of your computers
                                          (--root DIR: the folder its paths start from; --via and --direct as for nc)
   subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
+  subnsub-helper measure [on|off|auto]  show or set whether this machine measures the roads to your other computers
+  subnsub-helper links                  the score of the road to each of your other computers, from what was measured
   subnsub-helper firewall               print what the Security page reads of this computer's firewall and listening ports
   subnsub-helper firewall-read [on|off] on Linux, as root: let this helper read the firewall's rules (a fixed read-only job)
   subnsub-helper version                print this build's version and exit
@@ -725,6 +727,12 @@ func main() {
 
 	case "carry":
 		os.Exit(runCarryCLI(args[1:]))
+
+	case "measure":
+		os.Exit(runMeasureCLI(args[1:]))
+
+	case "links":
+		os.Exit(runLinksCLI(args[1:]))
 
 	case "firewall":
 		os.Exit(runFirewallCLI(args[1:]))

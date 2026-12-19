@@ -936,7 +936,7 @@ func directCaps() []string {
 	// wherever a key is pinned and the system has it, so a page can always
 	// take an entry away; what a switch here holds back, mesh-key says.
 	if meshSupported && !meshOff() {
-		caps = append(caps, transport.CapMesh, transport.CapNet)
+		caps = append(caps, transport.CapMesh, transport.CapNet, transport.CapMeshQuality)
 		if meshSSHHere {
 			caps = append(caps, transport.CapMeshSSH)
 		}

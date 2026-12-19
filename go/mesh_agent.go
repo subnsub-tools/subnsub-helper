@@ -26,7 +26,8 @@ package main
 // The one refusal the helper makes everywhere holds: a Photos or Music
 // library is never opened, read or listed (private.go), a link that leads
 // into one included. A search passes one by, and passes by a folder macOS
-// would ask a person about unless it began in one.
+// would ask a person about unless it began in one. It also leaves out what
+// the repository itself ignores (mesh_agent_ignore.go).
 //
 // THE PROTOCOL: one JSON object a line each way. A request carries an id and
 // an op; its answer carries the id, ok, and either what was asked for or
@@ -120,7 +121,8 @@ type agentAsk struct {
 	Glob    string `json:"glob,omitempty"`
 	Fold    bool   `json:"i,omitempty"`
 	Max     int    `json:"max,omitempty"`
-	// A search also goes into node_modules.
+	// A search also goes into node_modules, into what .gitignore leaves out
+	// and into another repository inside the one searched.
 	All bool `json:"all,omitempty"`
 }
 
@@ -538,12 +540,18 @@ func (g agentGlob) match(rel string) bool {
 // agentWalk goes through everything under start, a folder, handing each
 // entry to visit with its path from start; visit says whether to go on.
 // It does not follow a link, and does not go into a repository's own .git,
-// into node_modules unless all, into a library, or into a folder macOS asks
-// a person about unless the walk began in one. It reports whether it saw
-// everything: not when visit stopped it or the time ran out.
+// into a library, or into a folder macOS asks a person about unless the walk
+// began in one. Unless all, it also leaves out node_modules, what the
+// repository's .gitignore files leave out, and another repository inside the
+// one it is in (mesh_agent_ignore.go). It reports whether it saw everything:
+// not when visit stopped it or the time ran out.
 func agentWalk(ctx context.Context, start string, all bool, visit func(p, rel string, d fs.DirEntry) bool) bool {
 	asked := filesGuarded(start)
 	whole := true
+	var ig *agentIgnore
+	if !all {
+		ig = agentIgnoreFor(start)
+	}
 	filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			whole = false
@@ -567,6 +575,22 @@ func agentWalk(ctx context.Context, start string, all bool, visit func(p, rel st
 		}
 		if d.IsDir() && (name == ".git" || (!all && name == "node_modules") || (!asked && filesGuarded(p))) {
 			return filepath.SkipDir
+		}
+		if ig != nil {
+			ig.leave(p)
+			if ig.ignored(p, d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				repo := agentIsRepo(p)
+				if repo && ig.inRepo() {
+					return filepath.SkipDir
+				}
+				ig.enter(p, repo)
+			}
 		}
 		rel, rerr := filepath.Rel(start, p)
 		if rerr != nil {

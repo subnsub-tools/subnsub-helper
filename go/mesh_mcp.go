@@ -351,22 +351,22 @@ func mcpTools(machine string) []mcpTool {
 				"path": {Type: "string", Description: "The folder. Left out: the folder this server was started for."},
 			}}},
 		{Name: "glob", Annotations: looks,
-			Description: "Find files and folders on " + machine + " by a pattern on their path: * and ? within a name, ** for any number of folders, {a,b} for either. The pattern is matched from the folder searched, so *.go is that folder alone and **/*.go every depth. .git is not gone into, nor node_modules unless all is true; .gitignore is not read.",
+			Description: "Find files and folders on " + machine + " by a pattern on their path: * and ? within a name, ** for any number of folders, {a,b} for either. The pattern is matched from the folder searched, so *.go is that folder alone and **/*.go every depth. .git is not gone into. Unless all is true, neither is node_modules, what the repository's .gitignore files leave out, or another repository inside the one searched.",
 			InputSchema: mcpSchema{Type: "object", Required: []string{"pattern"}, Properties: map[string]mcpProp{
 				"pattern": {Type: "string", Description: "The pattern, for example src/**/*.{ts,tsx}."},
 				"path":    {Type: "string", Description: "The folder to search. Left out: the folder this server was started for."},
 				"max":     {Type: "integer", Description: "The most paths to answer with. Left out: 500."},
-				"all":     {Type: "boolean", Description: "Go into node_modules too."},
+				"all":     {Type: "boolean", Description: "Go into node_modules, ignored files and folders, and other repositories inside this one too."},
 			}}},
 		{Name: "grep", Annotations: looks,
-			Description: "Search the text files on " + machine + " for a regular expression (RE2 syntax: no look-around, no backreferences), a line at a time. Answers path:line: text. .git is not gone into, nor node_modules unless all is true; .gitignore is not read; a file over 4 MB or not text is passed by.",
+			Description: "Search the text files on " + machine + " for a regular expression (RE2 syntax: no look-around, no backreferences), a line at a time. Answers path:line: text. .git is not gone into. Unless all is true, neither is node_modules, what the repository's .gitignore files leave out, or another repository inside the one searched. A file over 4 MB or not text is passed by.",
 			InputSchema: mcpSchema{Type: "object", Required: []string{"pattern"}, Properties: map[string]mcpProp{
 				"pattern": {Type: "string", Description: "The regular expression."},
 				"path":    {Type: "string", Description: "The folder or the one file to search. Left out: the folder this server was started for."},
 				"glob":    {Type: "string", Description: "Search only the files this pattern fits, as glob reads one; with no / in it, a name at any depth (*.go)."},
 				"i":       {Type: "boolean", Description: "Letters match in either case."},
 				"max":     {Type: "integer", Description: "The most lines to answer with. Left out: 200."},
-				"all":     {Type: "boolean", Description: "Go into node_modules too."},
+				"all":     {Type: "boolean", Description: "Go into node_modules, ignored files and folders, and other repositories inside this one too."},
 			}}},
 	}
 }
@@ -419,7 +419,9 @@ func mcpText(op string, ans agentAnswer) string {
 			b.WriteString("[the folder holds more than one answer lists]\n")
 		}
 	case "glob":
-		if len(ans.Paths) == 0 {
+		if len(ans.Paths) == 0 && ans.More {
+			b.WriteString("nothing fits that pattern in what was gone through before the search stopped\n")
+		} else if len(ans.Paths) == 0 {
 			b.WriteString("nothing fits that pattern\n")
 		}
 		for _, p := range ans.Paths {
@@ -429,7 +431,9 @@ func mcpText(op string, ans agentAnswer) string {
 			b.WriteString("[there is more: the search stopped at its limit of paths or of time; narrow the pattern or the folder]\n")
 		}
 	case "grep":
-		if len(ans.Hits) == 0 {
+		if len(ans.Hits) == 0 && ans.More {
+			b.WriteString("no line matches in what was searched before the search stopped\n")
+		} else if len(ans.Hits) == 0 {
 			b.WriteString("no line matches\n")
 		}
 		for _, h := range ans.Hits {

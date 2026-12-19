@@ -145,8 +145,10 @@ func roadsSnapshot() []Road {
 // then the unmeasured named ones, and the helper's own namespace always
 // present — first when nothing has been measured yet, last otherwise, so
 // a machine with one way out is unchanged.
-func roadsRanked() []string {
-	snap := roadsSnapshot()
+func roadsRanked() []string { return roadsRankedOf(roadsSnapshot()) }
+
+// roadsRankedOf is roadsRanked of one reading of the roads.
+func roadsRankedOf(snap []Road) []string {
 	type cand struct {
 		name string
 		kbps float64
@@ -205,6 +207,9 @@ func roadLabel(name string) string {
 	if name == "" {
 		return "own namespace"
 	}
+	if agent, ok := strings.CutPrefix(name, releaseRoadPrefix); ok {
+		return "your computer " + meshPeerLabel(agent)
+	}
 	return "namespace " + name
 }
 
@@ -216,7 +221,17 @@ func roadLabel(name string) string {
 // the thread that made it, and that thread is gone (spaceDial).
 func roadClient(name string, timeout time.Duration) *http.Client {
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	if name == "" {
+	if agent, ok := strings.CutPrefix(name, releaseRoadPrefix); ok {
+		// Through another of the owner's computers (mesh_release.go): the
+		// TLS session is with the release host, end to end.
+		// One connection a request: the tunnel and the peer's stream are let
+		// go when the answer has been read, not when a pool tires of them.
+		base.Proxy = nil
+		base.DisableKeepAlives = true
+		base.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			return meshReleaseDial(ctx, agent, address)
+		}
+	} else if name == "" {
 		base.DialContext = ipv4FirstDialContext(base.DialContext, relayIPv4Timeout)
 	} else {
 		base.DisableKeepAlives = true
@@ -271,7 +286,12 @@ func roadClient(name string, timeout time.Duration) *http.Client {
 // the rate the rest came at. A road that cannot be entered (no such
 // namespace, no permission) is not reported at all — it is not a road.
 func roadMeasure(base, name string) *Road {
-	ctx, cancel := context.WithTimeout(context.Background(), roadsSampleBudget)
+	return roadMeasureWithin(context.Background(), base, name)
+}
+
+// roadMeasureWithin is roadMeasure that also ends when ctx does.
+func roadMeasureWithin(ctx context.Context, base, name string) *Road {
+	ctx, cancel := context.WithTimeout(ctx, roadsSampleBudget)
 	defer cancel()
 	client := roadClient(name, 0)
 	req, err := http.NewRequestWithContext(ctx, "GET", base+"/"+roadsSampleAsset, nil)

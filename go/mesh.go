@@ -108,6 +108,9 @@ type meshPeer struct {
 	// net: worked out here from the owner's signed network (net.go), not sent
 	// by a page. By is then the device key that signed the policy.
 	net bool
+	// meas: its card says it measures the roads to its peers, so it is one
+	// this computer may measure (mesh_probe.go). Of the signed network only.
+	meas bool
 }
 
 // live: the key the entry stands on still speaks for the owner here: pinned,

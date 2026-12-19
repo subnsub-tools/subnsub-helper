@@ -843,6 +843,8 @@ func updateFromSrcs(id, self string, srcs []updateSrc, fallBack func() bool) (co
 	// waits on are bounded by a figure this side actually enforces.
 	ctx, cancel := context.WithTimeout(context.Background(), updateBudget)
 	defer cancel()
+	// The roads are chosen once, whichever source is then asked.
+	ctx = context.WithValue(ctx, updateRoadsKey{}, &updateRoadsMemo{})
 	// The timer does not install again what did not start here.
 	undone := ""
 	if id == "auto" {
@@ -882,7 +884,7 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 	// is reached by the first that answers, and the download below moves
 	// to the next when one stalls. One road — the usual machine — is the
 	// client this always used.
-	roadsTry := roadsRanked()
+	roadsTry := updateRoads(ctx, say)
 	var client *http.Client
 	var road string
 	var target string
@@ -946,6 +948,22 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 	asset := "subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH + exeSuffix()
 
 	manifest, err := fetchText(ctx, client, src.manifest(target))
+	// A road that brought the version and then went (a computer in between
+	// that dropped off) says nothing of the source: the other roads are
+	// asked before it is called out of reach. An answer is an answer.
+	for _, name := range roadsTry {
+		if err == nil || !updateAway(err) || ctx.Err() != nil {
+			break
+		}
+		if name == road {
+			continue
+		}
+		say("could not read the release manifest from %s via %s: %v", src.label, roadLabel(road), err)
+		c := src.client(name, updateProbeTimeout)
+		if manifest, err = fetchText(ctx, c, src.manifest(target)); err == nil {
+			client, road = c, name
+		}
+	}
 	if err != nil {
 		say("could not read the release manifest from %s: %v", src.label, err)
 		if updateAway(err) {

@@ -249,6 +249,10 @@ func connect(base, token string) {
 	// one may reach and answer, fetched here and judged by signatures. Idle
 	// on a machine with no key pinned, and where MON_MESH is off.
 	go netLoop(base, tok)
+	// And the roads between the owner's computers, measured once a minute
+	// while this machine's switch says to (mesh_probe.go): on mains power
+	// unless told otherwise, never on a phone unless told to.
+	go meshProbeLoop()
 	// And the update timer, which does nothing at all until an operator has
 	// turned on both remote updates and autoupdate at the machine
 	// (update.go), and re-reads both switches on every pass.

@@ -320,6 +320,8 @@ var errMeshIdentity = errors.New("mesh: the other end is not the computer named"
 
 type meshSvcAsk struct {
 	Svc string `json:"svc"`
+	// With "release" only: the release host asked for (mesh_release.go).
+	Host string `json:"host,omitempty"`
 }
 
 type meshSvcAnswer struct {
@@ -378,6 +380,17 @@ func meshAnswer(c net.Conn, door meshPeer) {
 	// One answer for a caller no entry names, a service its entry does not
 	// name and a service that is not a port: none of them learns which.
 	origin, known := meshPeerByID(meshIdentityOf(tc.ConnectionState()))
+	if known && ask.Svc == meshSvcQuality {
+		// Not a port either: this computer's scores, for one that measures.
+		meshAnswerQuality(tc, origin, door)
+		return
+	}
+	if known && ask.Svc == meshSvcRelease {
+		// Not a port here: a way to where this helper's releases are
+		// published, for a computer that measures as this one does.
+		meshAnswerRelease(tc, c, origin, door, ask.Host)
+		return
+	}
 	if !known || !meshSvcOpens(ask.Svc) || !origin.may(ask.Svc) {
 		fail("not-allowed")
 		return
@@ -859,11 +872,19 @@ type meshOpened struct {
 // order, or straight to it with none. A code when it could not: this
 // machine's or another's reason.
 func meshOpen(dst string, via []string, svc string) (*meshOpened, string) {
+	if !meshSvcOpens(svc) {
+		if !meshOn() {
+			return nil, "mesh-off"
+		}
+		return nil, "bad-service"
+	}
+	return meshOpenAsk(dst, via, meshSvcAsk{Svc: svc})
+}
+
+// meshOpenAsk is meshOpen with the request as it goes to the other end.
+func meshOpenAsk(dst string, via []string, ask meshSvcAsk) (*meshOpened, string) {
 	if !meshOn() {
 		return nil, "mesh-off"
-	}
-	if !meshSvcOpens(svc) {
-		return nil, "bad-service"
 	}
 	d, ok := meshPeerByAgent(dst)
 	if !ok || !d.live() {
@@ -927,7 +948,7 @@ func meshOpen(dst string, via []string, svc string) (*meshOpened, string) {
 		}
 		return fail("unreachable")
 	}
-	if meshWriteLine(tc, meshSvcAsk{Svc: svc}) != nil {
+	if meshWriteLine(tc, ask) != nil {
 		return fail("unreachable")
 	}
 	line, err := meshReadLine(tc)

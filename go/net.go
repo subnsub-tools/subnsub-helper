@@ -221,6 +221,9 @@ type netCard struct {
 	Keys    map[string]string `json:"keys,omitempty"`
 	Carry   bool              `json:"carry,omitempty"`
 	Serving bool              `json:"serving,omitempty"`
+	// It measures the roads to the other computers that say the same
+	// (mesh_probe.go), and may be measured by them.
+	Measure bool `json:"measure,omitempty"`
 }
 
 // netBundle is what the relay answers: everything it keeps for the account.
@@ -1044,6 +1047,8 @@ func netPairs(w netWorld) []netPair {
 // page's meshPlan worked out before this: the computers a rule names (from,
 // to, the ones in between) and those that say they carry each hold one
 // another; a computer in between takes "carry" from the one just before it.
+// Those that say they measure hold one another the same way, with no service
+// in the entry: enough to come to the door and be pinged (mesh_probe.go).
 func netEntries(w netWorld, self string) []meshPeer {
 	if !w.live {
 		return nil
@@ -1066,7 +1071,7 @@ func netEntries(w netWorld, self string) []meshPeer {
 	}
 	mem := map[string]bool{}
 	for a, c := range w.cards {
-		if c.Carry {
+		if c.Carry || c.Measure {
 			mem[a] = true
 		}
 	}
@@ -1142,7 +1147,7 @@ func netEntries(w netWorld, self string) []meshPeer {
 		if !ok {
 			continue
 		}
-		p.net = true
+		p.net, p.meas = true, c.Measure
 		used[key] = true
 		out = append(out, p)
 	}
@@ -1504,7 +1509,7 @@ func netOwnCard(w netWorld) (netSigned, bool) {
 		return netSigned{}, false
 	}
 	c := netCard{V: 1, Agent: self, Name: agentLabel(), Addr: directAddress(), Keys: map[string]string{},
-		Carry: meshCarrying(), Serving: meshServing()}
+		Carry: meshCarrying(), Serving: meshServing(), Measure: meshMeasuring()}
 	var dests []string
 	for a := range w.members {
 		dests = append(dests, a)

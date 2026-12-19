@@ -258,6 +258,10 @@ const (
 	// not passed to the machine's sshd as before 2026-12-08. The page says
 	// which of the two a computer does by it.
 	CapMeshSSH = "mesh-ssh"
+	// CapMeshQuality: this helper measures the roads to the owner's other
+	// computers while its switch says to, keeps a score for each, and
+	// answers mesh-quality with them (main package, mesh_probe.go).
+	CapMeshQuality = "mesh-quality"
 	// CapPrimary: this machine coordinates the owner's helpers — it holds
 	// the primary signing key and signs the limited set of kinds members
 	// accept from it (main package, primary.go).

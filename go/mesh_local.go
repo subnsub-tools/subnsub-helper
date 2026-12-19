@@ -220,6 +220,9 @@ func serveMeshLocal(c net.Conn) {
 	case "peers":
 		putAnswer(c, meshLocalView())
 		c.Close()
+	case "quality":
+		putAnswer(c, meshQualityNow(false, true))
+		c.Close()
 	case "open":
 		meshLocalOpen(c, r, ask)
 	default:
