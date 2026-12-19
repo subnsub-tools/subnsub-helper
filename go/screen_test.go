@@ -417,3 +417,47 @@ func TestScreenOnAMac(t *testing.T) {
 		t.Fatalf("VNC where out does not run: %q", why)
 	}
 }
+
+func TestScreenEcoBridge(t *testing.T) {
+	if !putSupported {
+		t.Skip("putSupported is false on this platform")
+	}
+	screenNeedsNoOut(t)
+	t.Setenv(consoleEnvVar, "1")
+	t.Setenv(screenEnvVar, "")
+
+	peer := key.NewNode().Public()
+	hub := newScreenHub()
+	defer hub.endAll()
+
+	if _, why := hub.openMode(peer, nil, "eco"); why != "out-not-ready" {
+		t.Fatalf("expected out-not-ready with nothing parked, got %q", why)
+	}
+
+	outEnd, helperEnd := net.Pipe()
+	defer outEnd.Close()
+	putParkEcoScreen(helperEnd)
+	if !putEcoScreenReady() {
+		t.Fatalf("expected putEcoScreenReady() after parking")
+	}
+
+	wakeCh := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := outEnd.Read(buf)
+		wakeCh <- string(buf[:n])
+	}()
+
+	tok, why := hub.openMode(peer, nil, "eco")
+	if why != "" || tok == "" {
+		t.Fatalf("openMode eco failed: tok=%q why=%q", tok, why)
+	}
+	select {
+	case line := <-wakeCh:
+		if line != "{\"from\":\"page\"}\n" {
+			t.Fatalf("unexpected wake header: %q", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for wake header")
+	}
+}

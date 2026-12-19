@@ -38,6 +38,17 @@ func TestPrivateNames(t *testing.T) {
 		"/Users/x/Music/Music/Media.localized/Music/a.m4a":                              false,
 		"/Users/x/photoslibrary":                                                        false,
 		"/Users/x/Movies/TV/TV Library.tvlibrary":                                       false,
+		"/Users/x/Library/Photos":                                                       true,
+		"/Users/x/Library/Photos/Libraries/x.plist":                                     true,
+		"/Users/x/Pictures/Photos":                                                      false,
+		"/Users/x/Library/Mobile Documents/com~apple~CloudDocs/a.txt":                   true,
+		"/Users/x/Library/Application Support/CloudDocs/session/db":                     true,
+		"/Users/x/Library/Caches/com.apple.Music/x":                                     true,
+		"/Users/x/Library/Caches/com.apple.TV":                                          true,
+		"/Users/x/Library/Containers/com.apple.photolibraryd/Data":                      true,
+		"/Users/x/Library/Caches/com.apple.Safari":                                      false,
+		`C:\Users\x\iCloudDrive\a.txt`:                                                  true,
+		`C:\Users\x\Pictures\iCloud Photos\a.jpg`:                                       true,
 	} {
 		if got := privatePath(p); got != want {
 			t.Errorf("%q: %v, want %v", p, got, want)
@@ -48,6 +59,12 @@ func TestPrivateNames(t *testing.T) {
 	}
 	if musicRelOK("a/Music Library.musiclibrary/x.m4a") || !musicRelOK("a/b/x.m4a") {
 		t.Fatal("musicRelOK")
+	}
+	if !privateAt("/Users/x/Library", "Photos") || !privateAt(`C:\Users\x\Library\`, "photos") || privateAt("/Users/x/Pictures", "Photos") || privateAt("", "Photos") {
+		t.Fatal("privateAt: Library/Photos")
+	}
+	if musicRelOK("Library/Photos/a.m4a") || !musicRelOK("Pictures/Photos/a.m4a") {
+		t.Fatal("musicRelOK: Library/Photos")
 	}
 }
 

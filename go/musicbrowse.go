@@ -221,7 +221,7 @@ func musicBrowse(raw string) (musicBrowseBody, string) {
 				}
 			}
 			if dir {
-				if musicSkipDir(name) {
+				if musicSkipDir(name) || privateAt(p, name) {
 					continue
 				}
 				if len(b.Dirs) >= musicBrowseDirs || used+len(name) > musicBrowseBytes {

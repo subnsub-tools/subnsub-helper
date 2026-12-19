@@ -329,6 +329,24 @@ func TestE2EMeshProcesses(t *testing.T) {
 	if !strings.HasPrefix(out, "SSH-2.0-subnsub-helper") {
 		t.Fatalf("the helper's SSH greeting through the mesh: %q", out)
 	}
+	// A coding agent on alpha looks at omega's files: the MCP server, its
+	// stream opened by the first message and the files asked for over it.
+	if err := os.MkdirAll(filepath.Join(o.home, "proj"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(o.home, "proj", "AGENTS.md"), []byte("the rules on omega\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t0 = time.Now()
+	out, err = run(a, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n"+
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"AGENTS.md"}}}`+"\n"+
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"grep","arguments":{"pattern":"rules on"}}}`+"\n",
+		"mcp", "omega", "--direct", "--root", "~/proj")
+	if err != nil || !strings.Contains(out, "That folder holds AGENTS.md") || !strings.Contains(out, `1\tthe rules on omega`) ||
+		!strings.Contains(out, "AGENTS.md:1: the rules on omega") || strings.Contains(out, `"isError":true`) {
+		t.Fatalf("mcp omega: %q %v\nomega: %s", out, err, o.log.String())
+	}
+	t.Logf("mcp omega, a read and a search: %s", time.Since(t0).Round(time.Millisecond))
 	sshBin, err := exec.LookPath("ssh")
 	if err != nil {
 		t.Logf("no ssh client on this host; the system's own not tried")

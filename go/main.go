@@ -66,6 +66,9 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
   subnsub-helper nc MACHINE SERVICE     join standard input and output to a port on another of your computers
                                          (SERVICE: ssh or a port number; --via MACHINE,… to go through others,
                                          --direct to go straight there)
+  subnsub-helper mcp MACHINE            an MCP server on standard input and output: a coding agent on this machine
+                                         reads and searches the files on another of your computers
+                                         (--root DIR: the folder its paths start from; --via and --direct as for nc)
   subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
   subnsub-helper firewall               print what the Security page reads of this computer's firewall and listening ports
   subnsub-helper firewall-read [on|off] on Linux, as root: let this helper read the firewall's rules (a fixed read-only job)
@@ -191,6 +194,15 @@ given here only while the console is on, and this machine carries for others
 only after 'carry on' here. Entries come over the direct tunnel, signed by a
 dashboard key this machine has pinned, and count while that key stays pinned.
 MON_MESH=off turns all of it off.
+
+mcp gives a coding agent on this machine the files of another of your
+computers: 'mcp <machine>' is an MCP server on its standard input and output,
+with tools that read a file, list a folder, find files by a pattern and search
+their text there. It only looks: nothing is written or run. It is let in by
+the rule that lets this machine ask ssh of that computer, and goes the way nc
+goes. '--root DIR' is the folder its paths start from (the home folder there
+when left out). Add it to an agent as a command, for example:
+  claude mcp add server -- subnsub-helper mcp server --root '~/project'
 
 music is OFF until 'music on' here, or until the console is: a machine whose
 console is on and which has pinned a dashboard key has music on, and that
@@ -702,6 +714,14 @@ func main() {
 		// Not a command a person types: the sftp subsystem of this helper's
 		// own SSH (sshfs.go).
 		os.Exit(runSftpServerCLI())
+
+	case sshAgentArg:
+		// Not a command a person types either: what a coding agent's bridge
+		// on another computer asks of this one's files (mesh_agent.go).
+		os.Exit(runAgentServerCLI())
+
+	case "mcp":
+		os.Exit(runMcpCLI(args[1:]))
 
 	case "carry":
 		os.Exit(runCarryCLI(args[1:]))

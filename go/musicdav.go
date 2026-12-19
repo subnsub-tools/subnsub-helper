@@ -391,7 +391,7 @@ func (d *davRoot) walk(ctx context.Context, fn func(davEntry) error) error {
 			name := path.Base(e.Rel)
 			if e.Dir {
 				sub := e.Rel + "/"
-				if musicSkipDir(name) || strings.Count(e.Rel, "/") >= davDepthMax || seen[sub] || dirs+len(queue) >= davDirsMax {
+				if musicSkipDir(name) || privateAt(path.Dir(e.Rel), name) || strings.Count(e.Rel, "/") >= davDepthMax || seen[sub] || dirs+len(queue) >= davDirsMax {
 					continue
 				}
 				seen[sub] = true

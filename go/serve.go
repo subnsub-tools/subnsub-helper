@@ -418,7 +418,7 @@ func serveCount(dir string, s *serveItem, until time.Time) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != dir && (d.Name() == ".git" || d.Name() == "node_modules" || privateName(d.Name())) {
+			if p != dir && (d.Name() == ".git" || d.Name() == "node_modules" || privateAt(filepath.Dir(p), d.Name())) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -1132,8 +1132,12 @@ func (s serveFS) Open(name string) (fs.File, error) {
 		parts := strings.Split(name, "/")
 		for i, part := range parts {
 			gone := &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
-			// Nor a Photos or Music library (private.go).
-			if strings.HasPrefix(part, ".") || privateName(part) {
+			// Nor Photos, Music or iCloud Drive (private.go).
+			in := s.root.Name()
+			if i > 0 {
+				in = parts[i-1]
+			}
+			if strings.HasPrefix(part, ".") || privateAt(in, part) {
 				return nil, gone
 			}
 			fi, err := s.root.Lstat(strings.Join(parts[:i+1], "/"))
@@ -1159,7 +1163,7 @@ func (f serveFile) ReadDir(n int) ([]fs.DirEntry, error) {
 		ents, err := f.File.ReadDir(n)
 		out := ents[:0]
 		for _, e := range ents {
-			if !strings.HasPrefix(e.Name(), ".") && !privateName(e.Name()) && (e.IsDir() || e.Type().IsRegular()) {
+			if !strings.HasPrefix(e.Name(), ".") && !privateAt(f.File.Name(), e.Name()) && (e.IsDir() || e.Type().IsRegular()) {
 				out = append(out, e)
 			}
 		}

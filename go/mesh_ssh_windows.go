@@ -103,7 +103,7 @@ func (se *sshSession) start(kind int, command string, done chan<- uint32) error 
 		return errors.New("ssh: the session has its process")
 	}
 	shell := winShell()
-	if se.wantTTY && kind != sshSftp {
+	if se.wantTTY && sshSubArg(kind) == "" {
 		// A shell on a terminal is the one the page's terminal gives
 		// (PowerShell, pty_windows.go); a command is cmd.exe's, as without
 		// a terminal.
@@ -125,7 +125,7 @@ func (se *sshSession) start(kind int, command string, done chan<- uint32) error 
 		if err != nil {
 			return err
 		}
-		cmd = exec.Command(self, sshSftpArg)
+		cmd = exec.Command(self, sshSubArg(kind))
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	}
 	cmd.Dir = sshHome()

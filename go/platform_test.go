@@ -23,6 +23,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == sshSftpArg {
 		os.Exit(runSftpServerCLI())
 	}
+	if len(os.Args) > 1 && os.Args[1] == sshAgentArg {
+		os.Exit(runAgentServerCLI())
+	}
 	cloudFreeFiled = false
 	if runtime.GOOS == "windows" {
 		if long, err := filepath.EvalSymlinks(os.TempDir()); err == nil {

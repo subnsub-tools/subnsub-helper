@@ -376,6 +376,66 @@ func meshSvcArg(s string) (string, bool) {
 	return s, ok
 }
 
+// meshOpenCLI asks the helper running on this machine for a service on
+// another computer, each named as a command line names it: the stream, the
+// reader that holds what came after the answer, and the computer's name.
+func meshOpenCLI(machine, svc string, via []string, direct bool) (net.Conn, *bufio.Reader, string, error) {
+	c, err := meshDialSock()
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("the helper is not running on this machine, so there is no tunnel to ask: %v", err)
+	}
+	io.WriteString(c, `{"op":"peers"}`+"\n")
+	var view meshPeersAnswer
+	err = json.NewDecoder(c).Decode(&view)
+	c.Close()
+	if err != nil || !view.OK {
+		return nil, nil, "", errors.New("the helper on this machine did not answer")
+	}
+	dst, err := meshFind(view.Peers, machine)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	ask := meshAskLocal{Op: "open", Agent: dst.Agent, Svc: svc, Direct: direct}
+	for _, v := range via {
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		hop, err := meshFind(view.Peers, v)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("--via: %v", err)
+		}
+		ask.Via = append(ask.Via, hop.Agent)
+	}
+	c, err = meshDialSock()
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("the helper on this machine stopped answering: %v", err)
+	}
+	b, _ := json.Marshal(ask)
+	if _, err := c.Write(append(b, '\n')); err != nil {
+		c.Close()
+		return nil, nil, "", fmt.Errorf("the helper on this machine stopped answering: %v", err)
+	}
+	r := bufio.NewReader(c)
+	line, err := putReadLine(r)
+	if err != nil {
+		c.Close()
+		return nil, nil, "", fmt.Errorf("the helper on this machine stopped answering: %v", err)
+	}
+	name := dst.Name
+	if name == "" {
+		name = dst.Agent
+	}
+	var ans struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(line, &ans) != nil || !ans.OK {
+		c.Close()
+		return nil, nil, "", fmt.Errorf("%s: %s", name, meshRefusal(ans.Error))
+	}
+	return c, r, name, nil
+}
+
 // runNcCLI is 'nc MACHINE SERVICE [--via A,B]': standard input and output
 // joined to a port on another computer. Made for ssh's ProxyCommand; it
 // prints nothing on standard output but the port's own bytes.
@@ -408,65 +468,12 @@ func runNcCLI(args []string) int {
 		warnf("%s", meshRefusal("bad-service"))
 		return 2
 	}
-	c, err := meshDialSock()
-	if err != nil {
-		warnf("the helper is not running on this machine, so there is no tunnel to ask: %v", err)
-		return 1
-	}
-	io.WriteString(c, `{"op":"peers"}`+"\n")
-	var view meshPeersAnswer
-	err = json.NewDecoder(c).Decode(&view)
-	c.Close()
-	if err != nil || !view.OK {
-		warnf("the helper on this machine did not answer")
-		return 1
-	}
-	dst, err := meshFind(view.Peers, pos[0])
+	c, r, _, err := meshOpenCLI(pos[0], svc, via, direct)
 	if err != nil {
 		warnf("%v", err)
 		return 1
 	}
-	ask := meshAskLocal{Op: "open", Agent: dst.Agent, Svc: svc, Direct: direct}
-	for _, v := range via {
-		if v = strings.TrimSpace(v); v == "" {
-			continue
-		}
-		hop, err := meshFind(view.Peers, v)
-		if err != nil {
-			warnf("--via: %v", err)
-			return 1
-		}
-		ask.Via = append(ask.Via, hop.Agent)
-	}
-	c, err = meshDialSock()
-	if err != nil {
-		warnf("the helper on this machine stopped answering: %v", err)
-		return 1
-	}
 	defer c.Close()
-	b, _ := json.Marshal(ask)
-	if _, err := c.Write(append(b, '\n')); err != nil {
-		warnf("the helper on this machine stopped answering: %v", err)
-		return 1
-	}
-	r := bufio.NewReader(c)
-	line, err := putReadLine(r)
-	if err != nil {
-		warnf("the helper on this machine stopped answering: %v", err)
-		return 1
-	}
-	var ans struct {
-		OK    bool   `json:"ok"`
-		Error string `json:"error"`
-	}
-	if json.Unmarshal(line, &ans) != nil || !ans.OK {
-		name := dst.Name
-		if name == "" {
-			name = dst.Agent
-		}
-		warnf("%s: %s", name, meshRefusal(ans.Error))
-		return 1
-	}
 	var sent atomic.Int64
 	up := make(chan error, 1)
 	go func() {

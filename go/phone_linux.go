@@ -329,7 +329,7 @@ func phoneProbe(fix int, full bool) ([]byte, error) {
 	if root {
 		dex = phoneProbeShared
 	}
-	if err := phoneDexHere(dex, root); err != nil {
+	if err := androidDexHere(dex, phoneProbeDex, root); err != nil {
 		return nil, err
 	}
 	wait := fix + 25
@@ -360,10 +360,10 @@ func phoneProbe(fix int, full bool) ([]byte, error) {
 	return line, nil
 }
 
-// phoneDexHere writes the probe where it is run from, when it is not
-// already there as this build has it.
-func phoneDexHere(path string, root bool) error {
-	if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, phoneProbeDex) {
+// androidDexHere writes a dex (the probe, the screen host) where it is run
+// from, when it is not already there as this build has it.
+func androidDexHere(path string, dex []byte, root bool) error {
+	if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, dex) {
 		return nil
 	}
 	mode := os.FileMode(0o600)
@@ -375,7 +375,7 @@ func phoneDexHere(path string, root bool) error {
 	}
 	tmp := path + ".part"
 	os.Remove(tmp)
-	if err := os.WriteFile(tmp, phoneProbeDex, mode); err != nil {
+	if err := os.WriteFile(tmp, dex, mode); err != nil {
 		return err
 	}
 	os.Chmod(tmp, mode)
@@ -592,7 +592,7 @@ func phoneProbeSub(subArgs []string, stdin string, timeout time.Duration) ([]byt
 	if root {
 		dex = phoneProbeShared
 	}
-	if err := phoneDexHere(dex, root); err != nil {
+	if err := androidDexHere(dex, phoneProbeDex, root); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

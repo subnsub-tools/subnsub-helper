@@ -120,14 +120,14 @@ func (se *sshSession) start(kind int, command string, done chan<- uint32) error 
 		if err != nil {
 			return err
 		}
-		cmd = exec.Command(self, sshSftpArg)
+		cmd = exec.Command(self, sshSubArg(kind))
 	}
 	if home, _ := os.UserHomeDir(); home != "" {
 		if fi, err := os.Stat(home); err == nil && fi.IsDir() {
 			cmd.Dir = home
 		}
 	}
-	if se.wantTTY && kind != sshSftp {
+	if se.wantTTY && sshSubArg(kind) == "" {
 		ptmx, tty, err := pty.Open()
 		if err != nil {
 			return err

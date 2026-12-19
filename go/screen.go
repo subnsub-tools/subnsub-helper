@@ -203,6 +203,10 @@ func (hub *screenHub) dial() (net.Conn, []byte, error) {
 // On a Mac it takes out being installed (user 2026-11-21: only a Mac with out
 // is shown).
 func (hub *screenHub) open(peer key.NodePublic, signer ed25519.PublicKey) (string, string) {
+	return hub.openMode(peer, signer, "")
+}
+
+func (hub *screenHub) openMode(peer key.NodePublic, signer ed25519.PublicKey, mode string) (string, string) {
 	if !consoleEnabled() {
 		return "", "console-off"
 	}
@@ -210,6 +214,11 @@ func (hub *screenHub) open(peer key.NodePublic, signer ed25519.PublicKey) (strin
 		return "", "screen-off"
 	}
 	if !screenHostOK() {
+		return "", "no-out"
+	}
+	// Eco is out's on a Mac, and a phone's own host on Android
+	// (screen_android_linux.go).
+	if mode == "eco" && !putSupported && !androidScreenOK() {
 		return "", "no-out"
 	}
 	var raw [16]byte
@@ -223,10 +232,33 @@ func (hub *screenHub) open(peer key.NodePublic, signer ed25519.PublicKey) (strin
 	}
 	hub.pending++
 	hub.mu.Unlock()
-	conn, hello, err := hub.dial()
+	var (
+		conn  net.Conn
+		hello []byte
+		err   error
+	)
+	if mode == "eco" && androidScreenOK() {
+		if conn, err = androidScreenDial(); err != nil {
+			conn = nil
+		}
+	} else if mode == "eco" {
+		conn = putTakeEcoScreen()
+	} else {
+		conn, hello, err = hub.dial()
+	}
 	hub.mu.Lock()
 	hub.pending--
-	if err != nil {
+	if mode == "eco" {
+		if conn == nil && err != nil {
+			hub.mu.Unlock()
+			warnf("screen: the phone's screen did not start: %v", err)
+			return "", "screen-failed"
+		}
+		if conn == nil {
+			hub.mu.Unlock()
+			return "", "out-not-ready"
+		}
+	} else if err != nil {
 		hub.mu.Unlock()
 		warnf("screen: no VNC server at port %d: %v", screenPort(), err)
 		return "", "no-vnc"

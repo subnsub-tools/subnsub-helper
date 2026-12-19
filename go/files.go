@@ -663,7 +663,7 @@ func (j *filesJob) walk(ctx context.Context) string {
 				if j.every {
 					// A Photos or Music library (private.go): the copy goes
 					// without it, and says something was left.
-					if privateName(name) {
+					if privateAt(dir, name) {
 						odd++
 						continue
 					}
@@ -716,7 +716,7 @@ func (j *filesJob) walk(ctx context.Context) string {
 					}
 					hits = append(hits, h)
 				}
-				if !isDir || filesNoDescend(name) || (skipTrees && filesSkipPath(full)) {
+				if !isDir || filesNoDescend(name) || privateAt(dir, name) || (skipTrees && filesSkipPath(full)) {
 					continue
 				}
 				if j.skip[full] {

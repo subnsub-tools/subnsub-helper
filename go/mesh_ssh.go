@@ -19,7 +19,8 @@ package main
 // The console switch is the switch for this too (meshServing).
 //
 // What a session may be: a shell, a command (the user's shell -c; cmd.exe /c
-// on Windows), and sftp (sshfs.go). The process side of a session is each
+// on Windows), sftp (sshfs.go), and the files as a coding agent asks for
+// them (mesh_agent.go). The process side of a session is each
 // system's own: mesh_ssh_unix.go, mesh_ssh_windows.go. A port of this machine's own loopback may be opened
 // through it, as a shell here could open it; nothing is listened for on the
 // caller's behalf, and no agent or display is forwarded.
@@ -68,6 +69,14 @@ const (
 // sshSftpArg is the hidden first argument this program answers sftp under
 // (main.go): the subsystem is this binary again, as a process of its own.
 const sshSftpArg = "sftp-server"
+
+// sshAgentSub is the subsystem a coding agent's bridge asks for
+// (mesh_mcp.go), and sshAgentArg the hidden argument this program answers
+// it under, as sftp's is (mesh_agent.go).
+const (
+	sshAgentSub = "subnsub-agent"
+	sshAgentArg = "agent-server"
+)
 
 func sshServerConfig() (*ssh.ServerConfig, error) {
 	ident, err := meshIdentity()
@@ -273,7 +282,20 @@ const (
 	sshShell = iota
 	sshExec
 	sshSftp
+	sshAgent
 )
+
+// sshSubArg is the hidden argument a subsystem's process is this program run
+// under; "" for a shell and a command, which are not subsystems.
+func sshSubArg(kind int) string {
+	switch kind {
+	case sshSftp:
+		return sshSftpArg
+	case sshAgent:
+		return sshAgentArg
+	}
+	return ""
+}
 
 type sshSession struct {
 	ch   ssh.Channel
@@ -413,10 +435,16 @@ func (se *sshSession) request(r *ssh.Request, done chan<- uint32) bool {
 		return se.start(sshExec, p.Command, done) == nil
 	case "subsystem":
 		var p struct{ Name string }
-		if ssh.Unmarshal(r.Payload, &p) != nil || p.Name != "sftp" {
+		if ssh.Unmarshal(r.Payload, &p) != nil {
 			return false
 		}
-		return se.start(sshSftp, "", done) == nil
+		switch p.Name {
+		case "sftp":
+			return se.start(sshSftp, "", done) == nil
+		case sshAgentSub:
+			return se.start(sshAgent, "", done) == nil
+		}
+		return false
 	case "signal":
 		var p struct{ Signal string }
 		if ssh.Unmarshal(r.Payload, &p) != nil {

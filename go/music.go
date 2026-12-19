@@ -307,10 +307,12 @@ func musicRelOK(p string) bool {
 	if p == "" || len(p) > 1024 || !utf8.ValidString(p) || strings.ContainsAny(p, "\x00\\") || strings.HasPrefix(p, "/") {
 		return false
 	}
+	prev := ""
 	for _, seg := range strings.Split(p, "/") {
-		if seg == "" || seg == "." || seg == ".." || privateName(seg) {
+		if seg == "" || seg == "." || seg == ".." || privateAt(prev, seg) {
 			return false
 		}
+		prev = seg
 	}
 	return true
 }
@@ -880,7 +882,7 @@ func musicWalkDir(ctx context.Context, rs *musicRootState, prev func(string) *mu
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != "." && (musicSkipDir(name) || strings.Count(p, "/") >= musicDepthMax) {
+			if p != "." && (musicSkipDir(name) || privateAt(path.Dir(p), name) || strings.Count(p, "/") >= musicDepthMax) {
 				return fs.SkipDir
 			}
 			// Read next, and where the system may stop to ask.

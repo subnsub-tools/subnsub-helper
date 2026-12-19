@@ -480,8 +480,8 @@ func (s *stScan) walk(ctx context.Context, path, name string, fi os.FileInfo, ca
 		s.liveCats = s.cats
 		s.curMu.Unlock()
 	}
-	if depth > 0 && privateName(name) {
-		// A Photos or Music library (private.go): never opened, whatever
+	if depth > 0 && privateAt(filepath.Dir(path), name) {
+		// Photos, Music or iCloud Drive (private.go): never opened, whatever
 		// the system would allow. What it holds goes uncounted.
 		n.Private = true
 		return n
@@ -1235,7 +1235,7 @@ func storageEmptyIn(ctx context.Context, root *os.Root, real, sub string, fi os.
 // left where it is, with the folders that hold it, and said to be left —
 // checked as each entry is reached, not only before.
 func storageRemoveIn(root *os.Root, rel string) error {
-	if privateName(filepath.Base(rel)) {
+	if privateAt(filepath.Dir(rel), filepath.Base(rel)) {
 		return errStorageKept
 	}
 	fi, err := root.Lstat(rel)
@@ -1312,11 +1312,11 @@ func storageGlobSize(dir string, globs []string) int64 {
 // filesystem, or a Photos or Music library, which is not gone into
 // (private.go) and so not removed either.
 func storageDuIn(root *os.Root, rel string, dev uint64, okDev bool) (n int64, foreign bool) {
-	_ = fs.WalkDir(root.FS(), rel, func(_ string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(root.FS(), rel, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if privateName(d.Name()) {
+		if privateAt(filepath.Dir(p), d.Name()) {
 			foreign = true
 			if d.IsDir() {
 				return fs.SkipDir

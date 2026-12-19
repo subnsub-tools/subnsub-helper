@@ -993,9 +993,14 @@ func directCapsFor(r *http.Request) []string {
 				}
 				// The machine's screen (screen.go): the console's grant, to a
 				// browser on the list and not a portable copy, where a key is
-				// pinned. On a Mac, only where out is installed.
+				// pinned. On a Mac, only where out is installed; eco where out
+				// has parked a screen for it, or on a phone, whose own host
+				// serves it (screen_android_linux.go).
 				if screenEnabled() && loadTrust().sealed && screenHostOK() {
 					caps = append(caps, transport.CapScreen)
+					if (putSupported && putEcoScreenReady()) || androidScreenOK() {
+						caps = append(caps, transport.CapScreenEco)
+					}
 				}
 				// put on this Mac reaching put on the owner's other Macs
 				// (put.go): where put runs and a key is pinned, the list
@@ -1244,7 +1249,9 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 				// and its press for that connects by VNC.
 				if c.Cmd == "out" {
 					res.Error = "out-not-ready"
-				} else if tok, why := h.screens.open(peer, commandSigner(c, id, loadTrust())); why != "" {
+				} else if c.Cmd != "" && c.Cmd != "eco" {
+					res.Error = "bad-args"
+				} else if tok, why := h.screens.openMode(peer, commandSigner(c, id, loadTrust()), c.Cmd); why != "" {
 					res.Error = why
 				} else {
 					res = consoleResult{ID: c.ID, Kind: "screen", Code: 0, Out: tok}

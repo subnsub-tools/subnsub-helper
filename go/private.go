@@ -9,7 +9,9 @@ import (
 )
 
 // Photos and Music libraries (user, 2026-12-05: never open the photo library
-// or the music library, ever): the helper never opens one,
+// or the music library, ever), and since 2026-12-19 all Photos, Apple Music
+// and iCloud Drive keep anywhere (user: the helper never, ever touches Photos,
+// Apple Music or iCloud Drive): the helper never opens one,
 // lists, reads, copies, moves, serves, counts or clears what is in it, on any
 // system and whatever access the system gives it, Full Disk Access included;
 // and one is never the reason Full Disk Access is offered (accessGate).
@@ -46,7 +48,37 @@ var privateNames = map[string]bool{
 	"itunes music library.xml":   true,
 	"itunes library extras.itdb": true,
 	"itunes library genius.itdb": true,
+
+	// iCloud Drive: the folder macOS keeps it in, its own app's folder in
+	// it, and its daemon's data; the folders iCloud for Windows makes.
+	"mobile documents":    true,
+	"com~apple~clouddocs": true,
+	"clouddocs":           true,
+	"icloud drive":        true,
+	"iclouddrive":         true,
+	"icloud photos":       true,
+
+	// What Photos, Music and TV keep outside their libraries, in caches and
+	// containers named for them: macOS asks for Photos, or for Media & Apple
+	// Music, before one is opened (seen 2026-12-19, ~/Library/Caches/
+	// com.apple.Music and com.apple.TV).
+	"com.apple.photos":          true,
+	"com.apple.photolibraryd":   true,
+	"com.apple.photoanalysisd":  true,
+	"com.apple.mediaanalysisd":  true,
+	"com.apple.cloudphotod":     true,
+	"com.apple.music":           true,
+	"com.apple.tv":              true,
+	"com.apple.itunes":          true,
+	"com.apple.itunescloud":     true,
+	"com.apple.amplibraryagent": true,
+	"com.apple.ampartworkagent": true,
 }
+
+// privatePlaces: a folder whose own name is too common to stand alone, told
+// by the folder it is in. Library/Photos is where macOS keeps the libraries
+// Photos makes for itself; opening it is what has macOS ask for Photos.
+var privatePlaces = map[string]string{"photos": "library"}
 
 // privateName: one entry's name is a library's.
 func privateName(name string) bool {
@@ -54,11 +86,36 @@ func privateName(name string) bool {
 	return privateNames[l] || privateExts[filepath.Ext(l)]
 }
 
+// privateAt: the entry called name, in the folder dir, is private: by its
+// name, or by its name and the folder's (privatePlaces). Every walk asks this
+// of each folder before it opens it.
+func privateAt(dir, name string) bool {
+	if privateName(name) {
+		return true
+	}
+	in, ok := privatePlaces[strings.ToLower(name)]
+	return ok && strings.EqualFold(privateLast(dir), in)
+}
+
+// privateLast: the last name in p, either separator.
+func privateLast(p string) string {
+	p = strings.TrimRight(p, `/\`)
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
 // privatePath: p is a library or inside one, by its names alone: nothing is
 // looked at. Both separators count, so a Windows path reads the same here.
 func privatePath(p string) bool {
-	for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if privateName(part) {
+	parts := strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' })
+	for i, part := range parts {
+		in := ""
+		if i > 0 {
+			in = parts[i-1]
+		}
+		if privateAt(in, part) {
 			return true
 		}
 	}

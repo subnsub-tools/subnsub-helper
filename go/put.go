@@ -719,6 +719,81 @@ const putMaxScreens = 4
 // 2026-11-24, the web page needs ordinary VNC alone); and until 2026.11.25.1
 // the page's screen opened only while out kept one (user 2026-11-25: the
 // switch is gone). out still waits for a word that no longer comes.
+type putEcoScreenConn struct {
+	c    net.Conn
+	done chan struct{}
+	lost bool
+}
+
+var putEcoScreens struct {
+	sync.Mutex
+	conns []*putEcoScreenConn
+}
+
+func putParkEcoScreen(c net.Conn) {
+	w := &putEcoScreenConn{c: c, done: make(chan struct{})}
+	putEcoScreens.Lock()
+	if len(putEcoScreens.conns) >= putMaxScreens {
+		putEcoScreens.conns[0].c.Close()
+		putEcoScreens.conns = putEcoScreens.conns[1:]
+	}
+	putEcoScreens.conns = append(putEcoScreens.conns, w)
+	putEcoScreens.Unlock()
+	go w.watch()
+}
+
+func (w *putEcoScreenConn) watch() {
+	var b [1]byte
+	_, err := w.c.Read(b[:])
+	var ne net.Error
+	taken := errors.As(err, &ne) && ne.Timeout()
+	putEcoScreens.Lock()
+	for i, x := range putEcoScreens.conns {
+		if x == w {
+			putEcoScreens.conns = append(putEcoScreens.conns[:i], putEcoScreens.conns[i+1:]...)
+			w.c.Close()
+			break
+		}
+	}
+	putEcoScreens.Unlock()
+	w.lost = !taken
+	close(w.done)
+}
+
+func putTakeEcoScreen() net.Conn {
+	for {
+		putEcoScreens.Lock()
+		n := len(putEcoScreens.conns)
+		if n == 0 {
+			putEcoScreens.Unlock()
+			return nil
+		}
+		w := putEcoScreens.conns[n-1]
+		putEcoScreens.conns = putEcoScreens.conns[:n-1]
+		putEcoScreens.Unlock()
+		w.c.SetReadDeadline(time.Now())
+		<-w.done
+		if w.lost {
+			w.c.Close()
+			continue
+		}
+		w.c.SetReadDeadline(time.Time{})
+		w.c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if _, err := w.c.Write([]byte("{\"from\":\"page\"}\n")); err != nil {
+			w.c.Close()
+			continue
+		}
+		w.c.SetWriteDeadline(time.Time{})
+		return w.c
+	}
+}
+
+func putEcoScreenReady() bool {
+	putEcoScreens.Lock()
+	defer putEcoScreens.Unlock()
+	return len(putEcoScreens.conns) > 0
+}
+
 func putParkScreen(c net.Conn) {
 	putLocal.Lock()
 	if len(putLocal.screens) >= putMaxScreens {
@@ -928,7 +1003,7 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "path", "host", "unhost", "history", "history-archive", "shelf-list", "settings-sync", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
+	case "peers", "open", "accept", "screen", "screen-eco", "path", "host", "unhost", "history", "history-archive", "shelf-list", "settings-sync", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
 		if !putSeen.Swap(true) {
 			// out has just begun to run here: the other Macs are to hear of
 			// this one (primary_ask.go).
@@ -966,6 +1041,12 @@ func servePutLocal(c net.Conn) {
 			return
 		}
 		putParkScreen(c)
+	case "screen-eco":
+		if r.Buffered() > 0 {
+			c.Close()
+			return
+		}
+		putParkEcoScreen(c)
 	case "history":
 		if r.Buffered() > 0 {
 			// Nothing may follow until the page has asked.

@@ -238,6 +238,9 @@ const (
 	// to the page's viewer (helper screen.go). The console's switch and a
 	// pinned key, to an allowlisted browser; MON_SCREEN=off turns it off.
 	CapScreen = "screen"
+	// CapScreenEco: Out! on this Mac has a Low-Bandwidth (eco + native WebRTC UDP)
+	// screen session parked on put.sock and ready for the Monitor page.
+	CapScreenEco = "screen-eco"
 	// CapPut: put, the voice-typing app, runs here and reaches put on the
 	// owner's other Macs through this helper (main package, put.go); the
 	// page asks put-key and sends the list of those Macs.
