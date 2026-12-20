@@ -265,7 +265,7 @@ func meshPathScore(legs []meshScore) (meshVia, bool) {
 	v := 100 * math.Pow(meshLatencyPart(p.Ms), 0.35) * math.Pow(meshLossPart(1-keep), 0.35) *
 		math.Pow(meshJitterPart(p.JitterMs), 0.10) * math.Pow(clamp01(steady), 0.20)
 	v = math.Min(v-meshPathHop*float64(len(legs)-1), low)
-	if v <= 0 {
+	if math.IsNaN(v) || v <= 0 {
 		return p, false
 	}
 	round := func(x float64) float64 { return math.Round(10*x) / 10 }

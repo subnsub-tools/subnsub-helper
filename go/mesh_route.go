@@ -25,6 +25,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -57,6 +58,18 @@ func meshCarriesFor(p, next meshPeer) bool {
 // meshRouteUpdate takes the scores after a round and moves each peer's road
 // toward what they say.
 func meshRouteUpdate(links []meshQualityLink) {
+	// Said once the lock is let go: the log may be slow, and a stream being
+	// opened must not wait on it.
+	type moved struct {
+		l   meshQualityLink
+		via []string
+	}
+	var said []moved
+	defer func() {
+		for _, m := range said {
+			meshRouteSay(m.l, m.via)
+		}
+	}()
 	meshRoutes.Lock()
 	defer meshRoutes.Unlock()
 	if meshRoutes.m == nil {
@@ -103,6 +116,7 @@ func meshRouteUpdate(links []meshQualityLink) {
 		default:
 			st.want, st.streak = slices.Clone(best), 1
 		}
+		was := st.via
 		switch {
 		case st.streak >= meshRouteRounds:
 			st.via, st.want, st.streak, st.bad = st.want, nil, 0, 0
@@ -111,12 +125,40 @@ func meshRouteUpdate(links []meshQualityLink) {
 			// enough to take its place: straight there meanwhile.
 			st.via, st.bad = nil, 0
 		}
+		if !slices.Equal(was, st.via) {
+			said = append(said, moved{l, slices.Clone(st.via)})
+		}
 	}
 	for agent := range meshRoutes.m {
 		if !seen[agent] {
 			delete(meshRoutes.m, agent)
 		}
 	}
+}
+
+// meshRouteSay writes a change of road into this machine's log: the only
+// trace of when the roads moved, and on what scores.
+func meshRouteSay(l meshQualityLink, via []string) {
+	// A computer the owner's rules route to is reached by the rule's road
+	// whatever the scores choose: nothing moved, nothing is said.
+	if p, ok := meshPeerByAgent(l.Agent); ok && len(p.Via) > 0 {
+		return
+	}
+	if len(via) == 0 {
+		warnf("mesh: new connections to %s go straight there again (scores %.0f)", meshPeerLabel(l.Agent), l.Score.Score)
+		return
+	}
+	names := make([]string, len(via))
+	score := 0.0
+	for i, a := range via {
+		names[i] = meshPeerLabel(a)
+	}
+	for _, p := range l.Paths {
+		if slices.Equal(p.Via, via) {
+			score = p.Score
+		}
+	}
+	warnf("mesh: new connections to %s go through %s now (straight scores %.0f, that way %.0f)", meshPeerLabel(l.Agent), strings.Join(names, " then "), l.Score.Score, score)
 }
 
 // meshRouteAuto is the road the scores chose to the peer: nil, straight.
@@ -147,11 +189,20 @@ func meshRouteAuto(agent string) []string {
 // meshRouteDrop forgets the chosen road to the peer, where it is still the
 // one that did not open.
 func meshRouteDrop(agent string, via []string) {
+	dropped := false
 	meshRoutes.Lock()
-	if st := meshRoutes.m[agent]; st != nil && slices.Equal(st.via, via) {
+	if st := meshRoutes.m[agent]; st != nil && len(st.via) > 0 && slices.Equal(st.via, via) {
 		st.via, st.want, st.streak, st.bad = nil, nil, 0, 0
+		dropped = true
 	}
 	meshRoutes.Unlock()
+	if dropped {
+		names := make([]string, len(via))
+		for i, a := range via {
+			names[i] = meshPeerLabel(a)
+		}
+		warnf("mesh: the road to %s through %s did not open; new connections go straight there", meshPeerLabel(agent), strings.Join(names, " then "))
+	}
 }
 
 // meshOpenRouted opens ask on d by via and, where via was the scores' choice

@@ -27,8 +27,8 @@ func TestMeshScoreParts(t *testing.T) {
 		{"latency 900 ms", meshLatencyPart(900), 0},
 		{"loss none", meshLossPart(0), 1}, {"loss 0.5%", meshLossPart(0.005), 0.9},
 		{"loss 1.25%", meshLossPart(0.0125), 0.7}, {"loss 2%", meshLossPart(0.02), 0.5},
-		{"loss 5%", meshLossPart(0.05), 0.2}, {"loss 10%", meshLossPart(0.10), 0}, {"loss 40%", meshLossPart(0.4), 0},
-		{"jitter 2 ms", meshJitterPart(2), 1}, {"jitter 52.5 ms", meshJitterPart(52.5), 0.5}, {"jitter 300 ms", meshJitterPart(300), 0},
+		{"loss 5%", meshLossPart(0.05), 0.2}, {"loss a hair under 10%", meshLossPart(0.1 - 1e-17), 0}, {"loss 5 of 50", meshLossPart(float64(50-45) / 50), 0}, {"loss 10%", meshLossPart(0.10), 0}, {"loss 40%", meshLossPart(0.4), 0},
+		{"jitter 2 ms", meshJitterPart(2), 1}, {"jitter 52.5 ms", meshJitterPart(52.5), 0.5}, {"jitter 300 ms", meshJitterPart(300), 0.2}, {"jitter 81 ms", meshJitterPart(81), 0.2}, {"jitter 70 ms", meshJitterPart(70), 0.316},
 		{"steady, a clean day", meshSteadyPart(1440, 0, 0, 0), 1},
 		{"steady, nothing yet", meshSteadyPart(0, 0, 0, 0), 1},
 		{"steady, a tenth dead in two drops", meshSteadyPart(1000, 100, 2, 0), 0.81 / 1.3},
@@ -398,5 +398,60 @@ func TestNetEntriesOfComputersThatMeasure(t *testing.T) {
 	}
 	if _, ok := entryFor(onB, "box-d"); ok {
 		t.Fatal("box-b holds a computer that neither measures nor is named")
+	}
+}
+
+// One ping lost in an hour of clean rounds is not a lossy road; jitter alone
+// never brings a road that loses nothing to nothing.
+func TestMeshScoreIsNotThrownByOnePingOrByJitter(t *testing.T) {
+	var rec meshRecord
+	at := int64(1_800_000_000)
+	add := func(r meshRound) meshScore {
+		at += 60
+		r.At = at
+		rec.add(r)
+		return rec.scoreAt(time.Unix(at, 0), true)
+	}
+	good := meshRound{Sent: 5, Got: 5, Ms: 14, Jitter: 0.6, Road: "direct"}
+	var s meshScore
+	for i := 0; i < 40; i++ {
+		s = add(good)
+	}
+	lost := good
+	lost.Got = 4
+	if s = add(lost); s.Now < 70 || s.Score < 85 {
+		t.Fatalf("one lost ping: %+v", s)
+	}
+	// Loss that goes on is still seen within minutes.
+	for i := 0; i < 4; i++ {
+		s = add(lost)
+	}
+	if s.Now != 0 || s.Score > 40 {
+		t.Fatalf("a ping lost in each of five rounds: %+v", s)
+	}
+	// The same with only four rounds in the five minutes (a round is kept
+	// when it ends): a ping lost in each is still loss.
+	var short meshRecord
+	t0 := at
+	for i := 0; i < 34; i++ {
+		t0 += 75
+		r := good
+		if i >= 30 {
+			r = lost
+		}
+		r.At = t0
+		short.add(r)
+	}
+	if got := short.scoreAt(time.Unix(t0, 0), true); got.Now != 0 {
+		t.Fatalf("a ping lost in each of four rounds: %+v", got)
+	}
+	// A relayed road, nothing lost, times swinging by 150 ms.
+	var relay meshRecord
+	for i := 0; i < 40; i++ {
+		at += 60
+		relay.add(meshRound{At: at, Sent: 5, Got: 5, Ms: 55, Jitter: 150, Road: "derp"})
+	}
+	if s = relay.scoreAt(time.Unix(at, 0), true); s.Score < 60 || s.Score > 80 {
+		t.Fatalf("heavy jitter, no loss: %+v", s)
 	}
 }

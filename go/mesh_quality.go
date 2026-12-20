@@ -22,7 +22,8 @@ package main
 //
 //	latency  1 at 20 ms and under, 0 at 400 ms and over, by the logarithm
 //	loss     1 at none, 0.9 at 0.5%, 0.5 at 2%, 0.2 at 5%, 0 at 10% and over
-//	jitter   1 at 5 ms and under, 0 at 100 ms and over
+//	jitter   1 at 5 ms and under, 0.2 at 81 ms and over (never 0: it is the
+//	         least of the four, and takes 15% off at most)
 //	steady   from the last day: the share of rounds that got through, how
 //	         often the road was lost, how often it changed between direct
 //	         and relayed
@@ -33,7 +34,8 @@ package main
 // stretch in which nothing came back scores 0.
 //
 // WHAT HISTORY DOES. The score given is half the last five minutes, three
-// tenths the last hour and two tenths the same hour of the day over the last
+// tenths the last hour (the loss of the five minutes is halved by counting as
+// many pings again as answered: one lost ping is not a lossy road) and two tenths the same hour of the day over the last
 // week (a road that is poor every evening is known to be before the evening
 // comes); a part with no rounds gives its weight to the others. It falls as
 // far as the rounds say at once and rises two points a round at most, so a
@@ -165,17 +167,30 @@ func meshLossPart(lost float64) float64 {
 	for i := 1; i < len(pts); i++ {
 		if lost <= pts[i][0] {
 			a, b := pts[i-1], pts[i]
-			return a[1] + (b[1]-a[1])*(lost-a[0])/(b[0]-a[0])
+			// Clamped: at a point the sum can come out a hair under 0, and a
+			// negative part would make the score not a number.
+			return clamp01(a[1] + (b[1]-a[1])*(lost-a[0])/(b[0]-a[0]))
 		}
 	}
 	return 0
 }
 
+// meshJitterFloor: the least the jitter part is. It is a tenth of the score's
+// weight, and a part of 0 would make the whole score 0: a relayed road with
+// no loss whose times swing by 100 ms is a worse road, not a dead one
+// (m2 to m1 over DERP, 2026-12-20: 30 shown with nothing lost in 11 hours).
+// At the floor it takes about 15% off.
+const meshJitterFloor = 0.2
+
+// meshLossCalm: pings taken as answered beside the last five minutes' own,
+// at most.
+const meshLossCalm = 25
+
 func meshJitterPart(ms float64) float64 {
 	if ms <= 5 {
 		return 1
 	}
-	return clamp01(1 - (ms-5)/95)
+	return math.Max(meshJitterFloor, clamp01(1-(ms-5)/95))
 }
 
 // meshSteadyPart: the share of a day's rounds that got through, squared, less
@@ -200,8 +215,11 @@ func (s meshStretch) score(steady float64) float64 {
 	if s.Sent > 0 {
 		lost = float64(s.Sent-s.Got) / float64(s.Sent)
 	}
-	v := math.Pow(meshLatencyPart(s.Ms), 0.35) * math.Pow(meshLossPart(lost), 0.35) *
-		math.Pow(meshJitterPart(s.Jitter), 0.10) * math.Pow(clamp01(steady), 0.20)
+	v := math.Pow(clamp01(meshLatencyPart(s.Ms)), 0.35) * math.Pow(clamp01(meshLossPart(lost)), 0.35) *
+		math.Pow(clamp01(meshJitterPart(s.Jitter)), 0.10) * math.Pow(clamp01(steady), 0.20)
+	if math.IsNaN(v) {
+		return 0
+	}
 	return math.Round(1000*v) / 10
 }
 
@@ -332,6 +350,16 @@ func (rec *meshRecord) scoreAt(now time.Time, rise bool) meshScore {
 		}
 	}
 	s5, s60, sw := meshStretchOfRounds(five), meshStretchOfRounds(hour), meshStretchOfHours(same)
+	if s5.Got > 0 {
+		// Five rounds are 25 pings, and one lost among them would read as
+		// 4%, a lossy road. They are counted as if as many again had come
+		// back: one lost reads as 2%, five (a ping a round) as 10%, and
+		// five minutes in which nothing came back stay what they are.
+		// (No more than were sent: with fewer rounds in the window a ping
+		// a round still reads as 10%.)
+		calm := min(s5.Sent, meshLossCalm)
+		s5.Sent, s5.Got = s5.Sent+calm, s5.Got+calm
+	}
 	out.Now, out.Hour, out.Week = s5.score(steady), s60.score(steady), sw.score(steady)
 	sum, weight := 0.0, 0.0
 	for _, p := range [][2]float64{{out.Now, 0.5}, {out.Hour, 0.3}, {out.Week, 0.2}} {
