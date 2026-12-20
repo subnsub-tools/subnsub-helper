@@ -350,7 +350,17 @@ func TestMeshQualityIsKeptOnDisk(t *testing.T) {
 	if len(v) != 1 || v[0].Agent != "box-a" || v[0].Name != "A" || len(v[0].Rounds) != 3 || len(v[0].Hours) == 0 || v[0].Score.Score < 99 || !v[0].Score.Provisional {
 		t.Fatalf("read back: %+v", v)
 	}
-	if v = meshQualityView(names, false, now); len(v) != 1 || v[0].Rounds != nil || v[0].Hours != nil {
+	if len(v) == 1 {
+		if len(v[0].Curve) == 0 || len(v[0].Curve) > len(v[0].Hours) {
+			t.Fatalf("an hour's score for each hour kept: %d of %d", len(v[0].Curve), len(v[0].Hours))
+		}
+		for _, p := range v[0].Curve {
+			if math.IsNaN(p[1]) || p[1] < 0 || p[1] > 100 {
+				t.Fatalf("an hour scored %v", p)
+			}
+		}
+	}
+	if v = meshQualityView(names, false, now); len(v) != 1 || v[0].Rounds != nil || v[0].Hours != nil || v[0].Curve != nil {
 		t.Fatalf("without history: %+v", v)
 	}
 }
@@ -453,5 +463,19 @@ func TestMeshScoreIsNotThrownByOnePingOrByJitter(t *testing.T) {
 	}
 	if s = relay.scoreAt(time.Unix(at, 0), true); s.Score < 60 || s.Score > 80 {
 		t.Fatalf("heavy jitter, no loss: %+v", s)
+	}
+}
+
+func TestMeshHistoryOnlyKeepsOnePeers(t *testing.T) {
+	h := func(a string) meshQualityLink {
+		return meshQualityLink{Agent: a, Score: meshScore{Score: 90}, Rounds: []meshRound{{At: 1}}, Hours: []meshHour{{At: 1}}, Curve: [][2]float64{{1, 90}}}
+	}
+	links := []meshQualityLink{h("box-a"), h("box-b")}
+	meshHistoryOnly(links, "box-b")
+	if links[0].Rounds != nil || links[0].Hours != nil || links[0].Curve != nil || links[0].Score.Score != 90 {
+		t.Fatalf("the other peer's history went with the answer: %+v", links[0])
+	}
+	if len(links[1].Rounds) != 1 || len(links[1].Hours) != 1 || len(links[1].Curve) != 1 {
+		t.Fatalf("the peer asked for lost its history: %+v", links[1])
 	}
 }

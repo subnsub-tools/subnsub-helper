@@ -350,9 +350,20 @@ func meshQualityNow(history, paths bool) meshQualityAnswer {
 	return out
 }
 
+// meshHistoryOnly leaves the history of one peer and takes the others'; the
+// scores stay.
+func meshHistoryOnly(links []meshQualityLink, peer string) {
+	for i := range links {
+		if links[i].Agent != peer {
+			links[i].Rounds, links[i].Hours, links[i].Curve = nil, nil, nil
+		}
+	}
+}
+
 // runMeshQuality answers a page with the score of the road to each peer:
 // {"mode","measuring","links":[{agent,name,score{…},rounds,hours}],"silent"}.
-// Cmd is "" or {"history":true} for the rounds and hours as well, {"net":true}
+// Cmd is "" or {"history":true} for the rounds, the hours and each hour's
+// score as well ({"history":true,"peer":"<agent>"} for one peer's), {"net":true}
 // for what each peer said of its own roads. It reads
 // and changes nothing.
 func runMeshQuality(c consoleCmd) consoleResult {
@@ -363,12 +374,18 @@ func runMeshQuality(c consoleCmd) consoleResult {
 	var ask struct {
 		History bool `json:"history"`
 		Net     bool `json:"net"`
+		// With history: only this peer's, since the history of every peer
+		// can be more than a frame holds.
+		Peer string `json:"peer"`
 	}
 	if c.Cmd != "" && json.Unmarshal([]byte(c.Cmd), &ask) != nil {
 		res.Error = "bad-args"
 		return res
 	}
 	ans := meshQualityNow(ask.History, true)
+	if ask.History && ask.Peer != "" {
+		meshHistoryOnly(ans.Links, ask.Peer)
+	}
 	b, _ := json.Marshal(ans)
 	if ask.Net {
 		// What is left of the frame after this computer's own roads.

@@ -501,8 +501,9 @@ type meshQualityLink struct {
 	Name  string    `json:"name,omitempty"`
 	Score meshScore `json:"score"`
 	// With the history asked for.
-	Rounds []meshRound `json:"rounds,omitempty"`
-	Hours  []meshHour  `json:"hours,omitempty"`
+	Rounds []meshRound  `json:"rounds,omitempty"`
+	Hours  []meshHour   `json:"hours,omitempty"`
+	Curve  [][2]float64 `json:"curve,omitempty"`
 	// The best roads there through other computers (mesh_paths.go).
 	Paths []meshVia `json:"paths,omitempty"`
 	// The computers a new stream there goes through now, by the scores'
@@ -512,6 +513,21 @@ type meshQualityLink struct {
 
 // meshQualityView is the score of each peer in names that has a record,
 // with its rounds and hours where history is asked for.
+// meshCurve is each hour's own score, [the hour's first second, the score],
+// for a page to draw: a page scores nothing itself, so a change to the
+// score here changes what every page shows.
+func meshCurve(hours []meshHour) [][2]float64 {
+	out := make([][2]float64, 0, len(hours))
+	for _, h := range hours {
+		v := meshStretchOfHours([]meshHour{h}).score(meshSteadyPart(h.Rounds, h.Dead, h.Drops, h.Flips))
+		if v < 0 {
+			continue
+		}
+		out = append(out, [2]float64{float64(h.At), math.Round(10*v) / 10})
+	}
+	return out
+}
+
 func meshQualityView(names map[string]string, history bool, now time.Time) []meshQualityLink {
 	meshQuality.Lock()
 	defer meshQuality.Unlock()
@@ -526,6 +542,7 @@ func meshQualityView(names map[string]string, history bool, now time.Time) []mes
 		if history {
 			l.Rounds = append([]meshRound(nil), rec.Rounds...)
 			l.Hours = append([]meshHour(nil), rec.Hours...)
+			l.Curve = meshCurve(rec.Hours)
 		}
 		out = append(out, l)
 	}
