@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,9 @@ func netReset() {
 	meshState.Lock()
 	meshState.net, meshState.netOn = nil, false
 	meshState.Unlock()
+	putState.Lock()
+	putState.net, putState.netOn = nil, false
+	putState.Unlock()
 }
 
 // netDev is one of the owner's devices: a key that signs policies and
@@ -1157,5 +1161,115 @@ func TestNetAPasskeyAddedFromAfarApprovesNothing(t *testing.T) {
 	netTake(h, netBundle{Seq: 2, Policy: dev.policy(netPolicy{Rev: 1, Members: netMembersOf(a, b), Ok: okay})}, dev.judge(), netGuardOn)
 	if w := netRead(h, dev.judge()); len(w.members) != 2 {
 		t.Fatalf("the owner's passkey approved %d members", len(w.members))
+	}
+}
+
+func TestNetPutAndHostRequireBidirectionalRules(t *testing.T) {
+	newMeshFixture(t)
+	wasPut := putSupported
+	putSupported = true
+	putReset()
+	netReset()
+	t.Cleanup(func() {
+		putSupported = wasPut
+		putReset()
+		netReset()
+	})
+
+	pk := newP256Passkey(t, elliptic.P256())
+	if err := pinPasskey(pk.line); err != nil {
+		t.Fatal(err)
+	}
+	dpub, dpriv := enrolled(t, pk, "net-dev-put")
+	dev := netDev{dpub, dpriv}
+	self := agentID()
+	peer := newNetBox("box-peer")
+	peerNode := key.NewNode().Public()
+	peerAddr := testPutAddr(t)
+	cardObj := netCard{V: 1, Agent: peer.agent, Name: "the " + peer.agent, Addr: peerAddr, At: time.Now().Unix(), Keys: map[string]string{self: netNodeText()}}
+	cardDoc, _ := json.Marshal(cardObj)
+	cardSig := ed25519.Sign(peer.priv, append([]byte(cardSigVersion+"\n"), cardDoc...))
+	peerCard := netSigned{Doc: string(cardDoc), Sig: base64.StdEncoding.EncodeToString(cardSig)}
+
+	// Seed a put-peers entry and host-at pointing at peer's tunnel address.
+	entryBytes, _ := json.Marshal(putPeerArgs{Name: "Peer Mac", Addr: peerAddr, Key: nodeText(peerNode)})
+	if r := runPutPeer(consoleCmd{ID: "pp1", Kind: "put-peer", Target: peer.agent, Cmd: string(entryBytes)}); r.Code != 0 {
+		t.Fatalf("seed put-peer: %+v", r)
+	}
+	hostCmd, _ := json.Marshal(map[string]string{"a": peerAddr})
+	if r := runHostKey(consoleCmd{ID: "hk1", Kind: "host-key", Cmd: string(hostCmd)}); r.Code != 0 {
+		t.Fatalf("seed host-key: %+v", r)
+	}
+
+	members := map[string]string{self: machinePublic(), peer.agent: b64(peer.pub)}
+	relay := &fakeNetRelay{cards: map[string]netSigned{}}
+	srv := httptest.NewServer(relay)
+	defer srv.Close()
+
+	// 1. One-way rule only (peer -> self, without self -> peer): Out! and Main Helper access are refused.
+	oneWay := []netRule{{From: peer.agent, To: self, Svc: []string{"ssh"}}}
+	ok1 := netApprove(t, pk, netOkSet{N: 1, Members: members, Rules: oneWay}, goodAssertion())
+	relay.bundle = netBundle{Seq: 1, Policy: dev.policy(netPolicy{Rev: 1, Members: members, Rules: oneWay, Ok: ok1}), Cards: []netSigned{peerCard}}
+	if err := netSync(srv.Client(), srv.URL, "token", true); err != nil {
+		t.Fatal(err)
+	}
+	if !putNetHeld() || len(putPeers()) != 0 {
+		t.Fatalf("one-way rule allowed put peers: gated=%v peers=%+v", putNetHeld(), putPeers())
+	}
+	if _, ok := putPeerForNode(peerNode); ok {
+		t.Fatal("one-way rule admitted peer node for put")
+	}
+	if hostAtRead() != "" || hostAvailable() {
+		t.Fatalf("one-way rule allowed host-at: %q available=%v", hostAtRead(), hostAvailable())
+	}
+	if allowed, gated := netPairMutual(self, peer.agent); !gated || allowed {
+		t.Fatalf("netPairMutual on one-way rule: allowed=%v gated=%v", allowed, gated)
+	}
+
+	// 2. Mutual rules (peer -> self AND self -> peer): Out! and Main Helper access are allowed.
+	bothWays := []netRule{
+		{From: peer.agent, To: self, Svc: []string{"ssh"}},
+		{From: self, To: peer.agent, Svc: []string{"ssh"}},
+	}
+	ok2 := netApprove(t, pk, netOkSet{N: 2, Members: members, Rules: bothWays}, goodAssertion())
+	relay.mu.Lock()
+	relay.bundle = netBundle{Seq: 10, Policy: dev.policy(netPolicy{Rev: 2, Members: members, Rules: bothWays, Ok: ok2}), Cards: []netSigned{peerCard}}
+	relay.mu.Unlock()
+	if err := netSync(srv.Client(), srv.URL, "token", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(putPeers()) != 1 || putPeers()[0].Agent != peer.agent {
+		t.Fatalf("mutual rules did not allow put peer: %+v", putPeers())
+	}
+	if _, ok := putPeerForNode(peerNode); !ok {
+		t.Fatal("mutual rules did not admit peer node for put")
+	}
+	if hostAtRead() != peerAddr || !hostAvailable() {
+		t.Fatalf("mutual rules did not allow host-at: %q available=%v", hostAtRead(), hostAvailable())
+	}
+
+	// Track an active Out! stream with peer, then revoke one direction: stream is cut at once.
+	aConn, bConn := net.Pipe()
+	defer aConn.Close()
+	defer bConn.Close()
+	untrack := putTrack(peer.agent, aConn)
+	defer untrack()
+
+	relay.mu.Lock()
+	relay.bundle = netBundle{Seq: 20, Policy: dev.policy(netPolicy{
+		Rev: 3, Members: members, Rules: oneWay,
+		Cut: []string{netCutRule(self, peer.agent, "ssh")}, Ok: ok2,
+	}), Cards: []netSigned{peerCard}}
+	relay.mu.Unlock()
+	if err := netSync(srv.Client(), srv.URL, "token", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(putPeers()) != 0 || hostAvailable() {
+		t.Fatalf("revoking one direction left putPeers=%+v hostAvailable=%v", putPeers(), hostAvailable())
+	}
+	bConn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	var buf [1]byte
+	if _, err := bConn.Read(buf[:]); err == nil {
+		t.Fatal("revoking one direction did not cut the open Out! stream")
 	}
 }

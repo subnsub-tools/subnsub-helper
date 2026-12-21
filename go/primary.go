@@ -1498,13 +1498,25 @@ func primaryRound(ctx context.Context) {
 		absent = append(absent, agent)
 	}
 	primaryAbsent.Unlock()
-	// put-peer pushes: for each answered target, every known source's entry.
+	// put-peer pushes: for each answered target, every known source's entry
+	// that is mutually allowed with target under SUB&SUB network rules; any
+	// held entry for a pair not mutually allowed is actively cleared.
 	for _, t := range links {
 		if !t.answered {
 			continue
 		}
+		aborted := false
 		for _, s := range sources {
 			if s.agent == t.agent {
+				continue
+			}
+			if allowed, gated := netPairMutual(s.agent, t.agent); gated && !allowed {
+				if _, held := t.held[s.agent]; held {
+					if !primaryPutPeer(ctx, t, s.agent, "") {
+						aborted = true
+						break
+					}
+				}
 				continue
 			}
 			key, ok := s.keys[t.agent]
@@ -1517,7 +1529,20 @@ func primaryRound(ctx context.Context) {
 			}
 			b, _ := json.Marshal(map[string]string{"n": s.name, "a": s.addr, "k": key})
 			if !primaryPutPeer(ctx, t, s.agent, string(b)) {
+				aborted = true
 				break
+			}
+		}
+		if !aborted {
+			for peer := range t.held {
+				if peer == t.agent {
+					continue
+				}
+				if allowed, gated := netPairMutual(peer, t.agent); gated && !allowed {
+					if !primaryPutPeer(ctx, t, peer, "") {
+						break
+					}
+				}
 			}
 		}
 	}

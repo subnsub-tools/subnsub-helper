@@ -62,6 +62,7 @@ func putReset() {
 	putSeen.Store(false)
 	putState.Lock()
 	putState.loaded, putState.peers = false, nil
+	putState.net, putState.netOn = nil, false
 	putState.Unlock()
 	putSeedState.Lock()
 	putSeedState.seed = nil

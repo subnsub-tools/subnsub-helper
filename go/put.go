@@ -203,6 +203,11 @@ var putState struct {
 	sync.Mutex
 	loaded bool
 	peers  []putPeer
+	// While this computer holds a policy of the owner's SUB&SUB network
+	// (netOn), only peers mutually allowed with this computer in both
+	// directions count (net).
+	net   map[string]bool
+	netOn bool
 }
 
 func putPeersPath() string {
@@ -260,11 +265,89 @@ func putSaveLocked() error {
 	return renameOver(tmp, path)
 }
 
-func putPeers() []putPeer {
+// putStoredPeers are the entries stored in put-peers on disk, gated or not,
+// so runPutKey reports their digests without redundant re-pushes.
+func putStoredPeers() []putPeer {
 	putState.Lock()
 	defer putState.Unlock()
 	putLoadLocked()
 	return append([]putPeer(nil), putState.peers...)
+}
+
+func putNetHeld() bool {
+	netEnsureLoaded()
+	putState.Lock()
+	defer putState.Unlock()
+	return putState.netOn
+}
+
+func putNetAllows(agent string) bool {
+	netEnsureLoaded()
+	live := netLive()
+	putState.Lock()
+	defer putState.Unlock()
+	if !putState.netOn {
+		return true
+	}
+	return live && putState.net[agent]
+}
+
+// putSetNet puts the mutual-reachability allow-set from net.go in force (on),
+// cutting off any peer whose open Out! streams are no longer mutually allowed
+// and admitting peers that just became mutually allowed.
+func putSetNet(allowed map[string]bool, on bool) {
+	putState.Lock()
+	putLoadLocked()
+	wasOn := putState.netOn
+	wasNet := putState.net
+	cp := make(map[string]bool, len(allowed))
+	for a, ok := range allowed {
+		if ok {
+			cp[a] = true
+		}
+	}
+	putState.net, putState.netOn = cp, on
+	stored := append([]putPeer(nil), putState.peers...)
+	putState.Unlock()
+
+	var toCut []string
+	var toAdmit []key.NodePublic
+	for _, p := range stored {
+		wasAllowed := !wasOn || wasNet[p.Agent]
+		nowAllowed := !on || cp[p.Agent]
+		if wasAllowed && !nowAllowed {
+			toCut = append(toCut, p.Agent)
+		} else if !wasAllowed && nowAllowed && !p.node.IsZero() {
+			toAdmit = append(toAdmit, p.node)
+		}
+	}
+	for _, agent := range toCut {
+		putCut(agent)
+	}
+	for _, n := range toAdmit {
+		admitNow(n)
+	}
+}
+
+func putPeers() []putPeer {
+	netEnsureLoaded()
+	live := netLive()
+	putState.Lock()
+	defer putState.Unlock()
+	putLoadLocked()
+	if !putState.netOn {
+		return append([]putPeer(nil), putState.peers...)
+	}
+	if !live {
+		return nil
+	}
+	var out []putPeer
+	for _, p := range putState.peers {
+		if putState.net[p.Agent] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // activePutNodes are the keys the tunnel admits for put (direct.go Allowed).
@@ -422,7 +505,7 @@ func runPutKey(c consoleCmd) consoleResult {
 		keys[d] = string(text)
 	}
 	held := map[string]string{}
-	for _, p := range putPeers() {
+	for _, p := range putStoredPeers() {
 		held[p.Agent] = putEntryDigest(p)
 	}
 	b, _ := json.Marshal(map[string]any{"keys": keys, "held": held, "present": present})
@@ -507,10 +590,11 @@ func runPutPeer(c consoleCmd) consoleResult {
 		digest = putEntryDigest(*next)
 	}
 	putState.Unlock()
-	if was != nil && (next == nil || was.Addr != next.Addr || was.Key != next.Key) {
+	allowed := putNetAllows(agent)
+	if (was != nil && (next == nil || was.Addr != next.Addr || was.Key != next.Key)) || !allowed {
 		putCut(agent)
 	}
-	if next != nil {
+	if next != nil && allowed {
 		admitNow(next.node)
 	}
 	res.Code, res.Out = 0, digest
@@ -1024,7 +1108,8 @@ func servePutLocal(c net.Conn) {
 			"ok": true, "self": who{agentID(), agentLabel()}, "peers": peers,
 			"tunnel": directAddress() != "", "version": helperVersion,
 			// Whether a Shelf item can be given a link here (host.go).
-			"host": hostAvailable(),
+			"host":  hostAvailable(),
+			"gated": putNetHeld(),
 		})
 		c.Close()
 	case "accept":

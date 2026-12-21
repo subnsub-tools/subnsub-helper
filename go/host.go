@@ -845,9 +845,13 @@ func hostMembersLive() []hostMember {
 	for _, m := range readPrimaryRoster() {
 		roster[m.Agent] = m
 	}
+	self := agentID()
 	var out []hostMember
 	for _, e := range list {
 		if m, ok := roster[e.Agent]; ok && m.Addr == e.Addr && m.Kid == e.Kid {
+			if allowed, gated := netPairMutual(self, e.Agent); gated && !allowed {
+				continue
+			}
 			out = append(out, e)
 		}
 	}
@@ -889,10 +893,14 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 	if addr == "" {
 		return
 	}
+	self := agentID()
 	cmd, _ := json.Marshal(map[string]string{"a": addr})
 	got := map[string]string{}
 	for _, l := range links {
 		if l.self || l.conn == nil || !l.host {
+			continue
+		}
+		if allowed, gated := netPairMutual(self, l.agent); gated && !allowed {
 			continue
 		}
 		r, err := l.conn.command(ctx, "host-key", "", string(cmd))
@@ -925,9 +933,11 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 		had[e.Agent] = e
 	}
 	next := []hostMember{}
-	self := agentID()
 	for _, m := range roster {
 		if m.Agent == self {
+			continue
+		}
+		if allowed, gated := netPairMutual(self, m.Agent); gated && !allowed {
 			continue
 		}
 		if k, ok := got[m.Agent]; ok {
@@ -1116,9 +1126,7 @@ func hostClientKey() (key.NodePrivate, error) {
 	return priv, nil
 }
 
-// hostAtRead is the primary's tunnel address as the last host-key gave it,
-// or "".
-func hostAtRead() string {
+func hostAtRaw() string {
 	path := primaryPath(hostAtFile)
 	if path == "" {
 		return ""
@@ -1129,6 +1137,38 @@ func hostAtRead() string {
 	}
 	addr := strings.TrimSpace(string(b))
 	if _, err := tailcat.ParseAddr(tailcat.Addr(addr)); err != nil {
+		return ""
+	}
+	return addr
+}
+
+func hostAddrAllowed(addr string) bool {
+	allowedAddrs, gated := netAllowedCardAddrs()
+	if !gated {
+		return true
+	}
+	want, err := tailcat.ParseAddr(tailcat.Addr(addr))
+	if err != nil {
+		return false
+	}
+	for _, cand := range allowedAddrs {
+		if got, err := tailcat.ParseAddr(tailcat.Addr(cand)); err == nil && got.ServerPublic == want.ServerPublic {
+			return true
+		}
+	}
+	for _, p := range putPeers() {
+		if got, err := tailcat.ParseAddr(tailcat.Addr(p.Addr)); err == nil && got.ServerPublic == want.ServerPublic {
+			return true
+		}
+	}
+	return false
+}
+
+// hostAtRead is the primary's tunnel address as the last host-key gave it,
+// while this computer is mutually allowed with that primary; else "".
+func hostAtRead() string {
+	addr := hostAtRaw()
+	if addr == "" || !hostAddrAllowed(addr) {
 		return ""
 	}
 	return addr
@@ -1183,7 +1223,7 @@ func runHostKey(c consoleCmd) consoleResult {
 		res.Error = "unavailable"
 		return res
 	}
-	if hostAtRead() != addr {
+	if hostAtRaw() != addr {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			res.Error = "save-failed"
 			return res

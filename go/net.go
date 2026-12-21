@@ -1431,9 +1431,127 @@ func netSaveLocked() error {
 	return renameOver(tmp, p)
 }
 
+// netMutualPeers are the computers mutually allowed with self in both
+// directions (self -> peer and peer -> self, each with at least one allowed
+// service). Out! interconnects two Macs only while both directions stand.
+func netMutualPeers(w netWorld, self string) map[string]bool {
+	if !w.live || self == "" {
+		return nil
+	}
+	if _, ok := w.members[self]; !ok {
+		return nil
+	}
+	outTo := map[string]bool{}
+	inFrom := map[string]bool{}
+	for _, p := range netPairs(w) {
+		if len(p.svc) == 0 {
+			continue
+		}
+		if p.from == self {
+			outTo[p.to] = true
+		}
+		if p.to == self {
+			inFrom[p.from] = true
+		}
+	}
+	allowed := map[string]bool{}
+	for peer := range outTo {
+		if peer != self && inFrom[peer] {
+			allowed[peer] = true
+		}
+	}
+	return allowed
+}
+
+func netMutualInWorld(w netWorld, a, b string) bool {
+	if !w.live || a == "" || b == "" || a == b {
+		return false
+	}
+	if _, ok := w.members[a]; !ok {
+		return false
+	}
+	if _, ok := w.members[b]; !ok {
+		return false
+	}
+	var ab, ba bool
+	for _, p := range netPairs(w) {
+		if len(p.svc) == 0 {
+			continue
+		}
+		if p.from == a && p.to == b {
+			ab = true
+		} else if p.from == b && p.to == a {
+			ba = true
+		}
+		if ab && ba {
+			return true
+		}
+	}
+	return false
+}
+
+// netEnsureLoaded loads mesh-net from disk once before put or host reads the
+// policy, so a query right at startup never races ahead of netLoop.
+func netEnsureLoaded() {
+	netState.Lock()
+	loaded := netState.loaded
+	netState.Unlock()
+	if !loaded {
+		netRefresh()
+	}
+}
+
+// netPairMutual reports whether computers a and b mutually allow each other in
+// the held SUB&SUB network policy. gated is false when no signed policy is held.
+func netPairMutual(a, b string) (allowed, gated bool) {
+	netEnsureLoaded()
+	netState.Lock()
+	e := netState.held.Policy
+	w := netState.world
+	netState.Unlock()
+	if !w.on {
+		return true, false
+	}
+	if e == nil || !w.live || !netSignerOK(w.by, e.Cert) {
+		return false, true
+	}
+	if a == b {
+		return true, true
+	}
+	return netMutualInWorld(w, a, b), true
+}
+
+// netAllowedCardAddrs returns the tunnel addresses of computers mutually
+// allowed with this machine under the held policy. gated is false when no
+// signed policy is held.
+func netAllowedCardAddrs() (addrs []string, gated bool) {
+	netEnsureLoaded()
+	netState.Lock()
+	e := netState.held.Policy
+	w := netState.world
+	netState.Unlock()
+	if !w.on {
+		return nil, false
+	}
+	if e == nil || !w.live || !netSignerOK(w.by, e.Cert) {
+		return nil, true
+	}
+	self := agentID()
+	m, in := w.members[self]
+	if !in || m.Key != machinePublic() {
+		return nil, true
+	}
+	for peer := range netMutualPeers(w, self) {
+		if c, ok := w.cards[peer]; ok && c.Addr != "" {
+			addrs = append(addrs, c.Addr)
+		}
+	}
+	return addrs, true
+}
+
 // netRefresh reads what is held under the trust this machine has now and
-// hands mesh.go the entries: on start, after every answer from the relay,
-// and every minute, since a key unpinned here changes what counts.
+// hands mesh.go and put.go the entries: on start, after every answer from the
+// relay, and every minute, since a key unpinned here changes what counts.
 func netRefresh() netWorld {
 	netState.Lock()
 	netLoadLocked()
@@ -1442,13 +1560,16 @@ func netRefresh() netWorld {
 	netState.Unlock()
 	self := agentID()
 	var entries []meshPeer
+	var putAllowed map[string]bool
 	if m, in := w.members[self]; in && m.Key == machinePublic() {
 		// Only as the computer the documents mean: an id that now has
 		// another key (a seed lost, an id given to a second machine) is
 		// not the one the owner let in.
 		entries = netEntries(w, self)
+		putAllowed = netMutualPeers(w, self)
 	}
 	meshSetNet(entries, w.on)
+	putSetNet(putAllowed, w.on)
 	if w.on {
 		// What pages sent before is over for good: a policy once held is
 		// never un-held, so the old list could only come back by mistake.
