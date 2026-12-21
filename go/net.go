@@ -229,6 +229,10 @@ type netCard struct {
 	// other by that network's own rules, whatever the policy says of the
 	// pair (netBasePeers).
 	Nets []netCardNet `json:"nets,omitempty"`
+	// A computer with no base network of its own, whose router is on one:
+	// the computers whose doors there it gets to (put_tailnet.go,
+	// putTnReachNow). It is on that network for them, by the router.
+	Reach []string `json:"reach,omitempty"`
 }
 
 // netCardNet is one base network on a card: its kind (privroad.go's names),
@@ -748,6 +752,14 @@ func netParseCard(doc []byte) (netCard, bool) {
 	}
 	for _, n := range c.Nets {
 		if len(n.Kind) > 16 || len(n.ID) > 160 || len(n.Addr) > 64 {
+			return c, false
+		}
+	}
+	if len(c.Reach) > netMaxMembers {
+		return c, false
+	}
+	for _, a := range c.Reach {
+		if !putAgentRE.MatchString(a) || a == c.Agent {
 			return c, false
 		}
 	}
@@ -1527,6 +1539,17 @@ func netMutualInWorld(w netWorld, a, b string) bool {
 // the only way for a pair on no common network, and one more for a pair
 // that is. Who the computers are is the documents' to say either way: a
 // base network adds no member and proves no key.
+//
+// A computer may be on a base network by its router alone: nothing of the
+// network runs on it, and what it sends there leaves from the router's
+// address. It has no door, and no name of a network to give. Its card
+// says instead whose doors it gets to (Reach), and for those computers it
+// is on their network. What the network lets through is still found out by
+// going through it: the keyed knock at the door (put_tailnet.go, the
+// proof), which such a computer's peers take from any address of the
+// network's. While that proof is fresh the pair is as one the rules allow,
+// tunnel included, since the computer behind a router can be reached by
+// nothing else.
 
 // netBasePeer is a computer on a base network with this one: its door
 // there, and the tunnel address its card gives.
@@ -1554,6 +1577,49 @@ func netNetsOf(w netWorld, agent string) []netCardNet {
 	return w.cards[agent].Nets
 }
 
+// netReachOf are the doors a computer behind a router says it gets to:
+// this one's as they are now, another's as its card says.
+func netReachOf(w netWorld, agent string) []string {
+	if agent == agentID() {
+		return netOwnReach()
+	}
+	return w.cards[agent].Reach
+}
+
+// netOwnReach: with no base network of its own, the peers whose doors
+// this computer got to a moment ago.
+func netOwnReach() []string {
+	if len(netOwnNets()) > 0 {
+		return nil
+	}
+	return putTnReachNow()
+}
+
+// netTailnetDoor is the door on a tailnet among a card's networks, or "".
+func netTailnetDoor(nets []netCardNet) string {
+	for _, n := range nets {
+		if n.Kind == netTailnet && n.ID != "" {
+			if d := putTnValid(n.Addr); d != "" {
+				return d
+			}
+		}
+	}
+	return ""
+}
+
+// netPairBase: the two computers are on one base network, each itself or
+// one of them by its router (it says it gets to the other's door).
+func netPairBase(w netWorld, a, b string) bool {
+	na, nb := netNetsOf(w, a), netNetsOf(w, b)
+	if _, same := netSharedDoor(na, nb); same {
+		return true
+	}
+	if netTailnetDoor(nb) != "" && slices.Contains(netReachOf(w, a), b) {
+		return true
+	}
+	return netTailnetDoor(na) != "" && slices.Contains(netReachOf(w, b), a)
+}
+
 // netSharedDoor is the second computer's door on a base network both are
 // on, and whether there is such a network.
 func netSharedDoor(mine, theirs []netCardNet) (string, bool) {
@@ -1577,9 +1643,7 @@ func netBasePeers(w netWorld, self string) map[string]netBasePeer {
 		return nil
 	}
 	mine := netOwnNets()
-	if len(mine) == 0 {
-		return nil
-	}
+	reach := netOwnReach()
 	out := map[string]netBasePeer{}
 	for a := range w.members {
 		if a == self {
@@ -1589,10 +1653,20 @@ func netBasePeers(w netWorld, self string) map[string]netBasePeer {
 		if !ok {
 			continue
 		}
+		if len(mine) == 0 {
+			// By the router: the peers whose doors this computer gets to.
+			if d := netTailnetDoor(c.Nets); d != "" && slices.Contains(reach, a) {
+				out[a] = netBasePeer{door: d, addr: c.Addr}
+			}
+			continue
+		}
 		if door, same := netSharedDoor(mine, c.Nets); same {
 			if d := putTnValid(door); d != "" {
 				out[a] = netBasePeer{door: d, addr: c.Addr}
 			}
+		} else if slices.Contains(c.Reach, self) {
+			// It comes by its router and has no door: it is waited for.
+			out[a] = netBasePeer{addr: c.Addr}
 		}
 	}
 	return out
@@ -1620,8 +1694,7 @@ func netPairOpen(a, b string) (allowed, gated bool) {
 	if _, ok := w.members[b]; !ok {
 		return false, true
 	}
-	_, same := netSharedDoor(netNetsOf(w, a), netNetsOf(w, b))
-	return same, true
+	return netPairBase(w, a, b), true
 }
 
 // netEnsureLoaded loads mesh-net from disk once before put or host reads the
@@ -1703,6 +1776,15 @@ func netRefresh() netWorld {
 		entries = netEntries(w, self)
 		putAllowed = netMutualPeers(w, self)
 		putBase = netBasePeers(w, self)
+		if w.live && len(netOwnNets()) == 0 {
+			// No base network of this computer's own: the others' doors are
+			// kept and tried, to find the ones its router gets it to.
+			for a, c := range w.cards {
+				if _, member := w.members[a]; member && a != self {
+					putTnLearn(a, netTailnetDoor(c.Nets))
+				}
+			}
+		}
 	}
 	meshSetNet(entries, w.on)
 	putSetNet(putAllowed, w.on)
@@ -1768,6 +1850,11 @@ func netOwnCard(w netWorld) (netSigned, bool) {
 	}
 	c := netCard{V: 1, Agent: self, Name: agentLabel(), Addr: directAddress(), Keys: map[string]string{},
 		Carry: meshCarrying(), Serving: meshServing(), Measure: meshMeasuring(), Nets: netOwnNets()}
+	for _, a := range netOwnReach() {
+		if _, member := w.members[a]; member && a != self {
+			c.Reach = append(c.Reach, a)
+		}
+	}
 	var dests []string
 	for a := range w.members {
 		dests = append(dests, a)

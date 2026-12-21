@@ -217,6 +217,9 @@ var putState struct {
 	// while a policy is held, a peer among them that the rules do not allow
 	// is still a peer, by its door on that network alone.
 	base map[string]netBasePeer
+	// Which of them had a fresh proof (put_tailnet.go) when last looked at,
+	// so that one whose proof ran out has its streams ended once.
+	proven map[string]bool
 }
 
 func putPeersPath() string {
@@ -352,7 +355,15 @@ func putSetBase(base map[string]netBasePeer) {
 	}
 	putState.base = cp
 	on, rule := putState.netOn, putState.net
+	wasProven := putState.proven
+	nowProven := map[string]bool{}
 	stored := append([]putPeer(nil), putState.peers...)
+	for _, p := range stored {
+		if _, same := cp[p.Agent]; same && putTnProofHas(p.Agent) {
+			nowProven[p.Agent] = true
+		}
+	}
+	putState.proven = nowProven
 	putState.Unlock()
 	for _, p := range stored {
 		b, same := cp[p.Agent]
@@ -361,6 +372,11 @@ func putSetBase(base map[string]netBasePeer) {
 				putCut(p.Agent)
 			}
 			continue
+		}
+		// The network no longer lets the peer through: what stood on the
+		// proof, the tunnel's streams among it, ends.
+		if on && !rule[p.Agent] && wasProven[p.Agent] && !nowProven[p.Agent] {
+			putCut(p.Agent)
 		}
 		putTnLearn(p.Agent, b.door)
 		if on && !p.node.IsZero() {
@@ -403,7 +419,9 @@ func putBaseAll() map[string]netBasePeer {
 // putReach are the peers put on this Mac may open a stream to or take one
 // from: with no policy held, all of them; with one, those the rules allow
 // both ways (putPeers: the tunnel admits them, and the tailnet's door), and
-// those on a base network with this Mac, by the door there alone (tnOnly).
+// those on a base network with this Mac: by the door there alone (tnOnly)
+// until the network is seen to let the pair through, and then as the
+// others (put_tailnet.go, the proof).
 func putReach() []putPeer {
 	netEnsureLoaded()
 	live := netLive()
@@ -423,7 +441,7 @@ func putReach() []putPeer {
 		switch {
 		case putState.net[p.Agent]:
 		case same && !p.node.IsZero():
-			p.tnOnly = true
+			p.tnOnly = !putTnProofHas(p.Agent)
 		default:
 			continue
 		}
@@ -447,6 +465,10 @@ func putPeers() []putPeer {
 	var out []putPeer
 	for _, p := range putState.peers {
 		if putState.net[p.Agent] {
+			out = append(out, p)
+		} else if _, same := putState.base[p.Agent]; same && !p.node.IsZero() && putTnProofHas(p.Agent) {
+			// On a base network with this Mac, which was seen to let the
+			// pair through not long ago: the tunnel is for it too.
 			out = append(out, p)
 		}
 	}
@@ -702,7 +724,7 @@ func runPutPeer(c consoleCmd) consoleResult {
 	if (was != nil && (next == nil || was.Addr != next.Addr || was.Key != next.Key)) || (!allowed && !based) {
 		putCut(agent)
 	}
-	if next != nil && allowed {
+	if next != nil && (allowed || (based && putTnProofHas(agent))) {
 		admitNow(next.node)
 	}
 	res.Code, res.Out = 0, digest

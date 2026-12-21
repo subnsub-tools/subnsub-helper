@@ -56,6 +56,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -505,7 +506,8 @@ func putTailnetServe(w http.ResponseWriter, r *http.Request) {
 		sc.Close()
 		return
 	}
-	// Come from the peer's own address on the base network, it came by that
+	// Come from the peer's own address on the base network (or, from a peer
+	// behind a router, from any address of the network's), it came by that
 	// network, which therefore lets it through. A peer by that network alone
 	// is taken from nowhere else: another way to this port (a neighbour on
 	// the same wire, a forwarder) asks none of the network's rules.
@@ -553,10 +555,16 @@ var putTnProof struct {
 
 // putTnFromDoor: the connection came from the address the peer's door is
 // at, which on a tailnet is the peer's own and nobody else's to send from.
+// A peer with no door (it is on the tailnet by its router) comes from the
+// router's address there: any address of a tailnet's, which nothing off
+// the tailnet can hold a connection from, since the answers go there.
 func putTnFromDoor(remote, door string) bool {
 	from, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return false
+	}
+	if door == "" {
+		return tailnetCGNAT.Contains(from.Addr().Unmap())
 	}
 	at, err := netip.ParseAddrPort(door)
 	if err != nil {
@@ -565,22 +573,79 @@ func putTnFromDoor(remote, door string) bool {
 	return from.Addr().Unmap() == at.Addr().Unmap()
 }
 
-func putTnCameIn(agent string) {
+func putTnCameIn(agent string) { putTnProofNote(agent, true) }
+
+func putTnWentOut(agent string) { putTnProofNote(agent, false) }
+
+// putTnProofNote keeps a proof, and has the tunnel admit the peer at once
+// where this is the first after none (put.go, putPeers).
+func putTnProofNote(agent string, in bool) {
 	putTnProof.Lock()
+	had := putTnProofHasLocked(agent)
 	if putTnProof.in == nil {
-		putTnProof.in = map[string]time.Time{}
+		putTnProof.in, putTnProof.out = map[string]time.Time{}, map[string]time.Time{}
 	}
-	putTnProof.in[agent] = time.Now()
+	if in {
+		putTnProof.in[agent] = time.Now()
+	} else {
+		putTnProof.out[agent] = time.Now()
+	}
 	putTnProof.Unlock()
+	if had {
+		return
+	}
+	for _, p := range putStoredPeers() {
+		if p.Agent == agent && !p.node.IsZero() {
+			if _, based := putBaseOf(agent); based {
+				admitNow(p.node)
+			}
+		}
+	}
 }
 
-func putTnWentOut(agent string) {
+// putTnProofHas: a proof either way, not long ago. Whether the peer is on
+// a base network with this Mac at all is the caller's to know.
+func putTnProofHas(agent string) bool {
 	putTnProof.Lock()
-	if putTnProof.out == nil {
-		putTnProof.out = map[string]time.Time{}
+	defer putTnProof.Unlock()
+	return putTnProofHasLocked(agent)
+}
+
+func putTnProofHasLocked(agent string) bool {
+	if at, ok := putTnProof.in[agent]; ok && time.Since(at) < putTnProofFresh {
+		return true
 	}
-	putTnProof.out[agent] = time.Now()
-	putTnProof.Unlock()
+	at, ok := putTnProof.out[agent]
+	return ok && time.Since(at) < putTnProofFresh
+}
+
+// putTnProven: the peer is on a base network with this Mac, and that
+// network was seen to let the pair through not long ago, one way or the
+// other: the peer came in by it, or this Mac got through to its door.
+func putTnProven(agent string) bool {
+	if _, ok := putBaseOf(agent); !ok {
+		return false
+	}
+	return putTnProofHas(agent)
+}
+
+// putTnReachNow are the peers whose doors this Mac, on no tailnet itself,
+// got to a moment ago: by its router, which is on their tailnet. What its
+// card says of it (net.go, Reach).
+func putTnReachNow() []string {
+	if tailnetOff() || putTnSelf() != "" {
+		return nil
+	}
+	putTn.Lock()
+	defer putTn.Unlock()
+	var out []string
+	for a, r := range putTn.reach {
+		if r.ok && r.addr == putTn.addr[a] && time.Since(r.at) < 2*putTnReachFresh {
+			out = append(out, a)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // putTnProvenIn: the peer is on a base network with this Mac and came in
