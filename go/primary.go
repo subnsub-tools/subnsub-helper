@@ -1499,8 +1499,9 @@ func primaryRound(ctx context.Context) {
 	}
 	primaryAbsent.Unlock()
 	// put-peer pushes: for each answered target, every known source's entry
-	// that is mutually allowed with target under SUB&SUB network rules; any
-	// held entry for a pair not mutually allowed is actively cleared.
+	// that is mutually allowed with target under SUB&SUB network rules, or on
+	// one base network with it (net.go, netPairOpen); any held entry for a
+	// pair that is neither is actively cleared.
 	for _, t := range links {
 		if !t.answered {
 			continue
@@ -1510,7 +1511,7 @@ func primaryRound(ctx context.Context) {
 			if s.agent == t.agent {
 				continue
 			}
-			if allowed, gated := netPairMutual(s.agent, t.agent); gated && !allowed {
+			if allowed, gated := netPairOpen(s.agent, t.agent); gated && !allowed {
 				if _, held := t.held[s.agent]; held {
 					if !primaryPutPeer(ctx, t, s.agent, "") {
 						aborted = true
@@ -1538,7 +1539,7 @@ func primaryRound(ctx context.Context) {
 				if peer == t.agent {
 					continue
 				}
-				if allowed, gated := netPairMutual(peer, t.agent); gated && !allowed {
+				if allowed, gated := netPairOpen(peer, t.agent); gated && !allowed {
 					if !primaryPutPeer(ctx, t, peer, "") {
 						break
 					}

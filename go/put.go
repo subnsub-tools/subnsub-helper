@@ -197,6 +197,11 @@ type putPeer struct {
 	Key   string `json:"key"`
 
 	node key.NodePublic
+	// As putReach gives it: the peer's door on a base network this Mac is
+	// on too, and whether that door is the only way to it (the policy's
+	// rules do not allow the pair, the base network may).
+	tnAddr string
+	tnOnly bool
 }
 
 var putState struct {
@@ -208,6 +213,10 @@ var putState struct {
 	// directions count (net).
 	net   map[string]bool
 	netOn bool
+	// The computers on a base network with this one (net.go, netBasePeers):
+	// while a policy is held, a peer among them that the rules do not allow
+	// is still a peer, by its door on that network alone.
+	base map[string]netBasePeer
 }
 
 func putPeersPath() string {
@@ -329,6 +338,100 @@ func putSetNet(allowed map[string]bool, on bool) {
 	}
 }
 
+// putSetBase puts in force which computers are on a base network with this
+// one. A peer that was one by that alone and no longer is has its streams
+// ended; each door is kept for the streams to come, and knocked at, so that
+// both sides know the network lets this Mac through (putTnProve).
+func putSetBase(base map[string]netBasePeer) {
+	putState.Lock()
+	putLoadLocked()
+	was := putState.base
+	cp := make(map[string]netBasePeer, len(base))
+	for a, b := range base {
+		cp[a] = b
+	}
+	putState.base = cp
+	on, rule := putState.netOn, putState.net
+	stored := append([]putPeer(nil), putState.peers...)
+	putState.Unlock()
+	for _, p := range stored {
+		b, same := cp[p.Agent]
+		if !same {
+			if _, had := was[p.Agent]; had && on && !rule[p.Agent] {
+				putCut(p.Agent)
+			}
+			continue
+		}
+		putTnLearn(p.Agent, b.door)
+		if on && !p.node.IsZero() {
+			go putTnProve(p, b.door)
+		}
+	}
+}
+
+// putBaseOf is the peer as a computer on a base network with this one,
+// while a policy is held and stands.
+func putBaseOf(agent string) (netBasePeer, bool) {
+	netEnsureLoaded()
+	live := netLive()
+	putState.Lock()
+	defer putState.Unlock()
+	if !putState.netOn || !live {
+		return netBasePeer{}, false
+	}
+	b, ok := putState.base[agent]
+	return b, ok
+}
+
+// putBaseAll are the computers on a base network with this one, while a
+// policy is held and stands.
+func putBaseAll() map[string]netBasePeer {
+	netEnsureLoaded()
+	live := netLive()
+	putState.Lock()
+	defer putState.Unlock()
+	if !putState.netOn || !live {
+		return nil
+	}
+	out := make(map[string]netBasePeer, len(putState.base))
+	for a, b := range putState.base {
+		out[a] = b
+	}
+	return out
+}
+
+// putReach are the peers put on this Mac may open a stream to or take one
+// from: with no policy held, all of them; with one, those the rules allow
+// both ways (putPeers: the tunnel admits them, and the tailnet's door), and
+// those on a base network with this Mac, by the door there alone (tnOnly).
+func putReach() []putPeer {
+	netEnsureLoaded()
+	live := netLive()
+	putState.Lock()
+	defer putState.Unlock()
+	putLoadLocked()
+	if !putState.netOn {
+		return append([]putPeer(nil), putState.peers...)
+	}
+	if !live {
+		return nil
+	}
+	var out []putPeer
+	for _, p := range putState.peers {
+		b, same := putState.base[p.Agent]
+		p.tnAddr = b.door
+		switch {
+		case putState.net[p.Agent]:
+		case same && !p.node.IsZero():
+			p.tnOnly = true
+		default:
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func putPeers() []putPeer {
 	netEnsureLoaded()
 	live := netLive()
@@ -368,8 +471,10 @@ func putPeerForNode(k key.NodePublic) (putPeer, bool) {
 	return putPeer{}, false
 }
 
+// putPeerByAgent finds a peer among those put may reach (putReach): one by
+// its base network alone comes back tnOnly, and the tunnel is not for it.
 func putPeerByAgent(agent string) (putPeer, bool) {
-	for _, p := range putPeers() {
+	for _, p := range putReach() {
 		if p.Agent == agent {
 			return p, true
 		}
@@ -591,7 +696,10 @@ func runPutPeer(c consoleCmd) consoleResult {
 	}
 	putState.Unlock()
 	allowed := putNetAllows(agent)
-	if (was != nil && (next == nil || was.Addr != next.Addr || was.Key != next.Key)) || !allowed {
+	// A peer the rules do not allow stays one while it is on a base network
+	// with this Mac; the tunnel admits it only by the rules.
+	_, based := putBaseOf(agent)
+	if (was != nil && (next == nil || was.Addr != next.Addr || was.Key != next.Key)) || (!allowed && !based) {
 		putCut(agent)
 	}
 	if next != nil && allowed {
@@ -1101,7 +1209,7 @@ func servePutLocal(c net.Conn) {
 			Name  string `json:"name"`
 		}
 		peers := []who{}
-		for _, p := range putPeers() {
+		for _, p := range putReach() {
 			peers = append(peers, who{p.Agent, p.Name})
 		}
 		putAnswer(c, map[string]any{
@@ -1188,6 +1296,22 @@ func putOpen(c net.Conn, r *bufio.Reader, agent string) {
 	defer putStreamEnd()
 	// One deadline for the whole open, retry included.
 	deadline := time.Now().Add(putDialWait)
+	if p.tnOnly {
+		// A peer by its base network alone: the door there or nothing. The
+		// network's own rules are what let the stream through or do not, and
+		// the tunnel, which asks none of them, is not tried.
+		nc, nr, code, err := putConnectTailnetAt(p, agentID(), p.tnAddr, deadline)
+		switch {
+		case code != "":
+			fail(code)
+		case err != nil:
+			fail("unreachable")
+		default:
+			putTnWentOut(p.Agent)
+			putCarry(c, r, nc, nr, p, "tailnet")
+		}
+		return
+	}
 	// The tailnet first, where both Macs are on one and this one knows where
 	// the other listens there (put_tailnet.go); tailcat when it does not answer.
 	if p.node.IsZero() {

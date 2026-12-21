@@ -109,8 +109,12 @@ var (
 	// tailnetSure: the road is up, on an address Tailscale says is its own
 	// (tailnetDiscover), which the files a primary hosts ask before a link
 	// is given or answered (host.go).
-	tailnetSure  atomic.Bool
-	tailnetServe = &tailnetServer{sessions: map[string]*tnSession{}}
+	tailnetSure atomic.Bool
+	// tailnetNetSaid: which tailnet tailscaled last said this machine is on
+	// (its MagicDNS suffix, the same for every machine on it), "" when it
+	// said none.
+	tailnetNetSaid atomic.Pointer[string]
+	tailnetServe   = &tailnetServer{sessions: map[string]*tnSession{}}
 )
 
 type tailnetCtxKey struct{}
@@ -290,12 +294,18 @@ func tailnetSelf(ctx context.Context) (own []netip.Addr, answered bool) {
 		BackendState string
 		// False in userspace networking; a pointer, so that only a status
 		// saying so counts.
-		TUN  *bool
-		Self *struct{ TailscaleIPs []string }
+		TUN            *bool
+		Self           *struct{ TailscaleIPs []string }
+		CurrentTailnet *struct{ MagicDNSSuffix string }
 	}
 	if json.Unmarshal(raw, &st) != nil || st.BackendState == "" {
 		return nil, false
 	}
+	said := ""
+	if st.BackendState == "Running" && st.CurrentTailnet != nil {
+		said = tailnetNetClean(st.CurrentTailnet.MagicDNSSuffix)
+	}
+	tailnetNetSaid.Store(&said)
 	if st.BackendState != "Running" || st.Self == nil || (st.TUN != nil && !*st.TUN) {
 		return nil, true
 	}
@@ -305,6 +315,35 @@ func tailnetSelf(ctx context.Context) (own []netip.Addr, answered bool) {
 		}
 	}
 	return own, true
+}
+
+// tailnetNetClean is a tailnet's name as it is compared: lower case, no
+// final dot, and "" for anything that is not a DNS suffix.
+func tailnetNetClean(s string) string {
+	s = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+	if len(s) > 120 || !tailnetHostRe.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// tailnetNetNow names the tailnet this machine answers on now, "" while
+// its road there is not up: what tailscaled said, or, where it could not be
+// asked, the road's own name without its first label. Two machines that
+// give the same name are on one tailnet (net.go, netOwnNets).
+func tailnetNetNow() string {
+	if tailnetOff() || !tailnetSure.Load() {
+		return ""
+	}
+	if p := tailnetNetSaid.Load(); p != nil && *p != "" {
+		return *p
+	}
+	if r := tailnetRoadNow(); r != nil {
+		if i := strings.IndexByte(r.Host, '.'); i > 0 {
+			return tailnetNetClean(r.Host[i+1:])
+		}
+	}
+	return ""
 }
 
 // tailnetNameOf is the name Tailscale's resolver gives ip, or "". A variable

@@ -849,7 +849,9 @@ func hostMembersLive() []hostMember {
 	var out []hostMember
 	for _, e := range list {
 		if m, ok := roster[e.Agent]; ok && m.Addr == e.Addr && m.Kid == e.Kid {
-			if allowed, gated := netPairMutual(self, e.Agent); gated && !allowed {
+			// By the rules, or on one base network with this machine and seen
+			// to come through it not long ago (put_tailnet.go, putTnProvenIn).
+			if allowed, gated := netPairMutual(self, e.Agent); gated && !allowed && !putTnProvenIn(e.Agent) {
 				continue
 			}
 			out = append(out, e)
@@ -900,7 +902,7 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 		if l.self || l.conn == nil || !l.host {
 			continue
 		}
-		if allowed, gated := netPairMutual(self, l.agent); gated && !allowed {
+		if allowed, gated := netPairOpen(self, l.agent); gated && !allowed {
 			continue
 		}
 		r, err := l.conn.command(ctx, "host-key", "", string(cmd))
@@ -937,7 +939,7 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 		if m.Agent == self {
 			continue
 		}
-		if allowed, gated := netPairMutual(self, m.Agent); gated && !allowed {
+		if allowed, gated := netPairOpen(self, m.Agent); gated && !allowed {
 			continue
 		}
 		if k, ok := got[m.Agent]; ok {
@@ -1158,6 +1160,13 @@ func hostAddrAllowed(addr string) bool {
 	}
 	for _, p := range putPeers() {
 		if got, err := tailcat.ParseAddr(tailcat.Addr(p.Addr)); err == nil && got.ServerPublic == want.ServerPublic {
+			return true
+		}
+	}
+	// A primary on one base network with this computer, whose door there
+	// this one got through to not long ago (put_tailnet.go, putTnProvenOut).
+	for agent, b := range putBaseAll() {
+		if got, err := tailcat.ParseAddr(tailcat.Addr(b.addr)); err == nil && got.ServerPublic == want.ServerPublic && putTnProvenOut(agent) {
 			return true
 		}
 	}

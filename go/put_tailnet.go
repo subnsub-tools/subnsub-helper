@@ -414,6 +414,16 @@ func putConnectTailnet(p putPeer, self string, deadline time.Time) (net.Conn, *b
 	if deadline.Before(tnDeadline) {
 		tnDeadline = deadline
 	}
+	return putConnectTailnetAt(p, self, addr, tnDeadline)
+}
+
+// putConnectTailnetAt is putConnectTailnet at a door already known, by a
+// deadline that is the caller's to choose: the whole open's for a peer
+// that has no other road (put.go, putOpen).
+func putConnectTailnetAt(p putPeer, self, addr string, tnDeadline time.Time) (net.Conn, *bufio.Reader, string, error) {
+	if addr == "" || p.node.IsZero() {
+		return nil, nil, "", errPutTnSkip
+	}
 	sc, err := putTnDial(p, self, addr, tnDeadline)
 	if err != nil {
 		return nil, nil, "", err
@@ -495,6 +505,18 @@ func putTailnetServe(w http.ResponseWriter, r *http.Request) {
 		sc.Close()
 		return
 	}
+	// Come from the peer's own address on the base network, it came by that
+	// network, which therefore lets it through. A peer by that network alone
+	// is taken from nowhere else: another way to this port (a neighbour on
+	// the same wire, a forwarder) asks none of the network's rules.
+	fromBase := putTnFromDoor(r.RemoteAddr, p.tnAddr)
+	if p.tnOnly && !fromBase {
+		sc.Close()
+		return
+	}
+	if fromBase {
+		putTnCameIn(p.Agent)
+	}
 	// From here the peer's removal ends this connection (putCut); and its entry
 	// is read again, for one removed or rekeyed while it shook hands.
 	untrack := putTrack(p.Agent, sc)
@@ -504,6 +526,113 @@ func putTailnetServe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	putServeConn(sc, p, untrack)
+}
+
+// ── proof that the base network lets a peer through ─────────────────────
+//
+// A stream between two Macs on one base network goes by the door, so the
+// network's rules are asked by its going. What a Mac asks of its primary
+// (a link for a Shelf item, History, the lists) goes by the tunnel, which
+// asks none: so for a pair the policy's rules do not allow, each side
+// first wants to have seen the network let the Mac through to the
+// primary's door, not long ago. Every Mac knocks at the door of every peer
+// on a base network with it, each time the network is read (net.go,
+// netRefresh: every minute): a session in which both prove their keys,
+// let go at once. The side that knocked keeps when it got through, the
+// door when a peer came in from its own address there. A rule of the
+// network's taken away is in force here once the last proof is
+// putTnProofFresh old.
+
+const putTnProofFresh = 3 * time.Minute
+
+var putTnProof struct {
+	sync.Mutex
+	in, out map[string]time.Time
+	trying  map[string]bool
+}
+
+// putTnFromDoor: the connection came from the address the peer's door is
+// at, which on a tailnet is the peer's own and nobody else's to send from.
+func putTnFromDoor(remote, door string) bool {
+	from, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return false
+	}
+	at, err := netip.ParseAddrPort(door)
+	if err != nil {
+		return false
+	}
+	return from.Addr().Unmap() == at.Addr().Unmap()
+}
+
+func putTnCameIn(agent string) {
+	putTnProof.Lock()
+	if putTnProof.in == nil {
+		putTnProof.in = map[string]time.Time{}
+	}
+	putTnProof.in[agent] = time.Now()
+	putTnProof.Unlock()
+}
+
+func putTnWentOut(agent string) {
+	putTnProof.Lock()
+	if putTnProof.out == nil {
+		putTnProof.out = map[string]time.Time{}
+	}
+	putTnProof.out[agent] = time.Now()
+	putTnProof.Unlock()
+}
+
+// putTnProvenIn: the peer is on a base network with this Mac and came in
+// by it not long ago. putTnProvenOut: this Mac got through to the peer's
+// door there not long ago.
+func putTnProvenIn(agent string) bool {
+	if _, ok := putBaseOf(agent); !ok {
+		return false
+	}
+	putTnProof.Lock()
+	defer putTnProof.Unlock()
+	at, ok := putTnProof.in[agent]
+	return ok && time.Since(at) < putTnProofFresh
+}
+
+func putTnProvenOut(agent string) bool {
+	if _, ok := putBaseOf(agent); !ok {
+		return false
+	}
+	putTnProof.Lock()
+	defer putTnProof.Unlock()
+	at, ok := putTnProof.out[agent]
+	return ok && time.Since(at) < putTnProofFresh
+}
+
+// putTnProve knocks at the peer's door once, with keys, and keeps that it
+// got through; one knock for a peer at a time.
+func putTnProve(p putPeer, door string) {
+	if tailnetOff() || door == "" || p.node.IsZero() {
+		return
+	}
+	putTnProof.Lock()
+	if putTnProof.trying[p.Agent] {
+		putTnProof.Unlock()
+		return
+	}
+	if putTnProof.trying == nil {
+		putTnProof.trying = map[string]bool{}
+	}
+	putTnProof.trying[p.Agent] = true
+	putTnProof.Unlock()
+	defer func() {
+		putTnProof.Lock()
+		delete(putTnProof.trying, p.Agent)
+		putTnProof.Unlock()
+	}()
+	sc, err := putTnDial(p, agentID(), door, time.Now().Add(putTnHandshakeWait))
+	if err != nil {
+		return
+	}
+	sc.Close()
+	putTnWentOut(p.Agent)
 }
 
 // putReadAsk reads the stream's request on the session — at most putHeadMax

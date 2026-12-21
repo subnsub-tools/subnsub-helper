@@ -224,7 +224,23 @@ type netCard struct {
 	// It measures the roads to the other computers that say the same
 	// (mesh_probe.go), and may be measured by them.
 	Measure bool `json:"measure,omitempty"`
+	// The base networks it is on (Tailscale for now), each with the door it
+	// answers at there. Two computers that name the same one reach each
+	// other by that network's own rules, whatever the policy says of the
+	// pair (netBasePeers).
+	Nets []netCardNet `json:"nets,omitempty"`
 }
+
+// netCardNet is one base network on a card: its kind (privroad.go's names),
+// which one of that kind, and this computer's door on it.
+type netCardNet struct {
+	Kind string `json:"k"`
+	ID   string `json:"id"`
+	Addr string `json:"a,omitempty"`
+}
+
+// netCardNets is how many base networks one card may name.
+const netCardNets = 8
 
 // netBundle is what the relay answers: everything it keeps for the account.
 type netBundle struct {
@@ -724,6 +740,14 @@ func netParseCard(doc []byte) (netCard, bool) {
 	}
 	for a, k := range c.Keys {
 		if !putAgentRE.MatchString(a) || a == c.Agent || len(k) > 128 {
+			return c, false
+		}
+	}
+	if len(c.Nets) > netCardNets {
+		return c, false
+	}
+	for _, n := range c.Nets {
+		if len(n.Kind) > 16 || len(n.ID) > 160 || len(n.Addr) > 64 {
 			return c, false
 		}
 	}
@@ -1490,6 +1514,116 @@ func netMutualInWorld(w netWorld, a, b string) bool {
 	return false
 }
 
+// ── the base networks ────────────────────────────────────────────────────
+//
+// A base network is one the computers are on apart from this one: a tailnet
+// today. Where two of the owner's computers are on the same one, that
+// network's own rules say whether they reach each other, and the policy's
+// rules are not asked for the pair: Out! goes between them by the door on
+// that network alone (put_tailnet.go), so a connection that arrives there
+// is one the network let through, and nothing of its rules is read, kept
+// or brought up to date here. The policy's rules go on standing for every
+// pair, as what lets two computers reach each other through the tunnel:
+// the only way for a pair on no common network, and one more for a pair
+// that is. Who the computers are is the documents' to say either way: a
+// base network adds no member and proves no key.
+
+// netBasePeer is a computer on a base network with this one: its door
+// there, and the tunnel address its card gives.
+type netBasePeer struct {
+	door string
+	addr string
+}
+
+// netOwnNets are the base networks this computer is on now, as its card
+// says them: the tailnet its road is up on, with the door there.
+func netOwnNets() []netCardNet {
+	id, door := tailnetNetNow(), putTnSelf()
+	if id == "" || door == "" {
+		return nil
+	}
+	return []netCardNet{{Kind: netTailnet, ID: id, Addr: door}}
+}
+
+// netNetsOf are a computer's base networks: this one's as they are now,
+// another's as its card says.
+func netNetsOf(w netWorld, agent string) []netCardNet {
+	if agent == agentID() {
+		return netOwnNets()
+	}
+	return w.cards[agent].Nets
+}
+
+// netSharedDoor is the second computer's door on a base network both are
+// on, and whether there is such a network.
+func netSharedDoor(mine, theirs []netCardNet) (string, bool) {
+	for _, m := range mine {
+		if m.Kind == "" || m.ID == "" {
+			continue
+		}
+		for _, t := range theirs {
+			if m.Kind == t.Kind && m.ID == t.ID {
+				return t.Addr, true
+			}
+		}
+	}
+	return "", false
+}
+
+// netBasePeers are the members on a base network with self, which is this
+// computer, each with a door that is an address there.
+func netBasePeers(w netWorld, self string) map[string]netBasePeer {
+	if !w.live || self == "" {
+		return nil
+	}
+	mine := netOwnNets()
+	if len(mine) == 0 {
+		return nil
+	}
+	out := map[string]netBasePeer{}
+	for a := range w.members {
+		if a == self {
+			continue
+		}
+		c, ok := w.cards[a]
+		if !ok {
+			continue
+		}
+		if door, same := netSharedDoor(mine, c.Nets); same {
+			if d := putTnValid(door); d != "" {
+				out[a] = netBasePeer{door: d, addr: c.Addr}
+			}
+		}
+	}
+	return out
+}
+
+// netPairOpen is netPairMutual, or the two computers being on one base
+// network: whether a primary hands each the other's key at all. Whether
+// bytes then pass is the tunnel's list for a pair the rules allow, and the
+// base network's own rules for a pair on one.
+func netPairOpen(a, b string) (allowed, gated bool) {
+	allowed, gated = netPairMutual(a, b)
+	if allowed || !gated {
+		return allowed, gated
+	}
+	netState.Lock()
+	e := netState.held.Policy
+	w := netState.world
+	netState.Unlock()
+	if e == nil || !w.live || !netSignerOK(w.by, e.Cert) {
+		return false, true
+	}
+	if _, ok := w.members[a]; !ok {
+		return false, true
+	}
+	if _, ok := w.members[b]; !ok {
+		return false, true
+	}
+	_, same := netSharedDoor(netNetsOf(w, a), netNetsOf(w, b))
+	return same, true
+}
+
 // netEnsureLoaded loads mesh-net from disk once before put or host reads the
 // policy, so a query right at startup never races ahead of netLoop.
 func netEnsureLoaded() {
@@ -1561,15 +1695,18 @@ func netRefresh() netWorld {
 	self := agentID()
 	var entries []meshPeer
 	var putAllowed map[string]bool
+	var putBase map[string]netBasePeer
 	if m, in := w.members[self]; in && m.Key == machinePublic() {
 		// Only as the computer the documents mean: an id that now has
 		// another key (a seed lost, an id given to a second machine) is
 		// not the one the owner let in.
 		entries = netEntries(w, self)
 		putAllowed = netMutualPeers(w, self)
+		putBase = netBasePeers(w, self)
 	}
 	meshSetNet(entries, w.on)
 	putSetNet(putAllowed, w.on)
+	putSetBase(putBase)
 	if w.on {
 		// What pages sent before is over for good: a policy once held is
 		// never un-held, so the old list could only come back by mistake.
@@ -1630,7 +1767,7 @@ func netOwnCard(w netWorld) (netSigned, bool) {
 		return netSigned{}, false
 	}
 	c := netCard{V: 1, Agent: self, Name: agentLabel(), Addr: directAddress(), Keys: map[string]string{},
-		Carry: meshCarrying(), Serving: meshServing(), Measure: meshMeasuring()}
+		Carry: meshCarrying(), Serving: meshServing(), Measure: meshMeasuring(), Nets: netOwnNets()}
 	var dests []string
 	for a := range w.members {
 		dests = append(dests, a)
