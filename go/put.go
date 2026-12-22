@@ -890,7 +890,7 @@ func (h *directHandler) putServe(w http.ResponseWriter, r *http.Request, p putPe
 		b, _ := brw.Reader.Peek(n)
 		early = append([]byte(nil), b...)
 	}
-	untrack := putTrack(p.Agent, local, conn)
+	untrack := liveWith(putTrack(p.Agent, local, conn), p.Agent, livePutRoad(p.Agent), false)
 	go func() {
 		defer putStreamEnd()
 		defer untrack()
@@ -1405,7 +1405,7 @@ func putOpen(c net.Conn, r *bufio.Reader, agent string) {
 // was opened.
 func putCarry(c net.Conn, r *bufio.Reader, nc net.Conn, nr *bufio.Reader, p putPeer, route string) {
 	nc.SetDeadline(time.Time{})
-	untrack := putTrack(p.Agent, c, nc)
+	untrack := liveWith(putTrack(p.Agent, c, nc), p.Agent, route, true)
 	defer untrack()
 	if putAnswer(c, map[string]any{"ok": true, "route": route}) != nil {
 		nc.Close()

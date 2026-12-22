@@ -60,8 +60,9 @@ var meshLinks struct {
 
 // runMeshLinks answers with the measures held for the peers Cmd lists (a JSON
 // array of agent ids), and starts measuring those it has none for, or an old
-// one: {"links": {agent: {ms, road, at}}, "pending": [agent, …]}. A peer this
-// computer may not dial is in neither.
+// one: {"links": {agent: {ms, road, at}}, "pending": [agent, …], "live":
+// {agent: {o, i}}}. A peer this computer may not dial is in neither of the
+// first two; live names every peer a stream is open with (mesh_live.go).
 func runMeshLinks(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
 	if !meshCommandGate(&res) {
@@ -114,7 +115,8 @@ func runMeshLinks(c consoleCmd) consoleResult {
 		}
 	}
 	meshLinks.Unlock()
-	b, _ := json.Marshal(map[string]any{"links": links, "pending": pending})
+	// And the roads the streams with its peers are on now (mesh_live.go).
+	b, _ := json.Marshal(map[string]any{"links": links, "pending": pending, "live": liveNow()})
 	res.Code, res.Out = 0, string(b)
 	return res
 }

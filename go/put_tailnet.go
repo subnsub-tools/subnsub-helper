@@ -521,7 +521,7 @@ func putTailnetServe(w http.ResponseWriter, r *http.Request) {
 	}
 	// From here the peer's removal ends this connection (putCut); and its entry
 	// is read again, for one removed or rekeyed while it shook hands.
-	untrack := putTrack(p.Agent, sc)
+	untrack := liveWith(putTrack(p.Agent, sc), p.Agent, liveTailnet, false)
 	if cur, ok := putPeerByAgent(p.Agent); !ok || cur.node != p.node {
 		untrack()
 		sc.Close()
@@ -783,7 +783,7 @@ func putServeConn(conn net.Conn, p putPeer, done func()) {
 		return
 	}
 	conn.SetDeadline(time.Time{})
-	untrack := putTrack(p.Agent, local, conn)
+	untrack := liveWith(putTrack(p.Agent, local, conn), p.Agent, liveTailnet, false)
 	done()
 	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: put\r\nConnection: Upgrade\r\n\r\n"); err != nil {
 		untrack()

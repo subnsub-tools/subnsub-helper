@@ -421,7 +421,7 @@ func meshAnswer(c net.Conn, door meshPeer) {
 			fail("refused")
 			return
 		}
-		untrack := meshTrack(ok, []string{origin.Agent, door.Agent}, tc)
+		untrack := liveWith(meshTrack(ok, []string{origin.Agent, door.Agent}, tc), origin.Agent, liveMeshRoad(origin.Agent, origin.Agent == door.Agent), false)
 		defer untrack()
 		if !ok() {
 			fail("not-allowed")
@@ -441,7 +441,7 @@ func meshAnswer(c net.Conn, door meshPeer) {
 		return
 	}
 	defer local.Close()
-	untrack := meshTrack(ok, []string{origin.Agent, door.Agent}, tc, local)
+	untrack := liveWith(meshTrack(ok, []string{origin.Agent, door.Agent}, tc, local), origin.Agent, liveMeshRoad(origin.Agent, origin.Agent == door.Agent), false)
 	defer untrack()
 	// Looked at again now that the stream is one meshCut would find: an
 	// entry changed while the port was being dialed found nothing to end,

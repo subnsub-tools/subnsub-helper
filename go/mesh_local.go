@@ -267,7 +267,7 @@ func meshLocalOpen(c net.Conn, r *bufio.Reader, ask meshAskLocal) {
 	if len(via) > 0 {
 		first = via[0]
 	}
-	untrack := meshTrack(o.still, []string{ask.Agent, first}, c, o.conn)
+	untrack := liveWith(meshTrack(o.still, []string{ask.Agent, first}, c, o.conn), ask.Agent, liveMeshRoad(ask.Agent, first == ask.Agent), true)
 	defer untrack()
 	// An entry changed while the stream was being opened found nothing to
 	// end (meshCut): looked at again now that there is, and before the
