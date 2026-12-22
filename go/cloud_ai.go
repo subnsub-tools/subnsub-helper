@@ -1,11 +1,11 @@
 package main
 
-/* ── what an organization's month has cost at Anthropic and at OpenAI ──
+/* ── what a month has cost at Anthropic, at OpenAI and at OpenRouter ──
 
    A port of the site's functions/_lib/aicost.js (2026-11-26 to 2026-12-14),
    answering in its shapes: the Dashboard's AI spend card. Each is read with
-   the organization's own admin key, one kept for each of the two (p), and a
-   key goes to its own provider's host alone, never across a redirect. A
+   the organization's own admin key (OpenRouter: a management key), one kept
+   for each (p), and a key goes to its own provider's host alone, never across a redirect. A
    provider's own error text is not passed on: a refusal may quote what it
    was sent.
 
@@ -17,7 +17,14 @@ package main
 
    OpenAI: GET /v1/organization/costs, the cost buckets a day each by line
    item; how it wants a list in the query is tried both ways, then without
-   grouping (the total alone). */
+   grouping (the total alone).
+
+   OpenRouter (user 2026-12-23): GET /v1/activity, a row a day, model and
+   endpoint for the last thirty whole UTC days, so all of this month but
+   today; GET /v1/keys, whose usage_daily is what each key has used since
+   midnight UTC: today; GET /v1/credits, what was paid in and what was used:
+   the balance, at which it stops. What is paid to another provider with its
+   own key (byok) is that provider's bill, and is not counted. */
 
 import (
 	"context"
@@ -33,20 +40,22 @@ import (
 const (
 	aiAnthropicAPI = "https://api.anthropic.com/v1/organizations/analytics/cost"
 	aiOpenAIAPI    = "https://api.openai.com/v1/organization/costs"
+	aiOpenRouter   = "https://openrouter.ai/api/v1/"
 	// aiPages: the pages of one answer that are read; more than these is a
 	// part, and is not reported as the whole.
 	aiPages = 8
 )
 
 var aiKeyRe = map[string]*regexp.Regexp{
-	"anthropic": regexp.MustCompile(`^sk-ant-admin[A-Za-z0-9_-]{20,180}$`),
-	"openai":    regexp.MustCompile(`^sk-admin-[A-Za-z0-9_-]{20,400}$`),
+	"anthropic":  regexp.MustCompile(`^sk-ant-admin[A-Za-z0-9_-]{20,180}$`),
+	"openai":     regexp.MustCompile(`^sk-admin-[A-Za-z0-9_-]{20,400}$`),
+	"openrouter": regexp.MustCompile(`^sk-or-[A-Za-z0-9_-]{20,200}$`),
 }
 
 func init() {
 	cloudProviders["ai"] = &cloudProvider{
 		Name: "AI spend",
-		Max:  2,
+		Max:  3,
 		Check: func(f map[string]string) (map[string]string, string, string) {
 			re := aiKeyRe[f["p"]]
 			if re == nil {
@@ -63,8 +72,11 @@ func init() {
 			if q.Op != "summary" || q.Svc != "" || q.Region != "" || q.Ref != "" || q.Of != "" || q.Org != nil {
 				return cloudFail("bad-request")
 			}
-			if k.F["p"] == "openai" {
+			switch k.F["p"] {
+			case "openai":
 				return cloudTold(aiOpenAI(ctx, k.F["token"], restNow()))
+			case "openrouter":
+				return cloudTold(aiRouter(ctx, k.F["token"], restNow()))
 			}
 			return cloudTold(aiAnthropic(ctx, k.F["token"], restNow()))
 		},
@@ -274,4 +286,118 @@ func aiOpenAI(ctx context.Context, token string, now time.Time) map[string]any {
 		"ok": true, "provider": "openai", "captured_at": now.Unix(), "year": year, "month": month,
 		"total": cloudR2(total), "daily": daily, "rows": by.list(cloudR2, false),
 	}
+}
+
+// aiRouterGet: one answer of OpenRouter's, its data.
+func aiRouterGet(ctx context.Context, token, what string) (any, map[string]any) {
+	r := restDoIn(ctx, restLongMS, restBodyMax, "GET", aiOpenRouter+what, restBearer(token), nil, "", false)
+	data := jObj(r.j)["data"]
+	if r.status == 200 && data != nil {
+		return data, nil
+	}
+	code := map[int]string{0: "unreachable", 401: "bad-key", 402: "no-access", 403: "no-access", 429: "rate-limited"}[r.status]
+	if code == "" {
+		code = "refused"
+	}
+	return nil, cloudFail(code)
+}
+
+// aiRouterToday: what every key has used since midnight UTC, those turned
+// off since among them. They come a page at a time, and how many to a page
+// is not said: the last page is the empty one.
+func aiRouterToday(ctx context.Context, token string) (float64, map[string]any) {
+	sum, seen := 0.0, 0
+	for i := 0; i < aiPages; i++ {
+		data, fail := aiRouterGet(ctx, token, "keys?include_disabled=true&offset="+strconv.Itoa(seen))
+		if fail != nil {
+			return 0, fail
+		}
+		list, ok := data.([]any)
+		if !ok {
+			return 0, cloudFail("refused")
+		}
+		if len(list) == 0 {
+			return sum, nil
+		}
+		for _, k := range list {
+			sum += jsAmount(jObj(k)["usage_daily"])
+		}
+		seen += len(list)
+	}
+	return 0, cloudFail("incomplete")
+}
+
+func aiRouter(ctx context.Context, token string, now time.Time) map[string]any {
+	start, days, year, month := aiMonth(now)
+	var past, paid any
+	var today float64
+	var pastFail, todayFail map[string]any
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		today, todayFail = aiRouterToday(ctx, token)
+	}()
+	go func() {
+		defer wg.Done()
+		paid, _ = aiRouterGet(ctx, token, "credits")
+	}()
+	past, pastFail = aiRouterGet(ctx, token, "activity")
+	wg.Wait()
+	// without either, the month would be told short
+	if pastFail != nil {
+		return pastFail
+	}
+	if todayFail != nil {
+		return todayFail
+	}
+	rows, ok := past.([]any)
+	if !ok {
+		return cloudFail("refused")
+	}
+	by := aiBy{sum: map[string]float64{}}
+	daily := make([]float64, days)
+	at := now.UTC().Day() - 1
+	total := today
+	daily[at] = today
+	for _, v := range rows {
+		r := jObj(v)
+		// the day alone, whatever follows it
+		d := jStr(r["date"])
+		if len(d) > 10 {
+			d = d[:10]
+		}
+		t, err := time.Parse("2006-01-02", d)
+		if err != nil || t.Before(start) {
+			continue
+		}
+		// today is counted from the keys: a row of it would be told twice
+		i := int(t.Sub(start) / (24 * time.Hour))
+		if i >= at {
+			continue
+		}
+		c := jsAmount(r["usage"])
+		if !(c > 0) {
+			continue
+		}
+		total += c
+		daily[i] += c
+		by.add(jsText(r["model"], 60), c)
+	}
+	for i := range daily {
+		daily[i] = cloudR2(daily[i])
+	}
+	out := map[string]any{
+		"ok": true, "provider": "openrouter", "captured_at": now.Unix(), "year": year, "month": month,
+		// the rows are the models of the days before today, which is not
+		// told by model
+		"total": cloudR2(total), "daily": daily, "rows": by.list(cloudR2, false),
+	}
+	c := jObj(paid)
+	in, okIn := jNum(c["total_credits"])
+	used, okUsed := jNum(c["total_usage"])
+	if okIn && okUsed {
+		out["balance"] = cloudR2(in - used)
+	}
+	return out
 }

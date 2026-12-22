@@ -317,8 +317,8 @@ func cloudKeysView() map[string]any {
 	// marks: a key's mark may be named, in a reading and to forget it, and
 	// keep is known. free: nothing this helper asks a provider for is
 	// charged for (cloud_free.go); one that does not say so is not asked for
-	// what AWS has.
-	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "free": true}
+	// what AWS has. openrouter: AI spend takes OpenRouter's key too.
+	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "free": true, "openrouter": true}
 }
 
 // cloudName: a key's name as the page gave it (a profile's, in Oracle

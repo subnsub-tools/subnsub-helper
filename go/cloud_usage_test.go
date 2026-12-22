@@ -14,6 +14,7 @@ var (
 	useCF  = strings.Repeat("Token", 8)
 	useANT = "sk-ant-admin01-" + strings.Repeat("k", 60)
 	useOAI = "sk-admin-" + strings.Repeat("q", 60)
+	useORT = "sk-or-v1-" + strings.Repeat("e", 64)
 	useGH  = "github_pat_" + strings.Repeat("Z", 40)
 	useID  = strings.Repeat("a1", 16)
 )
@@ -41,7 +42,7 @@ func useRead(t *testing.T, p string, f map[string]string, q cloudQuery) map[stri
 	return m
 }
 
-// Cloudflare and GitHub have one key kept, AI spend one for each of its two:
+// Cloudflare and GitHub have one key kept, AI spend one for each of its three:
 // another takes its place under the same ID, and shows by its mark.
 func TestUsageKeysReplaceTheOneKept(t *testing.T) {
 	passkeyHome(t)
@@ -63,13 +64,17 @@ func TestUsageKeysReplaceTheOneKept(t *testing.T) {
 	add("ai", map[string]string{"p": "anthropic", "token": useANT})
 	add("gh", map[string]string{"token": useGH})
 	v := add("ai", map[string]string{"p": "openai", "token": useOAI})
-	if l := v["keys"].([]map[string]any); len(l) != 4 {
+	if l := v["keys"].([]map[string]any); len(l) != 4 || v["openrouter"] != true {
 		t.Errorf("kept: %v", l)
 	}
-	if s := cloudKeyLine(t, v); strings.Contains(s, useANT) || strings.Contains(s, useOAI) || strings.Contains(s, useGH) || strings.Contains(s, other) {
+	v = add("ai", map[string]string{"p": "openrouter", "token": useORT})
+	if l := v["keys"].([]map[string]any); v["ok"] != true || len(l) != 5 {
+		t.Errorf("kept: %v", v)
+	}
+	if s := cloudKeyLine(t, v); strings.Contains(s, useANT) || strings.Contains(s, useORT) || strings.Contains(s, useOAI) || strings.Contains(s, useGH) || strings.Contains(s, other) {
 		t.Errorf("a key is told: %s", s)
 	}
-	for _, f := range []map[string]string{{"p": "openai", "token": useANT}, {"p": "anthropic", "token": useOAI}, {"token": useANT}, {"p": "other", "token": useANT}} {
+	for _, f := range []map[string]string{{"p": "openai", "token": useANT}, {"p": "anthropic", "token": useOAI}, {"token": useANT}, {"p": "other", "token": useANT}, {"p": "openrouter", "token": useOAI}, {"p": "openai", "token": useORT}} {
 		if r := add("ai", f); r["error"] != "bad-token-shape" {
 			t.Errorf("%v taken: %v", f["p"], r)
 		}
@@ -394,6 +399,69 @@ func TestAISpendAddsAMonthUp(t *testing.T) {
 	}
 	if d := r["daily"].([]any); d[1] != 3.51 {
 		t.Errorf("%v", d)
+	}
+}
+
+// OpenRouter's month is its days before today by model, and today from its
+// keys; a day told in both is counted once. Without either there is no
+// month; without the balance there is one, and no balance.
+func TestAISpendReadsOpenRouter(t *testing.T) {
+	no := map[string]int{}
+	f := withREST(t, func(s restSeen) (int, string, map[string]string) {
+		if s.host != "openrouter.ai" || s.auth != "Bearer "+useORT {
+			t.Errorf("asked %s as %q", s.host, s.auth)
+		}
+		v, _ := url.ParseQuery(s.query)
+		what := strings.TrimPrefix(s.path, "/api/v1/")
+		if c := no[what]; c != 0 {
+			return c, `{"error":{"message":"not with ` + useORT + `"}}`, nil
+		}
+		switch what {
+		case "credits":
+			return 200, `{"data":{"total_credits":10,"total_usage":4.181}}`, nil
+		case "keys":
+			if v.Get("include_disabled") != "true" {
+				t.Errorf("asked for %s", s.query)
+			}
+			switch v.Get("offset") {
+			case "0":
+				return 200, `{"data":[{"usage_daily":0.25,"usage_monthly":9},{"usage_daily":0}]}`, nil
+			case "2":
+				return 200, `{"data":[{"usage_daily":0.05}]}`, nil
+			}
+			return 200, `{"data":[]}`, nil
+		}
+		return 200, `{"data":[
+			{"date":"2026-10-31","model":"qwen/a","usage":7},
+			{"date":"2026-11-02","model":"qwen/a","usage":1.5,"byok_usage_inference":3},
+			{"date":"2026-11-02 00:00:00","model":"stepfun/b","usage":0.5},
+			{"date":"2026-11-17","model":"qwen/a","usage":0.6},
+			{"date":"2026-11-18","model":"qwen/a","usage":0.3},
+			{"date":"soon","model":"qwen/a","usage":50},
+			{"date":"2026-11-03","model":"free/c","usage":0}]}`, nil
+	})
+	key := map[string]string{"p": "openrouter", "token": useORT}
+	r := useRead(t, "ai", key, cloudQuery{Op: "summary"})
+	if r["total"] != 2.9 || r["balance"] != 5.82 || r["provider"] != "openrouter" || r["month"] != 11.0 || cloudKeyLine(t, r["rows"]) != `[{"amount":2.1,"name":"qwen/a"},{"amount":0.5,"name":"stepfun/b"}]` {
+		t.Errorf("%v", r)
+	}
+	if d := r["daily"].([]any); len(d) != 30 || d[1] != 2.0 || d[16] != 0.6 || d[17] != 0.3 || len(f.all()) != 5 {
+		t.Errorf("%v after %d calls", d, len(f.all()))
+	}
+	for _, c := range []struct {
+		what   string
+		status int
+		want   string
+	}{{"activity", 403, "no-access"}, {"activity", 401, "bad-key"}, {"keys", 403, "no-access"}, {"keys", 500, "refused"}, {"activity", 429, "rate-limited"}} {
+		no = map[string]int{c.what: c.status}
+		if r = useRead(t, "ai", key, cloudQuery{Op: "summary"}); r["error"] != c.want || len(r) != 2 {
+			t.Errorf("%s %d: %v", c.what, c.status, r)
+		}
+	}
+	no = map[string]int{"credits": 403}
+	r = useRead(t, "ai", key, cloudQuery{Op: "summary"})
+	if _, told := r["balance"]; r["total"] != 2.9 || told {
+		t.Errorf("with no balance: %v", r)
 	}
 }
 
