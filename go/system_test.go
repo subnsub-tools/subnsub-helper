@@ -245,6 +245,10 @@ func TestSnapshotCarriesNoIdentity(t *testing.T) {
 		// forRelay(), which names no one and places no one
 		// (TestPhoneForRelayKeepsNothingThatNamesOrPlaces).
 		"phone": true,
+		// 2026-12-23, asked for by the operator: which system the machine
+		// runs. An identifier, the system's own name and a version cut to
+		// two numbers (osname.go, TestOSCarriesNoBuild).
+		"os": true,
 	}
 	for _, k := range topLevelKeys(blob) {
 		if !allowed[k] {

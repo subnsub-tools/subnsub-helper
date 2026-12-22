@@ -137,9 +137,10 @@ func systemSnapshot() System {
 //
 // Cut to major.minor like every other platform's, which for the NT kernel means
 // "10.0" on both Windows 10 and Windows 11. That is coarse on purpose and it is
-// the same bar system.go sets for Linux: the build number, which is the part
-// that would tell you 23H2 from 24H2, also tells anyone reading the relay which
-// patch level to try things against.
+// the same bar system.go sets for Linux. Which Windows it is, and which
+// release ("24H2"), is worked out from the build on the machine and sent as
+// those words (osname_windows.go); the build number itself, and the update
+// revision that would say how far behind its patches a machine is, are not.
 func winVersion(s *System) {
 	if !winReady(procRtlGetVersion) {
 		return

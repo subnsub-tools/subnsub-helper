@@ -2,9 +2,9 @@
 
 package main
 
-// Linux reads everything out of /proc and one statfs. No cgo, no shelling out,
-// no /etc/os-release (that file carries a pretty name and sometimes a build ID,
-// and the kernel release alone answers the question this field is for).
+// Linux reads everything out of /proc and one statfs. No cgo, no shelling out.
+// The kernel release here says how old the kernel is; which distribution it
+// is comes from os-release, three named values of it (osname_linux.go).
 //
 // Android is Linux and compiles this file, but an app there is refused most of
 // /proc (android_linux.go says which files and since when). Where a syscall

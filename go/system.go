@@ -22,7 +22,8 @@ package main
 // bucket (prochist.go), served over the tunnel only. The kernel version is
 // deliberately cut to major.minor — "6.8" tells you whether a box is ancient,
 // "6.8.0-1050-oracle" also tells an attacker who reads the relay which cloud
-// to look at and which CVEs to try.
+// to look at and which CVEs to try. The system's own name and version are sent since
+// 2026-12-23 (osname.go), held to the same cut: "Ubuntu 24.04", not "24.04.3".
 //
 // COVERAGE IS HONEST RATHER THAN UNIFORM. Linux gets everything, because /proc
 // hands it over for free. macOS gets what the standard library can reach
@@ -59,6 +60,10 @@ type System struct {
 
 	// Kernel release, cut to major.minor. Never the full uname string.
 	OSVersion *string `json:"os_version,omitempty"`
+
+	// Which system it runs: its name, an identifier and a version cut to two
+	// numbers (osname.go). "Ubuntu 24.04", never the patch level or a build.
+	OS *OSInfo `json:"os,omitempty"`
 
 	// What the machine is: a Mac mini or a MacBook, a Synology, a Raspberry
 	// Pi, a cloud VM (device.go). A product line and a model name, never
@@ -629,7 +634,7 @@ func collectSystem() (s System) {
 // net.Interfaces() is stdlib on every target, so a platform with no collector
 // of its own still reports its addresses rather than nothing.
 func baseSystem() System {
-	s := System{Platform: runtime.GOOS, Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), Device: machineDevice()}
+	s := System{Platform: runtime.GOOS, Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), Device: machineDevice(), OS: machineOS()}
 	fillNICs(&s)
 	return s
 }
