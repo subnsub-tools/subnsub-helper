@@ -71,6 +71,8 @@ type tgApp struct {
 	Expected string      `json:"expected,omitempty"` // Reauthenticating a specific profile.
 	Upgrade  bool        `json:"upgrade,omitempty"`
 	Profiles []tgProfile `json:"profiles,omitempty"`
+	Off      bool        `json:"off,omitempty"`    // Turned off, the accounts kept (telegram_keep.go).
+	Keeper   *tgKeeper   `json:"keeper,omitempty"` // The computer that has the copy.
 }
 
 func (a *tgApp) profile(id string) *tgProfile {
@@ -82,14 +84,31 @@ func (a *tgApp) profile(id string) *tgProfile {
 	return nil
 }
 
+// tgReadApp is the account list while Telegram is on. To everything that
+// sends, chats or signs in, one that is off is as one never set up.
 func tgReadApp() *tgApp {
+	if a := tgReadKept(); a != nil && !a.Off {
+		return a
+	}
+	return nil
+}
+
+// tgReadKept is the list on or off.
+func tgReadKept() *tgApp {
 	dir := tgDir()
 	if dir == "" {
 		return nil
 	}
 	b, err := os.ReadFile(filepath.Join(dir, tgAppFile))
+	if err != nil {
+		return nil
+	}
+	return tgParseApp(b)
+}
+
+func tgParseApp(b []byte) *tgApp {
 	var a tgApp
-	if err != nil || json.Unmarshal(b, &a) != nil || a.ID <= 0 || !tgHashRE.MatchString(a.Hash) || len(a.Profiles) > tgMaxAccounts {
+	if json.Unmarshal(b, &a) != nil || a.ID <= 0 || !tgHashRE.MatchString(a.Hash) || len(a.Profiles) > tgMaxAccounts {
 		return nil
 	}
 	if a.Pending != "" && !tgSessionRE.MatchString(a.Pending) || a.Active != "" && a.profile(a.Active) == nil {
@@ -188,7 +207,10 @@ func tgSnapshot() tgState {
 	st := tgRun.st
 	app := tgReadApp()
 	if app == nil {
-		return tgState{State: "off", Accounts: []tgAccount{}, Settings: tgDefaults(false), Progress: map[string]int{}}
+		return tgOffState()
+	}
+	if primaryIsPrimary() {
+		st.Primary, st.Copy = agentID(), app.copyInfo()
 	}
 	st.Accounts, st.Settings, st.Progress = []tgAccount{}, tgDefaults(false), map[string]int{}
 	if st.State == "" {
@@ -221,6 +243,7 @@ func tgSignedInLocked(m map[string]any) {
 		return
 	}
 	var expiredDir string
+	added := false
 	p := app.profile(id)
 	if app.Pending == "" {
 		if id != app.Active || p == nil || !p.Valid {
@@ -251,7 +274,7 @@ func tgSignedInLocked(m map[string]any) {
 		if !app.Upgrade || app.Since <= 0 {
 			app.resetSince()
 		}
-		expiredDir = p.Dir
+		expiredDir, added = p.Dir, true
 		app.Expected = ""
 		p.Dir, app.Active, app.Pending, app.Upgrade = app.Pending, id, "", false
 	}
@@ -276,6 +299,9 @@ func tgSignedInLocked(m map[string]any) {
 	if app.save() != nil {
 		tgRun.st.Error = "failed"
 		return
+	}
+	if added {
+		tgNoteDown("signed-in", "", id)
 	}
 	if expiredDir != "" {
 		os.RemoveAll(filepath.Join(tgDir(), expiredDir))
@@ -349,6 +375,9 @@ func tgSignedOutLocked() {
 	}
 	if app.Pending == "" {
 		if p := app.profile(app.Active); p != nil {
+			if p.Valid {
+				tgNoteDown("signed-out", "", p.Account)
+			}
 			// An expired session still identifies the destination. Only a
 			// deliberate logout clears it; nothing can be sent until reauth.
 			p.Valid = false
@@ -415,9 +444,10 @@ func tgControl(ctx context.Context, a tgAsk) (tgState, string) {
 	var chats []tgChat
 	switch a.Do {
 	case "status":
+		tgKeeperHere(tgFrom(ctx))
 		tgEnsure()
-	case "enable", "disable", "add", "cancel", "switch", "logout", "remove":
-		warning, code = tgChange(ctx, a, false)
+	case "on", "off", "enable", "disable", "add", "cancel", "switch", "logout", "remove":
+		warning, code = tgChange(ctx, a)
 	case "lookup":
 		sent, code = tgLookup(a)
 	case "chats":
@@ -513,10 +543,10 @@ func tgLogin(ctx context.Context, a tgAsk) string {
 
 // The only changes that replace the running client. They neither reuse a
 // connection across identities nor implicitly select a fallback on logout.
-func tgChange(ctx context.Context, a tgAsk, retiring bool) (warning, code string) {
+func tgChange(ctx context.Context, a tgAsk) (warning, code string) {
 	tgLife.Lock()
 	defer tgLife.Unlock()
-	if !retiring && (!primaryIsPrimary() || ctx.Err() != nil) {
+	if !primaryIsPrimary() || ctx.Err() != nil {
 		return "", "stale"
 	}
 	tgRun.Lock()
@@ -527,9 +557,12 @@ func tgChange(ctx context.Context, a tgAsk, retiring bool) (warning, code string
 			tgEnsure()
 		}
 	}()
-	root, app := tgDir(), tgReadApp()
+	root, app, by := tgDir(), tgReadKept(), tgFrom(ctx)
 	if root == "" {
 		return "", "failed"
+	}
+	if a.Do == "on" || a.Do == "off" {
+		return "", tgSwitchLocked(app, a.Do == "off", by)
 	}
 	if a.Do == "enable" || a.Do == "disable" {
 		if a.Do == "enable" {
@@ -543,7 +576,12 @@ func tgChange(ctx context.Context, a tgAsk, retiring bool) (warning, code string
 				}
 			}
 			if app != nil && app.ID == a.AppID && app.Hash == a.AppHash {
-				return "", ""
+				return "", tgSwitchLocked(app, false, by)
+			}
+			if app != nil && app.Off {
+				// An Out! from before the switch shows nothing of the accounts
+				// here, so it cannot have meant to end them.
+				return "", "kept"
 			}
 			if app != nil && (app.Version == 0 || app.Upgrade) {
 				// Do not lose an as-yet unidentified legacy session's receipts.
@@ -554,6 +592,11 @@ func tgChange(ctx context.Context, a tgAsk, retiring bool) (warning, code string
 			tgRun.lastSince = max(tgRun.lastSince, app.Since)
 		}
 		tgDrainLocked()
+		if a.Do == "disable" {
+			tgNoteDown("disable", by, "")
+		} else if app != nil {
+			tgNoteDown("credentials", by, "")
+		}
 		tgRun.Unlock()
 		// Revocation still has its own deadline if the requesting Mac leaves.
 		warning, code = tgEndAll(context.WithoutCancel(ctx), root, a.Do == "disable")
@@ -576,7 +619,7 @@ func tgChange(ctx context.Context, a tgAsk, retiring bool) (warning, code string
 		}
 		return warning, ""
 	}
-	if app == nil {
+	if app == nil || app.Off {
 		return "", "off"
 	}
 	if app.Version != 2 || app.Upgrade {
@@ -641,6 +684,9 @@ func tgChange(ctx context.Context, a tgAsk, retiring bool) (warning, code string
 	tgDrainLocked()
 	if app.save() != nil {
 		return "", "failed"
+	}
+	if a.Do == "logout" || a.Do == "remove" {
+		tgNoteDown(a.Do, by, a.Account)
 	}
 	if discard != "" {
 		dir := filepath.Join(root, discard)
@@ -716,8 +762,4 @@ func tgEndAll(parent context.Context, root string, disable bool) (warning, code 
 		code = "failed"
 	}
 	return warning, code
-}
-
-func tgRetire() {
-	go tgChange(context.Background(), tgAsk{Do: "disable"}, true)
 }

@@ -43,6 +43,14 @@ type tgState struct {
 	Sent     *map[string]int `json:"sent,omitempty"`
 	Chat     *tgChat         `json:"chat,omitempty"`
 	Chats    *[]tgChat       `json:"chats,omitempty"`
+	// telegram_keep.go: the computer that answers, who keeps the copy, and
+	// while off, the accounts still signed in, whether they are gone though
+	// nobody removed them, and who turned it off.
+	Primary string      `json:"primary,omitempty"`
+	Copy    *tgCopyInfo `json:"copy,omitempty"`
+	Kept    *[]string   `json:"kept,omitempty"`
+	Lost    bool        `json:"lost,omitempty"`
+	Last    *tgLast     `json:"last,omitempty"`
 }
 
 type tgAsk struct {
@@ -81,10 +89,22 @@ func tgDispatch(ctx context.Context, ask putAsk, text []byte) json.RawMessage {
 	if ask.Op != tgOp {
 		return tgRefusal("bad-args")
 	}
-	if ask.Do == "app" {
+	switch ask.Do {
+	case "app":
 		return tgGiveApp()
+	case "copy":
+		return tgGiveCopy(ctx)
 	}
-	st, code := tgControl(ctx, ask.tgAsk)
+	var st tgState
+	var code string
+	if ask.Do == "restore" {
+		if code = tgRestore(ctx, text); code == "" {
+			tgEnsure()
+		}
+		st = tgSnapshot()
+	} else {
+		st, code = tgControl(ctx, ask.tgAsk)
+	}
 	if code != "" {
 		st.Error = code
 	}
@@ -110,8 +130,8 @@ func tgDispatch(ctx context.Context, ask putAsk, text []byte) json.RawMessage {
 }
 
 // The owner's api_id and api_hash, for Out!'s chats on one of their Macs:
-// entered once for the backups, they are not asked for again there. This is
-// the only answer that carries the hash. It goes where every other answer
+// entered once for the backups, they are not asked for again there. Only this
+// answer and the copy (tgGiveCopy) carry the hash. It goes where every other answer
 // does, to this user's put.sock or to a member's key on the tunnel, and holds
 // no account, session or chat.
 func tgGiveApp() json.RawMessage {
@@ -130,12 +150,12 @@ func tgGiveApp() json.RawMessage {
 
 // On the tunnel, the same JSON line as on put.sock followed by the text
 // bytes (if any). No account data or credentials in URLs.
-func (h *directHandler) tgServe(w http.ResponseWriter, r *http.Request) {
+func (h *directHandler) tgServe(w http.ResponseWriter, r *http.Request, agent string) {
 	if r.Method != http.MethodPost || r.URL.Path != tgPath && r.URL.Path != tgSendPath {
 		h.refuse(w, http.StatusNotFound, "unknown-frame")
 		return
 	}
-	maxBody := int64(6*putLineMax + 1) // JSON escaping on the member
+	maxBody := int64(6*putLineMax + 1 + tgCopyMax) // JSON escaping on the member, and a copy to restore
 	if r.URL.Path == tgSendPath {
 		maxBody += tgTextMax
 	}
@@ -147,14 +167,15 @@ func (h *directHandler) tgServe(w http.ResponseWriter, r *http.Request) {
 	line, text, ok := bytes.Cut(b, []byte{'\n'})
 	var ask putAsk
 	if err != nil || int64(len(b)) != r.ContentLength || !ok || len(line) > 6*putLineMax || json.Unmarshal(line, &ask) != nil ||
-		r.URL.Path == tgPath && (ask.Op != tgOp || len(text) != 0) ||
+		r.URL.Path == tgPath && (ask.Op != tgOp || ask.Do != "restore" && len(text) != 0 ||
+			ask.Do == "restore" && (len(text) == 0 || len(text) > tgCopyMax || int64(len(text)) != ask.Size)) ||
 		r.URL.Path == tgSendPath && (ask.Op != tgSendOp || ask.Kind == "text" && int64(len(text)) != ask.Size || ask.Kind != "text" && len(text) != 0) {
 		h.refuse(w, http.StatusBadRequest, "bad-args")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write(tgDispatch(r.Context(), ask, text))
+	w.Write(tgDispatch(context.WithValue(r.Context(), tgFromKey{}, agent), ask, text))
 }
 
 type tgRoad interface {
@@ -183,7 +204,20 @@ func (t *hostTunnel) tgCall(ctx context.Context, path string, body []byte) (json
 	return b, nil
 }
 
-// Text keeps its put.sock handshake: {ok:true,send:true}, exactly Size
+func tgTake(c net.Conn, r *bufio.Reader, size int64) []byte {
+	if putAnswer(c, map[string]any{"ok": true, "send": true}) != nil {
+		return nil
+	}
+	c.SetReadDeadline(time.Now().Add(time.Minute))
+	b := make([]byte, size)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil
+	}
+	c.SetReadDeadline(time.Time{})
+	return b
+}
+
+// Text, and a copy to restore, keep the put.sock handshake: {ok:true,send:true}, exactly Size
 // bytes, then the final receipt. A file uses only its hosted Shelf ID.
 func tgLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 	defer c.Close()
@@ -204,19 +238,17 @@ func tgLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 				putAnswer(c, tgRefusal("bad-args"))
 				return
 			}
-			if putAnswer(c, map[string]any{"ok": true, "send": true}) != nil {
+			if text = tgTake(c, r, ask.Size); text == nil {
 				return
 			}
-			c.SetReadDeadline(time.Now().Add(time.Minute))
-			text = make([]byte, ask.Size)
-			if _, err := io.ReadFull(r, text); err != nil {
-				return
-			}
-			c.SetReadDeadline(time.Time{})
 		}
-	} else if ask.Op != tgOp {
+	} else if ask.Op != tgOp || ask.Do == "restore" && (ask.Size <= 0 || ask.Size > tgCopyMax) {
 		putAnswer(c, tgRefusal("bad-args"))
 		return
+	} else if ask.Do == "restore" {
+		if text = tgTake(c, r, ask.Size); text == nil {
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

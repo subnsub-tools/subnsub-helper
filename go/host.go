@@ -970,7 +970,7 @@ func primaryHostRound(ctx context.Context, sign ed25519.PrivateKey, roster []pri
 func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent string) {
 	// The Shelf saved to Telegram (telegram.go).
 	if r.Method == http.MethodPost && (r.URL.Path == tgPath || r.URL.Path == tgSendPath) {
-		h.tgServe(w, r)
+		h.tgServe(w, r, agent)
 		return
 	}
 	// Out!'s Telegram chats (telegram_talk.go).

@@ -447,9 +447,8 @@ func runPrimaryOff(c consoleCmd) consoleResult {
 	// out's settings (settings_sync.go) end here either way: every Mac has
 	// them all, and brings them to the next primary.
 	settingsWipe()
-	// Saving the Shelf to Telegram lives on the primary, and ends here with
-	// the role either way: the new primary is signed in to nothing
-	// (telegram.go).
+	// Saving the Shelf to Telegram lives on the primary, and stops here with
+	// the role either way. The sign-ins stay (telegram_keep.go).
 	tgRetire()
 	primaryConnsReset()
 	primaryWake()

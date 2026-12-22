@@ -479,6 +479,9 @@ func tgTalkSignedOut(p *tgProc) {
 	} else if id := tgTalkAccountLocked(p); id != "" {
 		if app := tgReadApp(); app != nil {
 			if profile := app.profile(id); profile != nil && profile.Dir == filepath.Base(p.dir) {
+				if profile.Valid {
+					tgNoteDown("signed-out", "", id)
+				}
 				profile.Valid = false
 				app.save()
 			}

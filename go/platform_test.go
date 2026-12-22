@@ -33,7 +33,25 @@ func TestMain(m *testing.M) {
 			os.Setenv("TEMP", long)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(inScratchHome(m))
+}
+
+// No test runs in the home of whoever runs it. setHome gives one a home of
+// its own, but what a test leaves running outlives it, and finds the home
+// from before: on 2026-12-19 that was the main helper's own, and its Telegram
+// accounts were signed out and deleted (telegram_keep.go).
+func inScratchHome(m *testing.M) int {
+	home, err := os.MkdirTemp("", "home")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(home)
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		os.Unsetenv(k)
+	}
+	return m.Run()
 }
 
 // setHome makes dir this test's home on every platform: os.UserHomeDir reads
