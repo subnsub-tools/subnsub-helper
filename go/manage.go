@@ -11,6 +11,9 @@ package main
 //	console, on:false  the console off
 //	update           looks for a newer helper now, and installs it
 //	restart          starts the helper again, in place
+//	disk             out is about to show the person Full Disk Access in
+//	                 System Settings: the page's own offer of it (access.go)
+//	                 counts as answered
 //
 // Each answers the state after it, or {"ok":false,"error":…}.
 //
@@ -80,7 +83,7 @@ func manageState() map[string]any {
 	if primaryIsPrimary() && !hostOff() {
 		primary["kept"] = manageKeeps()
 	}
-	return map[string]any{
+	st := map[string]any{
 		"ok": true, "agent": agentID(), "name": agentLabel(), "version": helperVersion, "started": helperStarted.Unix(),
 		"tunnel": directAddress() != "", "direct": direct,
 		// The tunnel waits for a first browser to be let in (runDirect).
@@ -92,6 +95,18 @@ func manageState() map[string]any {
 		// switch is shown and cannot be moved.
 		"fixed": fixed,
 	}
+	// What the system lets the helper do on this Mac (perms.go, access.go):
+	// who it runs as, whether it has Full Disk Access, and the name System
+	// Settings lists it by. The look itself is what puts the helper in that
+	// list, switched off.
+	if permsSupported() {
+		who, _ := permsWho()
+		st["as"] = who
+	}
+	if accessOn {
+		st["disk"] = accessNow()
+	}
+	return st
 }
 
 func manageKeeps() manageKept {
@@ -182,6 +197,13 @@ func manageLocal(c net.Conn, ask putAsk) {
 		if !manageChecking.Swap(true) {
 			go manageLook()
 		}
+		say()
+	case "disk":
+		if !accessOn {
+			refuse("unsupported")
+			return
+		}
+		accessSetAsked()
 		say()
 	case "restart":
 		if !manageGate() {

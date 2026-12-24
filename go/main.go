@@ -238,6 +238,9 @@ func main() {
 	if os.Getenv(updatedFromEnv) != "" {
 		reapInherited()
 	}
+	// A new identity an earlier process began making is finished before
+	// anything reads this computer's id or keys (twin.go).
+	twinResume()
 	args := os.Args[1:]
 	if len(args) == 0 {
 		// The person who ran this is the reader (pace.go): ask the vendors.
@@ -255,6 +258,10 @@ func main() {
 		// A program in a phone's Linux (phonelinux.go): started by the
 		// install, never typed.
 		os.Exit(runPhoneLinuxIn(args[1:]))
+	case "install-code":
+		// What an install line's short code stands for (installcode.go): run
+		// by the installers on the binary they have just checked, never typed.
+		os.Exit(runInstallCode(args[1:]))
 	case "phone":
 		// What the phone says about itself (phone.go), read once, for a
 		// person at its shell; `phone 20` also asks for a fresh position.

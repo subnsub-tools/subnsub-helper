@@ -75,6 +75,14 @@ curl -fsSL https://tools.subnsub.com/monitor/install.sh -o install.sh
 less install.sh && sh install.sh <TOKEN>
 ```
 
+From helper 2026.12.24.1 the line may carry a short code in place of the token, the keys and the switches (`installcode.go`):
+
+```sh
+curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- k7qd2.m9xtp.4hzra.8wn3c.6fjvb
+```
+
+The page that makes the line seals all of it in the browser and leaves the sealed box with the site. The code never goes to the site: two things are derived from it with HKDF-SHA256, the name the box is kept under and the AES-256-GCM key that seals it, with the name bound in as additional data. The installer downloads the helper and verifies it as it always does, runs `subnsub-helper install-code CODE`, which fetches the box and opens it, and goes on as if the long line had been typed. A box that was changed, or one handed out under another name, does not open. On Windows the code is given as `-Code`.
+
 On Windows, in PowerShell:
 
 ```powershell
@@ -108,6 +116,7 @@ The `<TOKEN>` comes from your signed-in Monitor dashboard. You can use the same 
 | Flag | Description |
 |---|---|
 | `--name "tokyo build box"` | Set the display name shown on the machine card (never inferred from the hostname) |
+| `--second` | This helper shares its computer, or its computer's identifier, with another helper of the same account on purpose (see [Machine identity & naming](#machine-identity--naming)) |
 | `--console` | Allow the dashboard to run shell commands on this machine (off by default; see [Remote console & command signing](#remote-console--command-signing)) |
 | `--remote-update` | Allow the dashboard to trigger binary updates (implied by `--console`) |
 | `--auto-update` | Check hourly for newer releases and install automatically (requires remote updates enabled) |
@@ -306,6 +315,14 @@ From helper 2026.12.13.2, a machine reports its firewall and the ports it listen
 - **`firewall-read on` (Linux, with sudo):** lets the helper of an account that is not root show the rules. Run it at the machine, from an SSH or local terminal: the helper's own Terminal and SSH run with no new privileges, so sudo does not work there. It sets up a fixed script owned by root (`/usr/local/libexec/subnsub-helper/firewall-read`) that reads ufw's status, firewalld's zones, the nftables and iptables rules and `ss`'s listening sockets, changes nothing, and takes no input but the account's number; a folder owned by root (`/var/lib/subnsub-helper/firewall/<uid>`) whose one file only that account may read; and a systemd path unit, with the template service it starts, that runs the script when that account's helper writes `firewall/ask` in its config directory, which it does when a page looks. Root runs its own script, never this helper's binary, which the account may replace. Without systemd the script runs once, and `firewall-read on` reads again. `firewall-read off` removes all of it, `firewall-read` alone says which is set, and `--user NAME` names another account.
 - **The check from the internet (`POST /v1/firewall/check`):** only when a page asks. The helper sends the relay's `/probe`, with the machine's token and its signature, the numbers of its TCP ports that listen beyond loopback and the tailnet: 40 at most, and never 25. The relay connects back to the address that request came from, and to no other, on those ports and no others, waits up to 3 seconds for each, and says which answered. It refuses an address that is not public, and allows one check every 15 seconds and 12 an hour per machine, and 60 an hour per account. The helper checks once over IPv4 and, where the machine has a global IPv6 address, once over IPv6; it does not check when the default route leaves through a tunnel, where the relay would be trying the tunnel's far end. The last result is kept in `firewall-check.json`, without the address.
 
+### Permissions
+
+From helper 2026.12.24.1, a machine reports what its operating system lets the helper do, for the dashboard's Security tab (`perms.go`). It is read-only: nothing on the machine is changed. Like [Logins](#logins), it answers the browsers on `allowed-clients`, over the tunnel or the tailnet road, never through the relay. The hello reports `perms` on every system but Windows.
+
+- **Who it runs as (`GET /v1/perms`, `as`):** `root`; `admin`, an account that is not root but is in a group one step from it (`sudo`, `wheel`, `admin`, `docker`, `lxd` or `incus-admin`, named in `groups`); or `user`. This is read from the process's own user id, group and group list. Nothing is run to find out: no `sudo -n`, which would leave a line in the machine's authentication log each time the page is opened. The account's name and its ids are not sent.
+- **Full Disk Access (`disk`, macOS only):** whether the helper has it, and the name System Settings lists the helper under. The check is an attempt to open the account's privacy database; the first refused attempt makes macOS add the helper to the Full Disk Access list, switched off, where the owner can switch it on.
+- **out:** on a Mac, out's Helper panel shows the same two (the `manage` answer on `put.sock` says `as` and `disk`) and opens that list in System Settings. The switch is the owner's to turn: macOS lets no program give the permission to another.
+
 ### Cloud keys
 
 From helper 2026.12.13.4, the dashboard's cloud cards keep their provider keys on the account's main helper, and every request to a provider is made by that helper (`cloud.go`, and a file or more for each provider). Oracle Cloud was the first provider served this way (`cloud_oci.go`). AWS (Amazon EC2 and Lightsail: `cloud_aws.go`, `cloud_ec2.go`, `cloud_lightsail.go`, `cloud_awslist.go`) and Alibaba Cloud (ECS and Simple Application Server: `cloud_aly.go`, `cloud_swas.go`) followed in 2026.12.14.1, and Azure (`cloud_az.go`), Google Cloud (`cloud_gcp.go`), DigitalOcean (`cloud_dgo.go`), Vultr (`cloud_vul.go`), Linode (`cloud_lin.go`) and Hetzner (`cloud_hz.go`; what these share is in `cloud_rest.go`) in 2026.12.14.2. The usage cards followed in 2026.12.14.3: Cloudflare (`cloud_cf.go`), Anthropic and OpenAI (what an organization has spent this month: `cloud_ai.go`) and GitHub (an account's billing usage: `cloud_gh.go`); these are only read, never changed. The page shows what the helper answers; it never holds a key, and no part of a key goes to the relay or to the site. It answers the browsers on `allowed-clients`, over the tunnel or the tailnet road, never through the relay, and only where a dashboard signing key is pinned. The hello reports `cloud`.
@@ -454,7 +471,7 @@ Run `subnsub-helper` with no arguments to inspect the exact JSON snapshot produc
 | Virtio balloon host memory pressure | Yes | — | — | — |
 
 - **Process diagnostics:** On Linux (and Android running as `shell` or `root`), the dashboard can request a read-only top-20 process resource table (PID, executable name, CPU%, memory%, and age — never command-line arguments, environment variables, or open files). On those platforms, and on macOS from helper 2026.12.04.1, the helper also records the top 5 process names alongside each bucket of its local 30-day history (`history.jsonl`), served only over the direct tunnel. Every ten seconds it reads each process's cumulative CPU time: from `/proc/<pid>/stat` on Linux, and from `ps` on macOS alongside total processor time from the kernel (`prochist_darwin.go`). On macOS, a program inside an app bundle is recorded under the app's name, and any other under its file name, never its path. `kernel_task` is not in the list `ps` returns, so its share is part of the unnamed remainder.
-- **Outage & wipe detection:** The helper maintains a local heartbeat timestamp and records intervals when the machine was powered down, suspended, or wiped and re-provisioned (distinguishing a fresh OS install from a reboot via `/etc/machine-id`, `/etc/hostid`, or macOS root APFS volume UUID in `host-id`, which never leaves the machine).
+- **Outage & wipe detection:** The helper maintains a local heartbeat timestamp and records intervals when the machine was powered down, suspended, or wiped and re-provisioned (distinguishing a fresh OS install from a reboot via `/etc/machine-id`, `/etc/hostid`, or macOS root APFS volume UUID in `host-id`, which never leaves the machine; from helper 2026.12.24.1 a short hash of it with the account's id is reported, see [Machine identity & naming](#machine-identity--naming)).
 - **Reach while the relay is unreachable:** While its pushes to the relay are failing, the helper records the stretches the machine was demonstrably online anyway: a browser was receiving its tailcat stream and acknowledging it, or a TLS connection to the tunnel's DERP region succeeded (dialed exactly as the tunnel's own DERP client dials it, every 30 seconds, and only while pushes fail). The stretches (`reach.json`, start, end and which evidence) are sent with the next accepted push, so the dashboard does not count the relay's own silence as the machine's downtime (`go/reach.go`).
 
 ## Machine identity & naming
@@ -470,6 +487,11 @@ subnsub-helper name                             # print current name
 ```
 
 Names are stripped of control characters and bidirectional overrides and capped at 24 characters.
+
+**Copies, and a second helper on one computer** (from helper 2026.12.24.1, `twin.go`). The id and the keys are files, so a cloned disk, a virtual machine made from another, or a home directory restored elsewhere would report as the computer it was copied from. Every report to the relay therefore carries two more words: `run`, twelve random bytes made when the process started, and `host`, the first 12 bytes of SHA-256 over the account's id and the operating system installation's identifier (`/etc/machine-id`, `/etc/hostid`, or the macOS root volume's UUID). The identifier itself stays on the machine; Windows and Android send no `host`.
+
+- **Two installations under one machine id:** the relay answers the copy `409 machine id in use on another computer`. The copy makes itself a new id and new keys, starts over, and appears as a computer of its own. The token, the name, the switches and the browsers that may watch stay: it is the same owner's computer. A helper whose id is pinned with `MON_AGENT_ID` cannot do this and logs it instead.
+- **A new id on an installation that already has a helper of the same account reporting:** the relay answers `409 another helper on this computer`, and `install.sh` says so and exits. `--second` on the install line, or `MON_SECOND=1`, says it is meant, and `host` is then left out.
 
 From helper 2026.11.06.1 the machine also reports what it is, so the page can draw it as itself: a `device` with the vendor, the model name, Apple's model identifier and a form (`laptop`, `desktop`, `mini`, `aio`, `server`, `vm`, `nas`, `board`, `phone`, `tablet`), and a storage appliance's own system (DSM, QTS, Unraid, TrueNAS) (`device.go`). It is read once per process from `system_profiler -detailLevel mini` and `hw.model` on macOS, DMI, the device tree and NAS markers on Linux, and `getprop` on Android. Serial numbers and UUIDs are never read; the DMI asset tag is only compared against a short list of cloud markers and dropped.
 
@@ -775,6 +797,7 @@ subnsub-helper serve [PORT]           Serve /quota and /events on 127.0.0.1
 subnsub-helper connect URL [TOKEN]    Dial out and push snapshots to the relay (daemon mode)
 subnsub-helper unregister URL         Notify the relay that this machine is being removed
 subnsub-helper rejoin                 Say with the next report that the helper was installed again (the installer runs this)
+subnsub-helper install-code CODE      Fetch and open the install line a short code stands for (the installer runs this)
 subnsub-helper name [LABEL]           Show or set this machine's display name
 subnsub-helper console [on|off]       Show or set whether the dashboard may run commands here
 subnsub-helper update [on|off]        Show or set whether the dashboard may update this binary
@@ -833,6 +856,7 @@ Every persistent toggle is stored as a file in `~/.config/subnsub-helper/`; envi
 | `SUBNSUB_MONITOR_SITE` | Custom HTTPS origin for automatic token renewal |
 | `MON_NAME` | Machine display label (if `~/.config/subnsub-helper/name` is not set) |
 | `MON_AGENT_ID` | Pin a specific `agent_id` instead of `~/.config/subnsub-helper/agent-id` |
+| `MON_SECOND` | `1`: this helper shares its computer's identifier with another on purpose, as `--second` says at install (containers started from one image) |
 | `MON_CONSOLE` | `1` or `0`: override the `console` switch for this run |
 | `MON_UPDATE`, `MON_AUTOUPDATE` | `1` or `0`: override the `update` and `autoupdate` switches |
 | `MON_UPDATE_BASE` | Override the HTTPS release base URL used by self-update |

@@ -93,6 +93,11 @@ const (
 	// SSH's. Served on request over the direct roads only, never streamed
 	// and never sent to the relay.
 	TypeLogins = "logins"
+	// TypePerms is what the system lets the helper do on its machine
+	// (perms.go): who it runs as and, on a Mac, whether it has Full Disk
+	// Access. Served on request over the direct roads only, never streamed
+	// and never sent to the relay.
+	TypePerms = "perms"
 	// TypeFirewall is what of the machine the internet and its local network
 	// can reach (firewall.go): the system firewall and, where they can be
 	// read, its rules evaluated for each listening port; the listening ports;
@@ -125,6 +130,7 @@ var Limits = map[string]int{
 	TypeMusic:    960 << 10,
 	TypeTailnet:  960 << 10,
 	TypeLogins:   256 << 10,
+	TypePerms:    8 << 10,
 	TypeFirewall: 256 << 10,
 	TypeCloud:    960 << 10,
 }
@@ -220,6 +226,10 @@ const (
 	// (helper logins.go), for the Security tab. Named to an allowlisted
 	// browser where the logs can be read; read-only.
 	CapLogins = "logins"
+	// CapPerms: the machine reports what the system lets its helper do
+	// there (helper perms.go), for the Security tab. Named to an
+	// allowlisted browser; read-only.
+	CapPerms = "perms"
 	// CapFirewall: the machine reports its firewall and listening ports, and
 	// asks the relay to try its TCP ports from outside when a page says so
 	// (helper firewall.go), for the Security tab. Named to an allowlisted

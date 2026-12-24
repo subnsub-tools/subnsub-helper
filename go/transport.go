@@ -231,6 +231,9 @@ func connect(base, token string) {
 	// The account keys on every reading are HMACs under this token's account
 	// part (accountkey.go) — seeded once, because a renewal keeps that part.
 	setAccountRoom(token)
+	// This directory's lock, taken by the first helper to report from it
+	// (twin.go twinAlone).
+	twinAlone()
 	// The Security tab's check from the internet asks the relay with the
 	// same token (firewall.go).
 	firewallRelay(base, tok)
@@ -296,6 +299,10 @@ func connect(base, token string) {
 	}
 	fails := 0
 	removed := false // the relay said the owner removed this computer (rejoin.go)
+	// The relay said another helper is already reporting from this computer,
+	// or that this machine id is in use on another one (twin.go).
+	held, apart := false, false
+	greeted := false // a push was accepted in this process's life
 	// When the previous push was SENT. The period is measured from the start
 	// of a round (below), which keeps the cadence at `every` whatever the
 	// collection costs — but it also means two sends can land closer than
@@ -323,7 +330,7 @@ func connect(base, token string) {
 		// Installed again after the owner removed this computer: said in
 		// this push, and until one is accepted (rejoin.go).
 		rejoin := rejoinDue()
-		body := relayBody(pushBodyWith(rejoin))
+		body := relayBody(twinStamp(pushBodyWith(rejoin), token))
 		if !lastSent.IsZero() {
 			if gap := minSendGap - time.Since(lastSent); gap > 0 {
 				time.Sleep(gap)
@@ -373,6 +380,10 @@ func connect(base, token string) {
 			}
 			fails = 0
 			removed = false
+			if held || !greeted {
+				twinAccepted()
+			}
+			held, apart, greeted = false, false, true
 			if rejoin {
 				rejoinDone()
 			}
@@ -421,24 +432,39 @@ func connect(base, token string) {
 			// 410 "machine removed" is the owner having removed this computer
 			// from the Dashboard: nothing is wrong and nothing here mends it,
 			// so it is said once and asked again seldom (rejoin.go).
-			gone := false
+			// 409 with one of twin.go's two sentences is the relay telling
+			// two helpers apart: this machine id is in use on another
+			// computer (this one makes itself a new identity and starts
+			// over), or another helper is already reporting from this
+			// computer (this one waits for it to stop). Each is said once.
+			gone, split, second, again := false, false, false, false
 			if code == 409 || code == http.StatusLocked || code == http.StatusGone {
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 				resp.Body.Close()
 				said := strings.Map(printableASCII, strings.TrimSpace(string(b)))
 				gone = code == http.StatusGone && said == relayRemoved
-				if !gone || !removed {
+				split = code == 409 && said == twinSplitWords
+				second = code == 409 && said == twinSecondWords
+				if !(gone && removed) && !(second && held) && !(split && apart) {
 					warnf("push rejected: %d (%s)", code, said)
 				}
 				if gone && !removed {
 					warnf("this computer was removed from the Dashboard; install the helper again to bring it back")
+				}
+				if split && !apart {
+					// Starts the helper over where it can; where it
+					// cannot it has said why, and this one asks seldom.
+					twinSplit()
+				}
+				if second {
+					again = twinRefused(held)
 				}
 			} else {
 				resp.Body.Close()
 				warnf("push rejected: %d", code)
 			}
 			fails++
-			if gone {
+			if gone || split || second {
 				// The relay answered, and as it means to: not an outage, and
 				// nothing for the reach record or its probes.
 				reachRelayHeard(time.Now())
@@ -454,6 +480,20 @@ func connect(base, token string) {
 			wait = every * math.Min(math.Pow(2, float64(fails)), 10)
 			if gone {
 				removed = true
+			}
+			switch {
+			case split:
+				apart = true
+				wait, fixedWait = removedEvery*(0.9+0.2*jitter()), true
+			case again:
+				// The next push says something else (twin.go twinRefused),
+				// and the refusal was no push the relay counted: the floor
+				// between two sends does not apply to it.
+				wait, fixedWait = 2+3*jitter(), true
+				lastSent = time.Time{}
+			case second:
+				held = true
+				wait, fixedWait = twinSecondEvery*(0.9+0.2*jitter()), true
 			}
 		}
 		// Removed, and until a push is accepted: asked again seldom, whatever
@@ -485,7 +525,7 @@ func connect(base, token string) {
 		// the figures it asked for ride the next push now rather than up to
 		// a minute later. One token, and only a sleep listens: a wake that
 		// lands mid-push is banked and ends the following sleep at once.
-		if removed {
+		if removed || apart || held {
 			// Nothing a page asks for is sent from here: the sleep is the
 			// whole of it.
 			time.Sleep(time.Duration(wait * float64(time.Second)))
@@ -572,14 +612,20 @@ type Beacon struct {
 	// The archive's newest closed buckets, each sealed: [start, box].
 	// What a notification is made of, in the clear, while the relay says
 	// somebody has notifications on (seal.go AlertFacts).
-	Alert         *AlertFacts `json:"alert,omitempty"`
-	Rejoin        bool        `json:"rejoin,omitempty"`
-	CapturedAt    float64     `json:"captured_at"`
-	AgentID       string      `json:"agent_id,omitempty"`
-	AgentLabel    string      `json:"agent_name,omitempty"`
-	Rename        bool        `json:"rename"`
-	HelperVersion string      `json:"helper_version,omitempty"`
-	DirectAddr    string      `json:"direct_addr"`
+	Alert  *AlertFacts `json:"alert,omitempty"`
+	Rejoin bool        `json:"rejoin,omitempty"`
+	// Which process and which installation this is, for the relay to tell a
+	// copied disk from a restart (twin.go); set on a push to the relay alone.
+	Run           string  `json:"run,omitempty"`
+	Host          string  `json:"host,omitempty"`
+	Second        bool    `json:"second,omitempty"`
+	Split         bool    `json:"split,omitempty"`
+	CapturedAt    float64 `json:"captured_at"`
+	AgentID       string  `json:"agent_id,omitempty"`
+	AgentLabel    string  `json:"agent_name,omitempty"`
+	Rename        bool    `json:"rename"`
+	HelperVersion string  `json:"helper_version,omitempty"`
+	DirectAddr    string  `json:"direct_addr"`
 	// The console's spare-road key (econ.go): carried here too, so a machine
 	// whose own tunnel is up but whose WATCHER cannot reach it can still use
 	// the sealed relay road.

@@ -717,6 +717,8 @@ func newDirectHandler() *directHandler {
 	// Who logs in to this machine and how one could (logins.go): reads
 	// only, for an allowlisted key.
 	h.mux.HandleFunc("/v1/logins", h.loginsView)
+	// What the system lets this helper do here (perms.go): reads only.
+	h.mux.HandleFunc("/v1/perms", h.permsView)
 	// What of this machine the internet and its network can reach
 	// (firewall.go): reads, and the check from outside a page asks for.
 	h.mux.HandleFunc("/v1/firewall", h.firewallView)
@@ -979,6 +981,11 @@ func directCapsFor(r *http.Request) []string {
 				// whatever the switches, where its logs are read.
 				if loginsSupported() {
 					caps = append(caps, transport.CapLogins)
+				}
+				// What the system lets the helper do here (perms.go):
+				// read-only, whatever the switches.
+				if permsSupported() {
+					caps = append(caps, transport.CapPerms)
 				}
 				// Its firewall and what the internet reaches (firewall.go):
 				// read-only, whatever the switches.
