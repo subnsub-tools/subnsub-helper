@@ -75,7 +75,7 @@ curl -fsSL https://tools.subnsub.com/monitor/install.sh -o install.sh
 less install.sh && sh install.sh <TOKEN>
 ```
 
-From helper 2026.12.24.1 the line may carry a short code in place of the token, the keys and the switches (`installcode.go`):
+From helper 2026.12.24.2 the line may carry a short code in place of the token, the keys and the switches (`installcode.go`):
 
 ```sh
 curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- k7qd2.m9xtp.4hzra.8wn3c.6fjvb
@@ -317,7 +317,7 @@ From helper 2026.12.13.2, a machine reports its firewall and the ports it listen
 
 ### Permissions
 
-From helper 2026.12.24.1, a machine reports what its operating system lets the helper do, for the dashboard's Security tab (`perms.go`). It is read-only: nothing on the machine is changed. Like [Logins](#logins), it answers the browsers on `allowed-clients`, over the tunnel or the tailnet road, never through the relay. The hello reports `perms` on every system but Windows.
+From helper 2026.12.24.2, a machine reports what its operating system lets the helper do, for the dashboard's Security tab (`perms.go`). It is read-only: nothing on the machine is changed. Like [Logins](#logins), it answers the browsers on `allowed-clients`, over the tunnel or the tailnet road, never through the relay. The hello reports `perms` on every system but Windows.
 
 - **Who it runs as (`GET /v1/perms`, `as`):** `root`; `admin`, an account that is not root but is in a group one step from it (`sudo`, `wheel`, `admin`, `docker`, `lxd` or `incus-admin`, named in `groups`); or `user`. This is read from the process's own user id, group and group list. Nothing is run to find out: no `sudo -n`, which would leave a line in the machine's authentication log each time the page is opened. The account's name and its ids are not sent.
 - **Full Disk Access (`disk`, macOS only):** whether the helper has it, and the name System Settings lists the helper under. The check is an attempt to open the account's privacy database; the first refused attempt makes macOS add the helper to the Full Disk Access list, switched off, where the owner can switch it on.
@@ -471,7 +471,7 @@ Run `subnsub-helper` with no arguments to inspect the exact JSON snapshot produc
 | Virtio balloon host memory pressure | Yes | — | — | — |
 
 - **Process diagnostics:** On Linux (and Android running as `shell` or `root`), the dashboard can request a read-only top-20 process resource table (PID, executable name, CPU%, memory%, and age — never command-line arguments, environment variables, or open files). On those platforms, and on macOS from helper 2026.12.04.1, the helper also records the top 5 process names alongside each bucket of its local 30-day history (`history.jsonl`), served only over the direct tunnel. Every ten seconds it reads each process's cumulative CPU time: from `/proc/<pid>/stat` on Linux, and from `ps` on macOS alongside total processor time from the kernel (`prochist_darwin.go`). On macOS, a program inside an app bundle is recorded under the app's name, and any other under its file name, never its path. `kernel_task` is not in the list `ps` returns, so its share is part of the unnamed remainder.
-- **Outage & wipe detection:** The helper maintains a local heartbeat timestamp and records intervals when the machine was powered down, suspended, or wiped and re-provisioned (distinguishing a fresh OS install from a reboot via `/etc/machine-id`, `/etc/hostid`, or macOS root APFS volume UUID in `host-id`, which never leaves the machine; from helper 2026.12.24.1 a short hash of it with the account's id is reported, see [Machine identity & naming](#machine-identity--naming)).
+- **Outage & wipe detection:** The helper maintains a local heartbeat timestamp and records intervals when the machine was powered down, suspended, or wiped and re-provisioned (distinguishing a fresh OS install from a reboot via `/etc/machine-id`, `/etc/hostid`, or macOS root APFS volume UUID in `host-id`, which never leaves the machine; from helper 2026.12.24.2 a short hash of it with the account's id is reported, see [Machine identity & naming](#machine-identity--naming)).
 - **Reach while the relay is unreachable:** While its pushes to the relay are failing, the helper records the stretches the machine was demonstrably online anyway: a browser was receiving its tailcat stream and acknowledging it, or a TLS connection to the tunnel's DERP region succeeded (dialed exactly as the tunnel's own DERP client dials it, every 30 seconds, and only while pushes fail). The stretches (`reach.json`, start, end and which evidence) are sent with the next accepted push, so the dashboard does not count the relay's own silence as the machine's downtime (`go/reach.go`).
 
 ## Machine identity & naming
@@ -488,7 +488,7 @@ subnsub-helper name                             # print current name
 
 Names are stripped of control characters and bidirectional overrides and capped at 24 characters.
 
-**Copies, and a second helper on one computer** (from helper 2026.12.24.1, `twin.go`). The id and the keys are files, so a cloned disk, a virtual machine made from another, or a home directory restored elsewhere would report as the computer it was copied from. Every report to the relay therefore carries two more words: `run`, twelve random bytes made when the process started, and `host`, the first 12 bytes of SHA-256 over the account's id and the operating system installation's identifier (`/etc/machine-id`, `/etc/hostid`, or the macOS root volume's UUID). The identifier itself stays on the machine; Windows and Android send no `host`.
+**Copies, and a second helper on one computer** (from helper 2026.12.24.2, `twin.go`). The id and the keys are files, so a cloned disk, a virtual machine made from another, or a home directory restored elsewhere would report as the computer it was copied from. Every report to the relay therefore carries two more words: `run`, twelve random bytes made when the process started, and `host`, the first 12 bytes of SHA-256 over the account's id and the operating system installation's identifier (`/etc/machine-id`, `/etc/hostid`, or the macOS root volume's UUID). The identifier itself stays on the machine; Windows and Android send no `host`.
 
 - **Two installations under one machine id:** the relay answers the copy `409 machine id in use on another computer`. The copy makes itself a new id and new keys, starts over, and appears as a computer of its own. The token, the name, the switches and the browsers that may watch stay: it is the same owner's computer. A helper whose id is pinned with `MON_AGENT_ID` cannot do this and logs it instead.
 - **A new id on an installation that already has a helper of the same account reporting:** the relay answers `409 another helper on this computer`, and `install.sh` says so and exits. `--second` on the install line, or `MON_SECOND=1`, says it is meant, and `host` is then left out.

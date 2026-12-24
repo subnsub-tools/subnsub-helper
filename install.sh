@@ -9,6 +9,15 @@
 #
 #   curl -fsSL .../install.sh | sh -s -- <TOKEN> --name "tokyo build box"
 #
+# The line copied from the Dashboard may carry a short code instead, five
+# groups of five letters and digits:
+#
+#   curl -fsSL .../install.sh | sh -s -- k7qd2.m9xtp.4hzra.8wn3c.6fjvb
+#
+# It stands for a whole line of this kind, token, keys and switches, which the
+# Dashboard sealed with a key made from the code. The site keeps the sealed
+# line for 7 days and cannot read or change it; see "install code" below.
+#
 # The dashboard can also run commands on a machine, and that is OFF unless you
 # ask for it right here — add --console, or turn it on later with
 # `subnsub-helper console on`. With it on, this machine runs what you type on
@@ -415,6 +424,9 @@ uninstall_one() {
           "$HOME/.config/$NAME/token.current" "$HOME/.config/$NAME/token.current.new" \
           "$HOME/.config/$NAME/agent-id" "$HOME/.config/$NAME/name" \
           "$HOME/.config/$NAME/rejoin" \
+          "$HOME/.config/$NAME/second" "$HOME/.config/$NAME/refused" \
+          "$HOME/.config/$NAME/first-report" "$HOME/.config/$NAME/run.lock" \
+          "$HOME/.config/$NAME/twin-split" "$HOME/.config/$NAME/twin-note" \
           "$HOME/.config/$NAME/console" "$HOME/.config/$NAME/update" \
           "$HOME/.config/$NAME/autoupdate" \
           "$HOME/.config/$NAME/diagnostics" "$HOME/.config/$NAME/sessions-sync" \
@@ -471,6 +483,220 @@ uninstall_one() {
     say "removed $NAME"
 }
 [ "${1:-}" = "--uninstall" ] && uninstall
+
+# ------------------------------------------------------------ os / arch
+# Both steps are functions because they run at one of two moments: where they
+# always did, after the line has been read and checked, or straight away for a
+# line that carries an install code -- the binary is what reads the code, so it
+# has to be here, and verified, before there is a line to check at all.
+# (goos and tmp are how each knows it has run: emptied here, so that a variable
+# of either name in the caller's environment is not taken for its work.)
+goos=""
+tmp=""
+platform() {
+    [ -z "$goos" ] || return 0
+    os=$(uname -s)
+    arch=$(uname -m)
+    # Android calls itself Linux to uname, and is: the same kernel, a different
+    # userland. What tells the two apart is bionic's property store, which every
+    # Android since 5.0 has and no Linux distribution does — the same test the
+    # helper makes at run time (go/android_linux.go). Termux is how people
+    # get a shell on it, and exports TERMUX_VERSION into every session.
+    android=""
+    termux=""
+    if [ "$os" = Linux ]; then
+        if [ -e /dev/__properties__ ] || [ -n "${TERMUX_VERSION:-}" ]; then
+            android=1
+        fi
+        if [ -n "${TERMUX_VERSION:-}" ]; then
+            termux=1
+        else
+            case "${PREFIX:-}" in */com.termux/*) termux=1 ;; esac
+        fi
+        [ -n "$android" ] || termux=""
+    fi
+    case "$os" in
+      Linux)
+        # Said before anything is fetched or written (see the head of this file).
+        [ -z "$android" ] || die "Android is not installed with this line.
+On a computer, go to the Dashboard in Chrome or Edge and plug the phone in with USB debugging on.
+Then choose Android in Add a computer and press Connect phone.
+A helper installed under Termux earlier is removed with: sh install.sh --uninstall"
+        goos=linux ;;
+      Darwin)  goos=darwin  ;;
+      FreeBSD) goos=freebsd ;;
+      # Somebody running this inside Git Bash, MSYS2, Cygwin or the like. Named
+      # separately from the catch-all below so the answer can be the true one:
+      # Windows has an installer of its own, which registers a scheduled task;
+      # this one would register nothing that survives a reboot there.
+      MINGW*|MSYS*|CYGWIN*|Windows_NT)
+        die "this is the installer for Linux, macOS and FreeBSD. On Windows, run the PowerShell line the Dashboard shows for Windows (it fetches install.ps1)." ;;
+      *) die "unsupported OS: $os (Linux, macOS and FreeBSD; Android is installed from the Dashboard over USB)" ;;
+    esac
+    case "$arch" in
+      x86_64|amd64)  goarch=amd64 ;;
+      aarch64|arm64) goarch=arm64 ;;
+      # 32-bit ARM: a Raspberry Pi running the 32-bit OS, and a fair number of
+      # cheap boxes. armv6 is NOT accepted — the published build is ARMv7 and would
+      # fault on a Pi 1 or a Zero W, which is a worse outcome than being told so.
+      armv7l|armv7|armhf) goarch=arm ;;
+      *) die "unsupported architecture: $arch" ;;
+    esac
+    # Android is published for arm64 alone — see go/build.sh.
+    if [ "$goos" = android ] && [ "$goarch" != arm64 ]; then
+        die "Android: only arm64 is published, and this device reports $arch"
+    fi
+    asset="$NAME-$goos-$goarch"
+}
+
+# ----------------------------------------------------------------- fetch
+# Into a temporary file, checked against this script's own checksums, and run
+# once to see that it runs here. Nothing is installed by this step.
+fetch_helper() {
+    [ -z "$tmp" ] || return 0
+    # Termux sets TMPDIR under its prefix; a bare Android shell sets nothing and
+    # has no /tmp, so the download lands beside the things it is about to join.
+    tmpdir="${TMPDIR:-/tmp}"
+    if [ ! -d "$tmpdir" ] || [ ! -w "$tmpdir" ]; then
+        tmpdir="$HOME"
+    fi
+    tmp=$(mktemp "$tmpdir/$NAME.XXXXXX")
+    # Clean up on any exit path, including the failure ones below.
+    trap 'rm -f "$tmp"' EXIT INT TERM
+
+    if [ -n "${MON_LOCAL:-}" ]; then
+        # Install from a binary you already have — used while the download host
+        # is still being set up, and handy for testing a build before publishing.
+        say "installing from $MON_LOCAL"
+        cp "$MON_LOCAL" "$tmp"
+    else
+        command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || die "need curl or wget"
+        # GitHub's release of this version first, given up on when it cannot be
+        # reached or stalls — a connection that does not open in 15 seconds, or
+        # less than 1 KB/s for 30 — and then the same file from BASE. Either way
+        # the checksum below is this script's own, so where the bytes came from
+        # does not change what is accepted; a file that fails it is refused, not
+        # fetched again from the other place. Not tried with MON_BASE set (a test
+        # host) or from an unstamped copy of this script.
+        fetched=""
+        if [ -z "${MON_BASE:-}" ]; then
+            case "$RELEASE" in
+              PLACEHOLDER_*) ;;
+              *)
+                say "downloading $asset $RELEASE from GitHub"
+                _gh="$GITHUB_RELEASES/download/v$RELEASE/$asset"
+                _rc=0
+                if command -v curl >/dev/null 2>&1; then
+                    curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$_gh" -o "$tmp" 2>/dev/null || _rc=$?
+                else
+                    wget -q -T 30 -O "$tmp" "$_gh" 2>/dev/null || _rc=$?
+                fi
+                if [ "$_rc" = 0 ] && [ -s "$tmp" ]; then
+                    fetched=yes
+                elif [ "$_rc" = 22 ]; then
+                    say "GitHub has no $asset for $RELEASE yet; downloading from ${BASE#https://} instead"
+                else
+                    say "GitHub could not be reached; downloading from ${BASE#https://} instead"
+                fi
+                ;;
+            esac
+        fi
+        if [ -z "$fetched" ]; then
+            say "downloading $asset"
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL "$BASE/$asset" -o "$tmp" || die "download failed: $BASE/$asset"
+            else
+                wget -qO "$tmp" "$BASE/$asset" || die "download failed: $BASE/$asset"
+            fi
+        fi
+    fi
+
+    [ -s "$tmp" ] || die "downloaded file is empty"
+
+    # Verify before anything is made executable. Skipped only for MON_LOCAL, where
+    # you supplied the file yourself and there is nothing to authenticate.
+    if [ -z "${MON_LOCAL:-}" ]; then
+        eval "want=\${SUM_${goos}_${goarch}}"
+        case "$want" in
+          PLACEHOLDER_*) die "this installer has no checksum for $goos/$goarch — refusing to run an unverified binary" ;;
+        esac
+        if command -v sha256sum >/dev/null 2>&1; then
+            got=$(sha256sum < "$tmp" | cut -d' ' -f1)
+        elif command -v shasum >/dev/null 2>&1; then
+            got=$(shasum -a 256 < "$tmp" | cut -d' ' -f1)
+        else
+            die "need sha256sum or shasum to verify the download"
+        fi
+        [ "$got" = "$want" ] || die "checksum mismatch — expected $want, got $got. NOT installing."
+        say "checksum ok"
+    fi
+
+    # Run it BEFORE it replaces anything. A binary that downloads and verifies but
+    # cannot execute here (wrong libc, wrong arch reported by uname) must not take
+    # out a working install on its way past.
+    chmod 0755 "$tmp"
+    if ! "$tmp" token >/dev/null 2>&1; then
+        if [ -n "$termux" ]; then
+            # The Google Play build of Termux targets a recent Android and so may
+            # not execute a file it downloaded (Android's W^X rule for apps
+            # targeting 10+); the F-Droid build may. Say which door is shut.
+            die "the downloaded binary does not run here. On the Google Play build of Termux, downloaded programs cannot be executed; install Termux from F-Droid instead"
+        fi
+        die "the downloaded binary does not run on this machine"
+    fi
+}
+
+# ------------------------------------------------------------- install code
+# The Dashboard's line may carry a code where the token would be:
+#
+#   curl -fsSL .../install.sh | sh -s -- k7qd2.m9xtp.4hzra.8wn3c.6fjvb
+#
+# Five groups of five letters and digits, which no token is (a token has no
+# dot). The code stands for everything the long line carries: the token, the
+# keys in front of `sh` (MON_PUBKEY, MON_PASSKEY, MON_JOIN) and the switches.
+# The page sealed those with a key made from the code and left the sealed box
+# with the site, which can neither open it nor change it; the helper fetches
+# the box, opens it with the code, and prints the line (go/installcode.go).
+# From there on this script does what it does with a line typed out in full:
+# every value is checked below by the same rules. A switch typed after the
+# code is read after the code's own, so it has the last word (--second, say).
+CODE=""
+case "${1:-}" in
+  ?????.?????.?????.?????.?????)
+    case "$1" in
+      *[!0-9A-Za-z.]*) ;;
+      *) CODE=$1; shift ;;
+    esac ;;
+esac
+if [ -n "$CODE" ]; then
+    platform
+    fetch_helper
+    _rc=0
+    _line=$("$tmp" install-code "$CODE") || _rc=$?
+    # The helper has said why, on standard error.
+    [ "$_rc" = 0 ] || die "the install code could not be used"
+    _typed=$#
+    while IFS= read -r _l; do
+        case "$_l" in
+          "env MON_PUBKEY="*)  PUBKEY=${_l#env MON_PUBKEY=} ;;
+          "env MON_PASSKEY="*) PASSKEYS=${_l#env MON_PASSKEY=} ;;
+          "env MON_JOIN="*)    JOIN=${_l#env MON_JOIN=} ;;
+          "arg "?*)            set -- "$@" "${_l#arg }" ;;
+          "") ;;
+          *) die "the install code gave something this installer does not read" ;;
+        esac
+    done <<EOF
+$_line
+EOF
+    [ $# -gt "$_typed" ] || die "the install code holds no install line"
+    # What was typed after the code goes behind what the code gave.
+    while [ "$_typed" -gt 0 ]; do
+        set -- "$@" "$1"
+        shift
+        _typed=$((_typed - 1))
+    done
+    say "install code ok"
+fi
 
 # -------------------------------------------------------------- token / name
 # The token is the first bare argument, or the environment. Checked for a
@@ -956,151 +1182,11 @@ if [ -n "$SITE" ]; then
 fi
 
 # ------------------------------------------------------------ os / arch
-os=$(uname -s)
-arch=$(uname -m)
-# Android calls itself Linux to uname, and is: the same kernel, a different
-# userland. What tells the two apart is bionic's property store, which every
-# Android since 5.0 has and no Linux distribution does — the same test the
-# helper makes at run time (go/android_linux.go). Termux is how people
-# get a shell on it, and exports TERMUX_VERSION into every session.
-android=""
-termux=""
-if [ "$os" = Linux ]; then
-    if [ -e /dev/__properties__ ] || [ -n "${TERMUX_VERSION:-}" ]; then
-        android=1
-    fi
-    if [ -n "${TERMUX_VERSION:-}" ]; then
-        termux=1
-    else
-        case "${PREFIX:-}" in */com.termux/*) termux=1 ;; esac
-    fi
-    [ -n "$android" ] || termux=""
-fi
-case "$os" in
-  Linux)
-    # Said before anything is fetched or written (see the head of this file).
-    [ -z "$android" ] || die "Android is not installed with this line.
-On a computer, go to the Dashboard in Chrome or Edge and plug the phone in with USB debugging on.
-Then choose Android in Add a computer and press Connect phone.
-A helper installed under Termux earlier is removed with: sh install.sh --uninstall"
-    goos=linux ;;
-  Darwin)  goos=darwin  ;;
-  FreeBSD) goos=freebsd ;;
-  # Somebody running this inside Git Bash, MSYS2, Cygwin or the like. Named
-  # separately from the catch-all below so the answer can be the true one:
-  # Windows has an installer of its own, which registers a scheduled task;
-  # this one would register nothing that survives a reboot there.
-  MINGW*|MSYS*|CYGWIN*|Windows_NT)
-    die "this is the installer for Linux, macOS and FreeBSD. On Windows, run the PowerShell line the Dashboard shows for Windows (it fetches install.ps1)." ;;
-  *) die "unsupported OS: $os (Linux, macOS and FreeBSD; Android is installed from the Dashboard over USB)" ;;
-esac
-case "$arch" in
-  x86_64|amd64)  goarch=amd64 ;;
-  aarch64|arm64) goarch=arm64 ;;
-  # 32-bit ARM: a Raspberry Pi running the 32-bit OS, and a fair number of
-  # cheap boxes. armv6 is NOT accepted — the published build is ARMv7 and would
-  # fault on a Pi 1 or a Zero W, which is a worse outcome than being told so.
-  armv7l|armv7|armhf) goarch=arm ;;
-  *) die "unsupported architecture: $arch" ;;
-esac
-# Android is published for arm64 alone — see go/build.sh.
-if [ "$goos" = android ] && [ "$goarch" != arm64 ]; then
-    die "Android: only arm64 is published, and this device reports $arch"
-fi
-asset="$NAME-$goos-$goarch"
+platform
 
 # ----------------------------------------------------------------- fetch
 mkdir -p "$BINDIR"
-# Termux sets TMPDIR under its prefix; a bare Android shell sets nothing and
-# has no /tmp, so the download lands beside the things it is about to join.
-tmpdir="${TMPDIR:-/tmp}"
-if [ ! -d "$tmpdir" ] || [ ! -w "$tmpdir" ]; then
-    tmpdir="$HOME"
-fi
-tmp=$(mktemp "$tmpdir/$NAME.XXXXXX")
-# Clean up on any exit path, including the failure ones below.
-trap 'rm -f "$tmp"' EXIT INT TERM
-
-if [ -n "${MON_LOCAL:-}" ]; then
-    # Install from a binary you already have — used while the download host
-    # is still being set up, and handy for testing a build before publishing.
-    say "installing from $MON_LOCAL"
-    cp "$MON_LOCAL" "$tmp"
-else
-    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || die "need curl or wget"
-    # GitHub's release of this version first, given up on when it cannot be
-    # reached or stalls — a connection that does not open in 15 seconds, or
-    # less than 1 KB/s for 30 — and then the same file from BASE. Either way
-    # the checksum below is this script's own, so where the bytes came from
-    # does not change what is accepted; a file that fails it is refused, not
-    # fetched again from the other place. Not tried with MON_BASE set (a test
-    # host) or from an unstamped copy of this script.
-    fetched=""
-    if [ -z "${MON_BASE:-}" ]; then
-        case "$RELEASE" in
-          PLACEHOLDER_*) ;;
-          *)
-            say "downloading $asset $RELEASE from GitHub"
-            _gh="$GITHUB_RELEASES/download/v$RELEASE/$asset"
-            _rc=0
-            if command -v curl >/dev/null 2>&1; then
-                curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$_gh" -o "$tmp" 2>/dev/null || _rc=$?
-            else
-                wget -q -T 30 -O "$tmp" "$_gh" 2>/dev/null || _rc=$?
-            fi
-            if [ "$_rc" = 0 ] && [ -s "$tmp" ]; then
-                fetched=yes
-            elif [ "$_rc" = 22 ]; then
-                say "GitHub has no $asset for $RELEASE yet; downloading from ${BASE#https://} instead"
-            else
-                say "GitHub could not be reached; downloading from ${BASE#https://} instead"
-            fi
-            ;;
-        esac
-    fi
-    if [ -z "$fetched" ]; then
-        say "downloading $asset"
-        if command -v curl >/dev/null 2>&1; then
-            curl -fsSL "$BASE/$asset" -o "$tmp" || die "download failed: $BASE/$asset"
-        else
-            wget -qO "$tmp" "$BASE/$asset" || die "download failed: $BASE/$asset"
-        fi
-    fi
-fi
-
-[ -s "$tmp" ] || die "downloaded file is empty"
-
-# Verify before anything is made executable. Skipped only for MON_LOCAL, where
-# you supplied the file yourself and there is nothing to authenticate.
-if [ -z "${MON_LOCAL:-}" ]; then
-    eval "want=\${SUM_${goos}_${goarch}}"
-    case "$want" in
-      PLACEHOLDER_*) die "this installer has no checksum for $goos/$goarch — refusing to run an unverified binary" ;;
-    esac
-    if command -v sha256sum >/dev/null 2>&1; then
-        got=$(sha256sum < "$tmp" | cut -d' ' -f1)
-    elif command -v shasum >/dev/null 2>&1; then
-        got=$(shasum -a 256 < "$tmp" | cut -d' ' -f1)
-    else
-        die "need sha256sum or shasum to verify the download"
-    fi
-    [ "$got" = "$want" ] || die "checksum mismatch — expected $want, got $got. NOT installing."
-    say "checksum ok"
-fi
-
-# Run it BEFORE it replaces anything. A binary that downloads and verifies but
-# cannot execute here (wrong libc, wrong arch reported by uname) must not take
-# out a working install on its way past.
-chmod 0755 "$tmp"
-if ! "$tmp" token >/dev/null 2>&1; then
-    if [ -n "$termux" ]; then
-        # The Google Play build of Termux targets a recent Android and so may
-        # not execute a file it downloaded (Android's W^X rule for apps
-        # targeting 10+); the F-Droid build may. Say which door is shut.
-        die "the downloaded binary does not run here. On the Google Play build of Termux, downloaded programs cannot be executed; install Termux from F-Droid instead"
-    fi
-    die "the downloaded binary does not run on this machine"
-fi
+fetch_helper
 
 # ------------------------------------------------------------- the old name
 # A machine installed as subnsub-monitor (before 2026-11-06) moves to the new
@@ -1422,6 +1508,22 @@ fi
 # relay until the helper is installed again on it: this is that word, carried
 # by the next report. On a computer that was never removed it changes nothing.
 "$BINDIR/$NAME" rejoin >/dev/null 2>&1 || true
+
+# --second is said to the relay with every report (twin.go): this helper
+# shares its computer, or its computer's own identifier, with another on
+# purpose, which the relay otherwise refuses. Each run of the installer
+# states it anew. The two notes are this run's: the helper takes first-report
+# away when a report of its is accepted, and leaves `refused` when the relay
+# will not have it; both are read below, once the service has started.
+if [ "$SECOND_ARG" = on ]; then
+    : > "$conf/second" && chmod 0600 "$conf/second"
+else
+    rm -f "$conf/second"
+fi
+rm -f "$conf/refused" "$conf/first-report"
+if [ -n "$TOKEN" ]; then
+    : > "$conf/first-report" && chmod 0600 "$conf/first-report"
+fi
 
 # Music: the helper writes its own settings file (music.json, owner-only), so
 # the folder list is checked by the program that will read it. A folder that
@@ -1936,6 +2038,24 @@ EOF
     say "                    run_rc_command \"\$1\""
     ;;
 esac
+
+# A second helper on a computer that already has one reporting is refused by
+# the relay (twin.go), and a card that never appears explains nothing: the
+# helper's first report is waited for (it ends the wait itself; twenty seconds
+# at most, since the first collection can take ten), and a refusal is said
+# here and fails the install. The helper stays installed and asks again every
+# two minutes, so stopping the other one is enough.
+if [ -e "$conf/first-report" ]; then
+    n=0
+    while [ $n -lt 20 ] && [ -e "$conf/first-report" ] && [ ! -s "$conf/refused" ]; do sleep 1; n=$((n+1)); done
+    rm -f "$conf/first-report"
+    if [ -s "$conf/refused" ]; then
+        say ""
+        say "installed, but NOT REPORTING:"
+        say "  $(cat "$conf/refused")"
+        exit 1
+    fi
+fi
 
 say ""
 if [ -n "$TOKEN" ]; then

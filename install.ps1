@@ -11,6 +11,17 @@ dashboard, told apart by a random id it creates on first run. To name one, add
 
   ... -Token <TOKEN> -Name "tokyo build box"
 
+The line copied from the Dashboard may carry a short code instead, five groups
+of five letters and digits:
+
+  ... -Code k7qd2.m9xtp.4hzra.8wn3c.6fjvb
+
+It stands for a whole line of this kind -- token, keys and switches -- which the
+Dashboard sealed with a key made from the code. The site keeps the sealed line
+for 7 days and cannot read or change it; the helper fetches it and opens it
+with the code (go/installcode.go), and this script then checks every value as
+it checks one typed out. A switch given beside -Code has the last word.
+
 The dashboard can also run commands on a machine, and that is OFF unless you ask
 for it right here -- add -Console, or turn it on later with
 `subnsub-helper console on`. With it on, this machine runs what you type on the
@@ -78,6 +89,9 @@ param(
     [string]$PubKey = $env:MON_PUBKEY,
     [string]$Passkey = $env:MON_PASSKEY,
     [string]$Join = $env:MON_JOIN,
+    # The short code a line from the Dashboard may carry in place of all of the
+    # above and the switches below (install.sh takes it where the token goes).
+    [string]$Code,
     [switch]$Console,
     [switch]$RemoteUpdate,
     [switch]$AutoUpdate,
@@ -138,7 +152,12 @@ function Say([string]$m) { Write-Host $m }
 # window somebody has open -- this is not a file, and "exit" would close that
 # window with the reason still unread. There it stops with an error instead.
 $script:AsFile = [bool]$PSCommandPath
+# The downloaded binary, from the moment it is fetched until it is installed
+# or given up on. Named here because a run in a window that an earlier run was
+# made in would otherwise find that run's.
+$script:HelperTmp = $null
 function Die([string]$m) {
+    if ($script:HelperTmp) { Remove-Item -LiteralPath $script:HelperTmp -Force -ErrorAction SilentlyContinue; $script:HelperTmp = $null }
     if ($script:AsFile) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
     throw "error: $m"
 }
@@ -273,7 +292,8 @@ if ($Uninstall) {
                      'pairing', 'pairing.new', 'clones', 'clones.new', 'clone-access', 'clone-access.new',
                      'primary-sign', 'primary-seed', 'primary-roster', 'primary-roster.new',
                      'primary-tickets', 'primary-tickets.new', 'primary-join', 'primary-join.new',
-                     'primary-drops', 'primary-drops.new', 'delegated-keys', 'delegated-keys.new')) {
+                     'primary-drops', 'primary-drops.new', 'delegated-keys', 'delegated-keys.new',
+                     'run.lock', 'twin-split', 'twin-note', 'second', 'refused', 'first-report')) {
         Remove-Item -LiteralPath (Join-Path $ConfDir $n) -Force -ErrorAction SilentlyContinue
     }
     # The directory goes when nothing is left in it. With something left,
@@ -287,9 +307,171 @@ if ($Uninstall) {
     return
 }
 
+# ----------------------------------------------- os / arch, fetch (Get-Helper)
+# A function because it runs at one of two moments: where it always did, after
+# the line has been checked, or straight away for a line that carries an
+# install code -- the binary is what reads the code, so it has to be here, and
+# verified, before there is a line to check at all. It gives the path of the
+# downloaded binary, in the temporary directory; nothing is installed by it.
+function Get-Helper {
+    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+        Die "this needs the ScheduledTasks module (Windows 8 / Server 2012 or newer)"
+    }
+
+    # RuntimeInformation first, because the environment variables lie in the one
+    # case that matters: an x64 PowerShell emulated on an ARM64 machine reports
+    # AMD64, and would install the emulated build on hardware that can run the
+    # native one.
+    $goarch = $null
+    try {
+        switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
+            'X64'   { $goarch = 'amd64' }
+            'Arm64' { $goarch = 'arm64' }
+        }
+    } catch {}
+    if (-not $goarch) {
+        $a = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        switch ($a) {
+            'AMD64' { $goarch = 'amd64' }
+            'ARM64' { $goarch = 'arm64' }
+        }
+    }
+    if (-not $goarch) { Die "unsupported architecture: $env:PROCESSOR_ARCHITECTURE (64-bit x64 or ARM64 only)" }
+    $asset = "$AppName-windows-$goarch.exe"
+
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("$AppName-" + [System.IO.Path]::GetRandomFileName() + '.exe')
+    $ok = $false
+    try {
+        if ($LocalBinary) {
+            Say "installing from $LocalBinary"
+            Copy-Item -LiteralPath $LocalBinary -Destination $tmp -Force
+        } else {
+            try {
+                # Windows PowerShell defaults to whatever SecurityProtocol the
+                # machine was configured with, and on an unpatched build that can
+                # still be TLS 1.0 -- which the download hosts refuse.
+                [Net.ServicePointManager]::SecurityProtocol =
+                    [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            } catch {}
+            # GitHub's release of this version first, and then the same file from
+            # $Base. Either way the checksum below is this script's own, so where
+            # the bytes came from does not change what is accepted; a file that
+            # fails it is refused, not fetched again from the other place. Not
+            # tried with MON_BASE set (a test host) or from an unstamped copy.
+            $fetched = $false
+            if (-not $env:MON_BASE -and $Release -notlike 'PLACEHOLDER_*') {
+                Say "downloading $asset $Release from GitHub"
+                try {
+                    Invoke-WebRequest -Uri "$GitHubReleases/download/v$Release/$asset" -OutFile $tmp -UseBasicParsing -TimeoutSec 60
+                    $fetched = (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0)
+                } catch {}
+                if (-not $fetched) { Say "GitHub could not be reached, or has no $asset for $Release; downloading from $($Base -replace '^https://','') instead" }
+            }
+            if (-not $fetched) {
+                Say "downloading $asset"
+                try {
+                    Invoke-WebRequest -Uri "$Base/$asset" -OutFile $tmp -UseBasicParsing
+                } catch {
+                    Die "download failed: $Base/$asset ($($_.Exception.Message))"
+                }
+            }
+        }
+        if (-not (Test-Path $tmp) -or (Get-Item $tmp).Length -eq 0) { Die "downloaded file is empty" }
+
+        # Verify before anything is made runnable. Skipped only for -LocalBinary.
+        if (-not $LocalBinary) {
+            $want = (Get-Variable -Name "SUM_windows_$goarch" -ValueOnly)
+            if ($want -like 'PLACEHOLDER_*') {
+                Die "this installer has no checksum for windows/$goarch -- refusing to run an unverified binary"
+            }
+            $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want.ToLower()) {
+                Die "checksum mismatch -- expected $want, got $got. NOT installing."
+            }
+            Say "checksum ok"
+        }
+
+        # Run it BEFORE it replaces anything. A binary that downloads and verifies
+        # but cannot execute here must not take out a working install on its way past.
+        & $tmp token *> $null
+        if ($LASTEXITCODE -ne 0) { Die "the downloaded binary does not run on this machine" }
+        $ok = $true
+    } finally {
+        if (-not $ok) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    $tmp
+}
+
+# ------------------------------------------------------------- install code
+if ($Code) {
+    if ($Code -notmatch '^[0-9A-Za-z]{5}(\.[0-9A-Za-z]{5}){4}$') {
+        Die "-Code is not an install code (five groups of five letters and digits, as the Dashboard shows it)"
+    }
+    # What was typed beside -Code, by name: it stays as typed, whatever the
+    # code says of it.
+    $typed = @{}
+    foreach ($k in @($PSBoundParameters.Keys)) { $typed[$k] = $true }
+    $script:HelperTmp = Get-Helper
+    $read = $false
+    try {
+        # The helper says why on the error stream when it cannot. Where that
+        # stream is not a console's (ISE, a remote session), Windows PowerShell
+        # makes an error of each line of it, and under 'Stop' the first would end
+        # this script before the exit code is looked at.
+        $out = $null
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $out = & $script:HelperTmp install-code --json $Code } finally { $ErrorActionPreference = $eap }
+        if ($LASTEXITCODE -ne 0) { Die "the install code could not be used" }
+        $line = $null
+        try { $line = ($out | Out-String) | ConvertFrom-Json } catch {}
+        if (-not $line -or -not $line.args) { Die "the install code holds no install line" }
+        # The line is install.sh's: its three keys, the token first, then its
+        # switches, which are given here the names this script takes them under.
+        # A switch said twice goes by the last, as it does there.
+        if ($line.env) {
+            if ($line.env.MON_PUBKEY  -and -not $typed.ContainsKey('PubKey'))  { $PubKey  = [string]$line.env.MON_PUBKEY }
+            if ($line.env.MON_PASSKEY -and -not $typed.ContainsKey('Passkey')) { $Passkey = [string]$line.env.MON_PASSKEY }
+            if ($line.env.MON_JOIN    -and -not $typed.ContainsKey('Join'))    { $Join    = [string]$line.env.MON_JOIN }
+        }
+        $words = @($line.args | ForEach-Object { [string]$_ })
+        $names = @{ 'console' = 'Console'; 'remote-update' = 'RemoteUpdate'; 'auto-update' = 'AutoUpdate'; 'direct' = 'Direct'; 'relay-store' = 'RelayStore' }
+        for ($n = 0; $n -lt $words.Count; $n++) {
+            $w = $words[$n]
+            if ($n -eq 0 -and $w -notlike '-*') { if (-not $typed.ContainsKey('Token')) { $Token = $w }; continue }
+            $sw = [regex]::Match($w, '^--(console|remote-update|auto-update|direct|relay-store)(=(on|yes|1|off|no|0))?$')
+            if ($sw.Success) {
+                $param = $names[$sw.Groups[1].Value]
+                if (-not $typed.ContainsKey($param)) {
+                    $on = @('off', 'no', '0') -notcontains $sw.Groups[3].Value
+                    $PSBoundParameters[$param] = [switch]$on
+                    Set-Variable -Name $param -Value ([switch]$on)
+                }
+            } elseif ($w -match '^--diagnostics(=(on|yes|1|off|no|0))?$') {
+                # accepted and changes nothing, as in install.sh
+            } elseif (($w -eq '--name' -or $w -eq '--primary') -and $n + 1 -lt $words.Count) {
+                $n++
+                if ($w -eq '--name') { if (-not $typed.ContainsKey('Name')) { $Name = $words[$n] } }
+                elseif (-not $typed.ContainsKey('Primary')) { $Primary = $words[$n] }
+            } else {
+                Die "the install code carries a switch this installer does not take on Windows: $w"
+            }
+        }
+        $read = $true
+    } finally {
+        # Ctrl+C while the helper is asking, or anything thrown above: the
+        # binary fetched for the code does not stay behind.
+        if (-not $read -and $script:HelperTmp) {
+            Remove-Item -LiteralPath $script:HelperTmp -Force -ErrorAction SilentlyContinue
+            $script:HelperTmp = $null
+        }
+    }
+    Say "install code ok"
+}
+
 # -------------------------------------------------------------- token / name
 if (-not $Token) {
-    Die "no token. Usage: .\install.ps1 -Token <TOKEN> [-Name LABEL] [-Console] [-RemoteUpdate] [-AutoUpdate]"
+    Die "no token. Usage: .\install.ps1 -Token <TOKEN> [-Name LABEL] [-Console] [-RemoteUpdate] [-AutoUpdate]   or   .\install.ps1 -Code <CODE>"
 }
 # Same shape the relay accepts. Beyond catching typos this is what keeps a token
 # with a quote in it from becoming part of a task definition, which is XML.
@@ -333,92 +515,15 @@ if ($Site -and $Site -notmatch '^https://[A-Za-z0-9:/._-]+$') {
     Die "SUBNSUB_MONITOR_SITE must be an https:// URL"
 }
 
-# ------------------------------------------------------------ os / arch
-if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
-    Die "this needs the ScheduledTasks module (Windows 8 / Server 2012 or newer)"
-}
-
-# RuntimeInformation first, because the environment variables lie in the one
-# case that matters: an x64 PowerShell emulated on an ARM64 machine reports
-# AMD64, and would install the emulated build on hardware that can run the
-# native one.
-$goarch = $null
-try {
-    switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
-        'X64'   { $goarch = 'amd64' }
-        'Arm64' { $goarch = 'arm64' }
-    }
-} catch {}
-if (-not $goarch) {
-    $a = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    switch ($a) {
-        'AMD64' { $goarch = 'amd64' }
-        'ARM64' { $goarch = 'arm64' }
-    }
-}
-if (-not $goarch) { Die "unsupported architecture: $env:PROCESSOR_ARCHITECTURE (64-bit x64 or ARM64 only)" }
-$asset = "$AppName-windows-$goarch.exe"
-
 # ----------------------------------------------------------------- fetch
-New-Item -ItemType Directory -Force -Path $BinDir  | Out-Null
-New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("$AppName-" + [System.IO.Path]::GetRandomFileName() + '.exe')
+# Here already where the line carried an install code. Before the directories
+# are made, as it always was: a machine this cannot run on is left untouched.
+if (-not $script:HelperTmp) { $script:HelperTmp = Get-Helper }
+$tmp = $script:HelperTmp
 
 try {
-    if ($LocalBinary) {
-        Say "installing from $LocalBinary"
-        Copy-Item -LiteralPath $LocalBinary -Destination $tmp -Force
-    } else {
-        try {
-            # Windows PowerShell defaults to whatever SecurityProtocol the
-            # machine was configured with, and on an unpatched build that can
-            # still be TLS 1.0 -- which the download hosts refuse.
-            [Net.ServicePointManager]::SecurityProtocol =
-                [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        } catch {}
-        # GitHub's release of this version first, and then the same file from
-        # $Base. Either way the checksum below is this script's own, so where
-        # the bytes came from does not change what is accepted; a file that
-        # fails it is refused, not fetched again from the other place. Not
-        # tried with MON_BASE set (a test host) or from an unstamped copy.
-        $fetched = $false
-        if (-not $env:MON_BASE -and $Release -notlike 'PLACEHOLDER_*') {
-            Say "downloading $asset $Release from GitHub"
-            try {
-                Invoke-WebRequest -Uri "$GitHubReleases/download/v$Release/$asset" -OutFile $tmp -UseBasicParsing -TimeoutSec 60
-                $fetched = (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0)
-            } catch {}
-            if (-not $fetched) { Say "GitHub could not be reached, or has no $asset for $Release; downloading from $($Base -replace '^https://','') instead" }
-        }
-        if (-not $fetched) {
-            Say "downloading $asset"
-            try {
-                Invoke-WebRequest -Uri "$Base/$asset" -OutFile $tmp -UseBasicParsing
-            } catch {
-                Die "download failed: $Base/$asset ($($_.Exception.Message))"
-            }
-        }
-    }
-    if (-not (Test-Path $tmp) -or (Get-Item $tmp).Length -eq 0) { Die "downloaded file is empty" }
-
-    # Verify before anything is made runnable. Skipped only for -LocalBinary.
-    if (-not $LocalBinary) {
-        $want = (Get-Variable -Name "SUM_windows_$goarch" -ValueOnly)
-        if ($want -like 'PLACEHOLDER_*') {
-            Die "this installer has no checksum for windows/$goarch -- refusing to run an unverified binary"
-        }
-        $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLower()
-        if ($got -ne $want.ToLower()) {
-            Die "checksum mismatch -- expected $want, got $got. NOT installing."
-        }
-        Say "checksum ok"
-    }
-
-    # Run it BEFORE it replaces anything. A binary that downloads and verifies
-    # but cannot execute here must not take out a working install on its way past.
-    & $tmp token *> $null
-    if ($LASTEXITCODE -ne 0) { Die "the downloaded binary does not run on this machine" }
-
+    New-Item -ItemType Directory -Force -Path $BinDir  | Out-Null
+    New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
     $bin = Join-Path $BinDir "$AppName.exe"
     # Land the verified bytes in the TARGET directory first, so the step that
     # replaces anything is a rename within one filesystem.
@@ -468,6 +573,7 @@ try {
     Say "installed $bin"
 } finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    $script:HelperTmp = $null
 }
 
 # ----------------------------------------------------------------- token file
