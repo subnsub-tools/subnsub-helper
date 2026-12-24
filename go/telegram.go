@@ -42,6 +42,7 @@ const (
 	tgSendWait    = 30 * time.Minute
 	tgRestartMin  = 5 * time.Second
 	tgRestartMax  = 5 * time.Minute
+	tgSaidFor     = time.Minute
 )
 
 var errTgGone = errors.New("subnsub-telegram is not running")
@@ -61,6 +62,9 @@ var tgRun struct {
 	done      chan struct{}
 	sending   map[string]*tgFlight
 	lastSince int64
+	// What a change nobody waited for has to say, shown for a while.
+	said      string
+	saidUntil time.Time
 }
 
 func tgDir() string {
@@ -378,6 +382,7 @@ type tgProc struct {
 	dir string
 	// Login admission and the verified identity and receipts use tgRun.
 	authBusy bool
+	again    bool // It signed in to an account that is signed in already.
 	owner    string
 	receipts map[string]int
 	chats    map[string]tgPeer // The chats listed so far, for the one picked.

@@ -94,6 +94,7 @@ func tgTestHome(t *testing.T) (fake, log string) {
 		tgDrainLocked()
 		tgRun.stopping = false
 		tgRun.lastSince = 0
+		tgRun.said, tgRun.saidUntil = "", time.Time{}
 		tgRun.st = tgState{}
 		tgRun.Unlock()
 	})
@@ -516,6 +517,63 @@ func TestTelegramReauthRequiresSelectedAccount(t *testing.T) {
 	st = tgWaitState(t, "signed-out")
 	if st.Adding || st.Account != "123" || st.Accounts[0].Valid {
 		t.Fatalf("cancel resumed a revoked session: %+v", st)
+	}
+}
+
+// Signing in to an account that is signed in already ends the new session
+// alone and selects the account, whichever one was in use.
+func TestTelegramSignedInAlready(t *testing.T) {
+	log := tgTestPrimary(t)
+	tgTestDo(t, tgAsk{Do: "add"})
+	first := tgTestLogin(t)
+	tgRun.Lock()
+	dir := tgReadApp().profile("456").Dir
+	tgRun.Unlock()
+	for _, active := range []string{"456", "123"} {
+		tgTestDo(t, tgAsk{Do: "switch", Account: active})
+		before := tgWaitState(t, "on")
+		if before.Account != active || before.Error != "" {
+			t.Fatalf("before, with %s: %+v", active, before)
+		}
+		os.Remove(log + ".logout")
+		tgTestDo(t, tgAsk{Do: "add"})
+		st := tgTestLogin(t)
+		if st.Account != "456" || st.Adding || len(st.Accounts) != 2 || !st.Accounts[0].Valid || !st.Accounts[1].Valid {
+			t.Fatalf("signed in again, with %s in use: %+v", active, st)
+		}
+		if (st.Since == before.Since) != (active == "456") || st.Since < first.Since {
+			t.Fatalf("activation, with %s in use: %d after %d", active, st.Since, before.Since)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for tgSnapshot().Error != "already-signed-in" {
+			if time.Now().After(deadline) {
+				t.Fatalf("nothing said: %+v", tgSnapshot())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		tgRun.Lock()
+		app := tgReadApp()
+		tgRun.Unlock()
+		if app.Pending != "" || app.profile("456").Dir != dir {
+			t.Fatalf("the first session was replaced: %+v", app)
+		}
+		if b, _ := os.ReadFile(log + ".logout"); string(b) != "456\n" {
+			t.Fatalf("sessions ended: %q", b)
+		}
+		if dirs, _ := filepath.Glob(filepath.Join(tgDir(), "session-*")); len(dirs) != 2 {
+			t.Fatalf("session folders: %v", dirs)
+		}
+	}
+	if st := tgTestDo(t, tgAsk{Do: "switch", Account: "123"}); st.Error != "" {
+		t.Fatalf("still said after the next change: %+v", st)
+	}
+	// Cancelled before the helper got to it: nothing is selected.
+	tgWaitState(t, "on")
+	if _, code := tgChange(context.Background(), tgAsk{Do: "switch", Account: "456", pending: "session-1"}); code != "stale" {
+		t.Fatalf("a sign-in cancelled meanwhile: %q", code)
+	}
+	if st := tgWaitState(t, "on"); st.Account != "123" {
+		t.Fatalf("selected after a cancel: %+v", st)
 	}
 }
 

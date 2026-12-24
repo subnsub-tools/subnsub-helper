@@ -70,6 +70,8 @@ type tgAsk struct {
 	ResendID string      `json:"resend_id,omitempty"`
 	Chat     string      `json:"chat,omitempty"` // tgSelf or a chat's ID, as listed.
 	Query    string      `json:"query,omitempty"`
+	// Only from the helper itself: the sign-in this change is meant for.
+	pending string
 }
 
 func tgRefusal(code string) json.RawMessage {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -218,6 +219,9 @@ func tgSnapshot() tgState {
 	}
 	st.AppID, st.Since, st.Account = app.ID, app.Since, app.Active
 	st.Adding = app.Pending != ""
+	if st.Error == "" && time.Now().Before(tgRun.saidUntil) {
+		st.Error = tgRun.said
+	}
 	for _, p := range app.Profiles {
 		st.Accounts = append(st.Accounts, p.tgAccount)
 		if p.Account == app.Active {
@@ -255,8 +259,14 @@ func tgSignedInLocked(m map[string]any) {
 			return
 		}
 		if p != nil && p.Valid {
-			// Never replace another valid session with a duplicate login.
-			tgRun.st.Error = "busy"
+			// Never replace a valid session with a duplicate login: that one
+			// is ended, and the account selected as any sign-in selects it.
+			tgRun.st = tgState{State: "starting"}
+			if !proc.again {
+				proc.again = true
+				tgNoteDown("already-signed-in", "", id)
+				go tgSignedInAgain(app.Pending, id)
+			}
 			return
 		}
 		if p == nil {
@@ -308,6 +318,21 @@ func tgSignedInLocked(m map[string]any) {
 	}
 	proc.owner = id
 	tgRun.st = tgState{State: "on", Name: name, Account: id}
+}
+
+// On its own goroutine: the client's event reader, which found the duplicate,
+// has to go on reading while that client is stopped.
+func tgSignedInAgain(pending, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), tgFirstWait)
+	defer cancel()
+	warning, code := tgChange(ctx, tgAsk{Do: "switch", Account: id, pending: pending})
+	if code != "" {
+		warnf("telegram: could not go back to the account signed in already: %s", code)
+		return
+	}
+	tgRun.Lock()
+	tgRun.said, tgRun.saidUntil = cmp.Or(warning, "already-signed-in"), time.Now().Add(tgSaidFor)
+	tgRun.Unlock()
 }
 
 func tgAvatar(v any) string {
@@ -529,6 +554,9 @@ func tgLogin(ctx context.Context, a tgAsk) string {
 	tgRun.Lock()
 	defer tgRun.Unlock()
 	p.authBusy = false
+	if p.again {
+		return "" // It succeeded, and its client may be gone by now.
+	}
 	if tgRun.proc != p {
 		return "stale"
 	}
@@ -561,6 +589,11 @@ func tgChange(ctx context.Context, a tgAsk) (warning, code string) {
 	if root == "" {
 		return "", "failed"
 	}
+	if a.pending != "" && (app == nil || app.Pending != a.pending) {
+		return "", "stale" // That sign-in was cancelled or replaced meanwhile.
+	}
+	tgRun.said = ""
+	tgRun.saidUntil = time.Time{}
 	if a.Do == "on" || a.Do == "off" {
 		return "", tgSwitchLocked(app, a.Do == "off", by)
 	}

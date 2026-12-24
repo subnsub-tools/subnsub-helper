@@ -54,7 +54,7 @@ func tgFrom(ctx context.Context) string {
 }
 
 // tgNote is one line of the record. Do is off, on, disable, logout, remove,
-// credentials, signed-in, signed-out (Telegram ended it), role-ended or restored.
+// credentials, signed-in, already-signed-in, signed-out (Telegram ended it), role-ended or restored.
 type tgNote struct {
 	At      int64  `json:"at"`
 	Do      string `json:"do"`
