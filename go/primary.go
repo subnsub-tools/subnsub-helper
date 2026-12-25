@@ -1580,16 +1580,28 @@ func primaryRound(ctx context.Context) {
 func runPrimaryCoordinator(ctx context.Context) {
 	tick := time.NewTicker(primaryRoundEvery)
 	defer tick.Stop()
+	// The names have a beat of their own (primary_names.go): a computer under
+	// a name in use is not left ten minutes with it.
+	names := time.NewTicker(namesRoundEvery)
+	defer names.Stop()
+	full := true
 	for {
 		if primaryIsPrimary() {
-			primaryRound(ctx)
+			if full {
+				primaryRound(ctx)
+			}
+			primaryNamesRound(ctx, time.Now())
 			primaryReapConns()
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-primaryWakeCh:
+			full = true
 		case <-tick.C:
+			full = true
+		case <-names.C:
+			full = false
 		}
 	}
 }

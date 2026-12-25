@@ -251,6 +251,10 @@ const (
 	// CapScreenEco: Out! on this Mac has a Low-Bandwidth (eco + native WebRTC UDP)
 	// screen session parked on put.sock and ready for the Monitor page.
 	CapScreenEco = "screen-eco"
+	// CapTSNames: this machine answers the ts-names kind: its own Tailscale
+	// node and the names and addresses its Tailscale sees, for the names the
+	// primary keeps (main package, primary_names.go).
+	CapTSNames = "ts-names"
 	// CapPut: put, the voice-typing app, runs here and reaches put on the
 	// owner's other Macs through this helper (main package, put.go); the
 	// page asks put-key and sends the list of those Macs.

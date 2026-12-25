@@ -334,6 +334,10 @@ var delegatedKinds = map[string]bool{
 	"put-key": true, "put-peer": true, "put-peers": true, "host-key": true,
 	"rename": true, "update": true,
 	"refresh": true, "inspect": true, "myip": true,
+	// What this machine's Tailscale sees, for the names the primary keeps
+	// (primary_names.go): its own node and the names and addresses of the
+	// others, nothing else of the tailnet frame.
+	"ts-names": true,
 }
 
 func delegatedKind(kind string) bool { return delegatedKinds[kind] }

@@ -960,6 +960,9 @@ func directCaps() []string {
 	if myipAvailable() {
 		caps = append(caps, transport.CapMyIP)
 	}
+	// What this machine's Tailscale sees, for the names the primary keeps
+	// (primary_names.go): answered wherever a key is pinned.
+	caps = append(caps, transport.CapTSNames)
 	return caps
 }
 

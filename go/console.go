@@ -601,6 +601,10 @@ func mailboxRefusal(c consoleCmd) string {
 		// Portable copies (clone.go) are enrolled and revoked over the
 		// tunnel the copy itself will use, never through the relay.
 		return "tunnel-only"
+	case "ts-names":
+		// What this machine's Tailscale sees, for names (primary_names.go):
+		// it stays on the owner's machines, so never through the relay.
+		return "tunnel-only"
 	case "uninstall":
 		// The helper taking itself off the machine (uninstall.go): asked
 		// over the tunnel alone, like everything else that is not undone.
@@ -702,6 +706,10 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 		return runClone(c), false
 	case "unclone":
 		return runUnclone(c), false
+	case "ts-names":
+		// What this machine's Tailscale sees, for the names the primary
+		// keeps (primary_names.go).
+		return runTSNames(c), false
 	case "rename":
 		// Persistent configuration requires a pinned dashboard signature, even
 		// on the relay road. The caller has already verified the envelope.
