@@ -254,6 +254,10 @@ func main() {
 		// A terminal session's holder (ptyhold_unix.go): started by the
 		// helper itself, never typed.
 		os.Exit(runPtyHold(args[1:]))
+	case "screen-host":
+		// This computer's screen for one viewer (screenhost_windows.go):
+		// started by the helper itself, never typed.
+		os.Exit(runScreenHost(args[1:]))
 	case "linux-in":
 		// A program in a phone's Linux (phonelinux.go): started by the
 		// install, never typed.
