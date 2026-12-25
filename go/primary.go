@@ -24,6 +24,9 @@ package main
 //                   key lives only in the minted token.
 //   primary-drops   JSON [{"agent","at","done":[…]}] — roster removals
 //                   still being carried to the members as empty put-peer.
+//   primary-copies  JSON [{"id","cert","revoked","exp","agents","done"}] —
+//                   the portable copies the page left word of, and which
+//                   machines have been told (primary_copies.go).
 //   primary-join    installer-written on a MEMBER: line 1 the primary's
 //                   tunnel address, line 2 the ticket's join private key.
 
@@ -1418,6 +1421,18 @@ func primaryRound(ctx context.Context) {
 		}(m)
 	}
 	asking.Wait()
+	// A member that did not answer at the roster's address and whose own
+	// card names another is dialled there by the next round, which is asked
+	// for now (primary_copies.go).
+	quiet := map[string]string{}
+	for _, l := range links {
+		if !l.self && l.conn == nil {
+			quiet[l.agent] = l.addr
+		}
+	}
+	if primaryRosterAddrs(quiet, primaryCardAddr) {
+		primaryWake()
+	}
 	// put-key for every put-capable link; dests are all roster agents but
 	// the asker's own, as the page sends them.
 	for _, l := range links {
@@ -1571,6 +1586,8 @@ func primaryRound(ctx context.Context) {
 	// And where the files out hosts go (host.go): each member that can is
 	// told this machine's address and asked for the key it dials from.
 	primaryHostRound(ctx, sign, roster, links)
+	// And the word about portable copies the page left (primary_copies.go).
+	primaryCopiesRound(ctx, sign, roster)
 }
 
 // runPrimaryCoordinator keeps the rounds coming for as long as the carrier

@@ -67,6 +67,13 @@ const (
 	// Copies kept at once. A dashboard issues a handful; more than this is
 	// something other than a person pressing a button.
 	clonesMax = 32
+	// Tombstones standing past which the primary's word no longer adds one
+	// for a copy this machine never held (revokeCloneAs): its key is not the
+	// owner's, and with no bound it could fill the file until the stones of
+	// real revocations fell out of what is read, then carry a revoked copy's
+	// certificate back in. A copy held here, and a pinned key's word, are
+	// always recorded.
+	clonesRevokedSpare = 256
 	// A certificate rides in a command's Cmd field, which the tunnel bounds.
 	cloneCertMax  = 2000
 	cloneLabelMax = 60
@@ -509,6 +516,23 @@ func enrollClone(text, agent string, now time.Time) (cloneCert, string) {
 // with it. Reports whether the id was there. The tombstone goes first, so the
 // revocation holds even if a concurrent enrolment writes the old list back.
 func revokeClone(id, agent string, now time.Time) (bool, error) {
+	return revokeCloneAs(id, agent, now, false)
+}
+
+// revokeCloneAs is revokeClone for a word that may not be the owner's:
+// afar, the revocation came under the primary's signature and not a pinned
+// key's, and is refused for a copy never held here once clonesRevokedSpare
+// tombstones stand.
+func revokeCloneAs(id, agent string, now time.Time, afar bool) (bool, error) {
+	if afar {
+		held := false
+		for _, have := range readCloneCerts() {
+			held = held || have.ID == id
+		}
+		if stones := revokedClones(now); !held && !stones[id] && len(stones) >= clonesRevokedSpare {
+			return false, errString("too many revocations of copies this machine never held")
+		}
+	}
 	if err := tombstoneClone(id, now); err != nil {
 		return false, err
 	}
@@ -583,7 +607,10 @@ func runUnclone(c consoleCmd) consoleResult {
 		r.Error = "bad-clone"
 		return r
 	}
-	found, err := revokeClone(c.Cmd, agentID(), time.Now())
+	// Whose word this is: a pinned key's, or the primary's carrying it
+	// (primary_copies.go), which is held to a bound (revokeCloneAs).
+	afar := commandSigner(c, agentID(), loadTrust()) == nil
+	found, err := revokeCloneAs(c.Cmd, agentID(), time.Now(), afar)
 	if err != nil {
 		warnf("clone: could not revoke a copy: %v", err)
 		r.Error = "clone-failed"

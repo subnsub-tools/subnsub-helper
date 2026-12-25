@@ -963,6 +963,9 @@ func directCaps() []string {
 	// What this machine's Tailscale sees, for the names the primary keeps
 	// (primary_names.go): answered wherever a key is pinned.
 	caps = append(caps, transport.CapTSNames)
+	// The word about portable copies, carried by the primary
+	// (primary_copies.go): wherever a key is pinned, as CapClone is.
+	caps = append(caps, transport.CapCopies)
 	return caps
 }
 

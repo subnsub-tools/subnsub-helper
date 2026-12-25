@@ -97,7 +97,10 @@ func TestDelegatedKinds(t *testing.T) {
 	now := time.Now()
 	const agent = "ho2JBnXCez_Q"
 
-	delegated := []string{"put-key", "put-peer", "put-peers", "rename", "update", "refresh", "inspect", "myip"}
+	// clone and unclone since 2026-12-26: the primary carries the word about
+	// portable copies (primary_copies.go); what a machine admits is still the
+	// certificate's own signature under a pinned key (TestCopiesUnderThePrimarysSignature).
+	delegated := []string{"put-key", "put-peer", "put-peers", "rename", "update", "refresh", "inspect", "myip", "clone", "unclone"}
 	for i, kind := range delegated {
 		c := signedCmd(t, dpriv, agent, consoleCmd{ID: fmt.Sprintf("dk%d", i), Kind: kind, Cmd: "{}"})
 		if why := verifyCommand(c, agent, trust, now); why != "" {
@@ -106,8 +109,8 @@ func TestDelegatedKinds(t *testing.T) {
 	}
 	// Everything else — the console kinds, the shell forms, the six primary
 	// kinds, delegate itself, and a kind nobody knows — is not delegated.
-	refused := []string{"sh", "", "esh", "pty", "pty-attach", "screen", "files", "clone", "unclone",
-		"music", "act", "allow", "primary-on", "primary-off", "primary-roster", "primary-ticket",
+	refused := []string{"sh", "", "esh", "pty", "pty-attach", "screen", "files",
+		"music", "act", "allow", "primary-on", "primary-off", "primary-roster", "primary-ticket", "primary-copies",
 		"primary-join", "primary-status", "delegate", "undelegate", "bogus-kind"}
 	for i, kind := range refused {
 		c := signedCmd(t, dpriv, agent, consoleCmd{ID: fmt.Sprintf("dr%d", i), Kind: kind, Cmd: "{}"})

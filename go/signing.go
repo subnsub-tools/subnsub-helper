@@ -338,6 +338,11 @@ var delegatedKinds = map[string]bool{
 	// (primary_names.go): its own node and the names and addresses of the
 	// others, nothing else of the tailnet frame.
 	"ts-names": true,
+	// The word about portable copies, carried by the primary while no page
+	// is open (primary_copies.go). A certificate is admitted only where a
+	// key pinned here signed it and it has not been revoked here (clone.go
+	// checkClone, enrollClone), whoever carries it; unclone only takes away.
+	"clone": true, "unclone": true,
 }
 
 func delegatedKind(kind string) bool { return delegatedKinds[kind] }

@@ -634,7 +634,7 @@ func mailboxRefusal(c consoleCmd) string {
 		// and a change the owner's passkey approved, travel the direct
 		// roads alone.
 		return "tunnel-only"
-	case "primary-on", "primary-off", "primary-roster", "primary-ticket",
+	case "primary-on", "primary-off", "primary-roster", "primary-ticket", "primary-copies",
 		"delegate", "undelegate":
 		// The primary helper's coordination (primary.go, delegate.go):
 		// roster, tickets and delegation are tunnel business, never the
@@ -696,6 +696,10 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 		return runPrimaryRoster(c), false
 	case "primary-ticket":
 		return runPrimaryTicket(c), false
+	case "primary-copies":
+		// The portable copies the page could not tell a machine of itself
+		// (primary_copies.go).
+		return runPrimaryCopies(c), false
 	case "delegate":
 		// A primary's signing key pinned for the coordination kinds
 		// (delegate.go).

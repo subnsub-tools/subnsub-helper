@@ -255,6 +255,11 @@ const (
 	// node and the names and addresses its Tailscale sees, for the names the
 	// primary keeps (main package, primary_names.go).
 	CapTSNames = "ts-names"
+	// CapCopies: this machine takes the clone and unclone kinds under the
+	// primary's signature too (the certificate is still one a key pinned
+	// here signed), and as the primary it carries the word about portable
+	// copies to the members (primary-copies, primary_copies.go).
+	CapCopies = "copies"
 	// CapPut: put, the voice-typing app, runs here and reaches put on the
 	// owner's other Macs through this helper (main package, put.go); the
 	// page asks put-key and sends the list of those Macs.

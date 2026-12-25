@@ -1066,4 +1066,9 @@ func primaryNamesRound(ctx context.Context, now time.Time) {
 	}
 	namesSave(st)
 	namesWriteBack(ctx, sign, roster, room, mem, now)
+	// The roster calls each member what the room does: the Macs are told
+	// the names by the round this wakes (primary_copies.go).
+	if primaryRosterNames(room.Names) {
+		primaryWake()
+	}
 }
