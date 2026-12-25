@@ -76,6 +76,12 @@ type tsViewBody struct {
 	// logged in. absent: no tailscaled answered. error: it answered nonsense.
 	State string `json:"state"`
 	OS    string `json:"os"`
+	// Has, with "absent" alone: whether Tailscale is on this machine at all
+	// (tspresent.go). "no": nothing of it is here, so no device of a tailnet
+	// is this machine. "yes": it is here and did not answer (stopped, or its
+	// socket is not this helper's to open). Left out where that cannot be
+	// told, as on Android.
+	Has string `json:"has,omitempty"`
 	// Which tailnet: its MagicDNS suffix, the same for every machine on it.
 	Net   string       `json:"net,omitempty"`
 	Self  *tsViewNode  `json:"self,omitempty"`
@@ -303,6 +309,7 @@ func tsViewRead(ctx context.Context) *tsViewBody {
 	switch {
 	case errors.Is(err, errTSAbsent):
 		out.State = "absent"
+		out.Has = tsPresent()
 		return out
 	case err != nil:
 		out.State = "error"
