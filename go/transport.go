@@ -237,6 +237,9 @@ func connect(base, token string) {
 	// The Security tab's check from the internet asks the relay with the
 	// same token (firewall.go).
 	firewallRelay(base, tok)
+	// A ticket for our own speed test is asked of it the same way
+	// (speednet.go).
+	speedNetRelay(base, tok)
 	// The channel back: each push response may say whether /commands has
 	// anything, and the console loop stretches its idle timer when the relay
 	// has taken over the pacing. Written by this loop, read by that one.

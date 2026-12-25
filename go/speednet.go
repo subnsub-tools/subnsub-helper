@@ -22,15 +22,19 @@ package main
    the test, and says for how long (Retry-After). A helper on our relay then
    measures once more against our own test (speed.subnsub.com, the Worker
    in speed-worker/: the same two requests, answered at Cloudflare's edge
-   nearest the machine), and the run says so (via: own). Where that cannot
-   be had either, the refusal is told with the wait still to go
-   (speed-status's retry), so the page can say when to come back instead of
-   "in a while". */
+   nearest the machine), and the run says so (via: own). That test answers
+   only a request that carries a ticket, which this helper asks its relay
+   for first (speedNetTicket): a signed request as a check from the internet
+   is, a few an hour for a machine, each good for one run. Where a
+   measurement cannot be had either way, the refusal is told with the wait
+   still to go (speed-status's retry), so the page can say when to come back
+   instead of "in a while". */
 
 import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -64,8 +68,92 @@ func speedNetOwnBase() string {
 }
 
 // speedNetBaseKey carries, in a measurement's context, the test it runs
-// against where that is not Cloudflare's.
+// against where that is not Cloudflare's, and the ticket that test asks for
+// (speedNetOwnRun). The ticket is sent there and nowhere else.
 type speedNetBaseKey struct{}
+
+type speedNetOwnRun struct{ base, ticket string }
+
+// speedNetTicketHeader is where a request to our own test carries its ticket.
+const speedNetTicketHeader = "X-Speed-Ticket"
+
+// speedNetTicketTime is how long the relay is waited for: a ticket is asked
+// in the middle of a measurement the page is watching.
+const speedNetTicketTime = 10 * time.Second
+
+// What a ticket looks like (monitor-worker/src/speedticket.js). The test
+// decides whether it is good; this only keeps something else out of a header.
+var speedNetTicketRe = regexp.MustCompile(`^st1\.[0-9]{9,12}\.[A-Za-z0-9_-]{12}\.[A-Za-z0-9_-]{43}$`)
+
+// speedNetRelayAt is the relay this helper pushes to and the token it uses
+// there (transport.go), for asking a ticket.
+var speedNetRelayAt atomic.Pointer[speedNetRelayRef]
+
+type speedNetRelayRef struct {
+	base string
+	tok  *tokenBox
+}
+
+func speedNetRelay(base string, tok *tokenBox) {
+	speedNetRelayAt.Store(&speedNetRelayRef{base: base, tok: tok})
+}
+
+// speedNetTicket asks the relay for a ticket for one measurement against
+// our own test: under this machine's token and signed with its key, as a
+// check from the internet is (firewall.go). It answers the ticket; or none
+// and, where the relay said this machine has had its tickets for now, until
+// when; or none and no time where there is none to be had (a relay that
+// gives none, one that cannot be reached, an answer that is not a ticket).
+func speedNetTicket(ctx context.Context) (string, time.Time) {
+	ref := speedNetRelayAt.Load()
+	if ref == nil || ref.tok == nil || ref.base == "" {
+		return "", time.Time{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, speedNetTicketTime)
+	defer cancel()
+	tr := relayTransport()
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	agent := agentID()
+	// Twice at most: a 401 is also what a clock that is off gets, and the
+	// answer carries the relay's (noteRelayDate), by which the second is signed.
+	for try := 0; try < 2; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(ref.base, "/")+"/speed-ticket?agent="+agent, nil)
+		if err != nil {
+			return "", time.Time{}
+		}
+		req.Header.Set("Authorization", "Bearer "+ref.tok.get())
+		req.Header.Set("User-Agent", "subnsub-helper")
+		relaySign(req, agent, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", time.Time{}
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+		noteRelayDate(resp.Header)
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var out struct {
+				Ticket string `json:"ticket"`
+			}
+			if err != nil || json.Unmarshal(raw, &out) != nil || !speedNetTicketRe.MatchString(out.Ticket) {
+				return "", time.Time{}
+			}
+			return out.Ticket, time.Time{}
+		case http.StatusTooManyRequests:
+			if d := speedRetryAfter(resp.Header.Get("Retry-After"), time.Now()); d > 0 {
+				return "", time.Now().Add(d)
+			}
+			return "", time.Time{}
+		case http.StatusUnauthorized:
+			continue
+		default:
+			return "", time.Time{}
+		}
+	}
+	return "", time.Time{}
+}
 
 const (
 	// One download asks for this much and another follows: Cloudflare
@@ -179,15 +267,18 @@ func speedNetClient(until *atomic.Pointer[time.Time]) *http.Client {
 }
 
 func speedNetReq(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
-	base := speedNetBase
-	if b, ok := ctx.Value(speedNetBaseKey{}).(string); ok && b != "" {
-		base = b
+	base, ticket := speedNetBase, ""
+	if own, ok := ctx.Value(speedNetBaseKey{}).(speedNetOwnRun); ok && own.base != "" {
+		base, ticket = own.base, own.ticket
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "subnsub-helper/"+helperVersion)
+	if ticket != "" {
+		req.Header.Set(speedNetTicketHeader, ticket)
+	}
 	return req, nil
 }
 
@@ -206,9 +297,9 @@ func speedNetCode(ctx context.Context, err error, status int) string {
 }
 
 // workNet is the measurement. Turned away by Cloudflare, it is made once
-// more against our own test where this helper has one; where that cannot
-// be had either, Cloudflare's refusal is what is told, and the wait asked
-// for is kept with the job before it is.
+// more against our own test where this helper has one and the relay gives
+// it a ticket; where that cannot be had either, Cloudflare's refusal is what
+// is told, and the wait asked for is kept with the job before it is.
 func (j *speedJob) workNet(ctx context.Context) (string, string) {
 	var until atomic.Pointer[time.Time]
 	st, code := j.workNetOn(ctx, &until)
@@ -216,7 +307,22 @@ func (j *speedJob) workNet(ctx context.Context) (string, string) {
 		return st, code
 	}
 	again := until.Load()
-	if own := speedNetOwnBase(); own != "" && ctx.Err() == nil {
+	own, ticket := speedNetOwnBase(), ""
+	if own != "" && ctx.Err() == nil {
+		var wait time.Time
+		// The relay saying this machine has had its tickets for now is a
+		// wait like the tests' own: whichever is over first is when a
+		// measurement can be had again.
+		if ticket, wait = speedNetTicket(ctx); ticket == "" && !wait.IsZero() && (again == nil || wait.Before(*again)) {
+			again = &wait
+		}
+		// Stopped, or the key or the console taken away, while the relay
+		// was asked: that is how it ended, not Cloudflare's refusal.
+		if code := j.still(ctx); code != "" {
+			return "err", code
+		}
+	}
+	if ticket != "" {
 		// What the try that was turned away had learned is not this one's.
 		j.set(func(j *speedJob) {
 			j.st, j.phase, j.via = "dial", time.Now(), "own"
@@ -226,7 +332,7 @@ func (j *speedJob) workNet(ctx context.Context) (string, string) {
 			j.colo, j.cc, j.tcp = "", "", nil
 		})
 		var wait atomic.Pointer[time.Time]
-		st, code = j.workNetOn(context.WithValue(ctx, speedNetBaseKey{}, own), &wait)
+		st, code = j.workNetOn(context.WithValue(ctx, speedNetBaseKey{}, speedNetOwnRun{base: own, ticket: ticket}), &wait)
 		// Done, or ended for a reason that is the job's own (stopped, the
 		// key or the console taken away): that is the answer.
 		if st == "done" || code == "stopped" || code == "unpinned" || code == "console-off" {

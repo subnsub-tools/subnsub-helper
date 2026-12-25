@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -437,6 +438,20 @@ func TestSpeedMeterShare(t *testing.T) {
 
 var _ = io.Discard
 
+// fakeSpeedTickets counts, for each fake speed test by its address, the
+// requests that carried a ticket and those that did not.
+var fakeSpeedTickets sync.Map
+
+// speedTicketsAt is how many requests a fake speed test got with a ticket,
+// and how many without.
+func speedTicketsAt(srv *httptest.Server) (with, without int64) {
+	c, ok := fakeSpeedTickets.Load(strings.TrimPrefix(srv.URL, "http://"))
+	if !ok {
+		return 0, 0
+	}
+	return c.(*[2]atomic.Int64)[0].Load(), c.(*[2]atomic.Int64)[1].Load()
+}
+
 // fakeCloudflare answers as speed.cloudflare.com does, for the paths a
 // measurement to the internet uses: a trace, downloads, uploads, each with
 // Cloudflare's server timing.
@@ -444,6 +459,13 @@ func fakeCloudflare(t *testing.T, down func(w http.ResponseWriter, n int)) (*htt
 	t.Helper()
 	upBytes := new(atomic.Int64)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Which requests came with a ticket for our own test (speedTicketsAt).
+		c, _ := fakeSpeedTickets.LoadOrStore(r.Host, new([2]atomic.Int64))
+		if r.Header.Get(speedNetTicketHeader) != "" {
+			c.(*[2]atomic.Int64)[0].Add(1)
+		} else {
+			c.(*[2]atomic.Int64)[1].Add(1)
+		}
 		w.Header().Add("Server-Timing", "cfSpeedEdge;dur=1, cfSpeedWorker;dur=2")
 		w.Header().Add("Server-Timing", `cfL4;desc="?proto=TCP&rtt=1200&min_rtt=900&rtt_var=300&sent=40&recv=6&lost=0&retrans=2&sent_bytes=2859"`)
 		switch r.URL.Path {
@@ -459,6 +481,8 @@ func fakeCloudflare(t *testing.T, down func(w http.ResponseWriter, n int)) (*htt
 			http.NotFound(w, r)
 		}
 	}))
+	// The count is this server's own: an address is used again by a later one.
+	fakeSpeedTickets.Delete(strings.TrimPrefix(srv.URL, "http://"))
 	t.Cleanup(srv.Close)
 	return srv, upBytes
 }
@@ -611,17 +635,70 @@ func TestSpeedNetRefusedWait(t *testing.T) {
 	}
 }
 
-// speedNetFallback is a helper on our relay, with Cloudflare's test at cf
-// and ours at own, both put back when the test ends.
-func speedNetFallback(t *testing.T, cf, own string) {
+// A ticket as the relay makes one (monitor-worker/src/speedticket.js); the
+// fake tests here do not open it.
+const testSpeedTicket = "st1.1900000000.AAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+
+// fakeSpeedRelay is the relay as a helper asking for a ticket meets it.
+type fakeSpeedRelay struct {
+	srv *httptest.Server
+	// How often it was asked, and how often as a machine asks: POST, for
+	// this machine, under its token, signed.
+	asked, proper atomic.Int64
+	// What it answers: 0 a ticket, else that status (with Retry-After, where
+	// retry says one); once401 has the first answer be a 401.
+	status  atomic.Int64
+	retry   atomic.Value
+	ticket  atomic.Value
+	once401 atomic.Bool
+}
+
+func newFakeSpeedRelay(t *testing.T) *fakeSpeedRelay {
 	t.Helper()
-	oldBase, oldOwn, oldRelay, oldSec := speedNetBase, speedNetOwn, connectRelay, speedSecond
+	f := &fakeSpeedRelay{}
+	f.retry.Store("")
+	f.ticket.Store(testSpeedTicket)
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.asked.Add(1)
+		if r.URL.Path == "/speed-ticket" && r.Method == http.MethodPost && r.URL.Query().Get("agent") == agentID() &&
+			r.Header.Get("Authorization") == "Bearer tok-speed" && r.Header.Get(relaySigHeader) != "" && r.Header.Get(relayAgentHeader) == agentID() {
+			f.proper.Add(1)
+		}
+		if f.once401.CompareAndSwap(true, false) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if st := int(f.status.Load()); st != 0 {
+			if ra := f.retry.Load().(string); ra != "" {
+				w.Header().Set("Retry-After", ra)
+			}
+			w.WriteHeader(st)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ticket": f.ticket.Load().(string), "secs": 150})
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// speedNetFallback is a helper on our relay, with Cloudflare's test at cf
+// and ours at own, and a relay that gives tickets; all put back when the
+// test ends.
+func speedNetFallback(t *testing.T, cf, own string) *fakeSpeedRelay {
+	t.Helper()
+	oldBase, oldOwn, oldRelay, oldSec, oldAt := speedNetBase, speedNetOwn, connectRelay, speedSecond, speedNetRelayAt.Load()
 	t.Cleanup(func() {
 		speedReset()
 		speedNetBase, speedNetOwn, connectRelay, speedSecond = oldBase, oldOwn, oldRelay, oldSec
+		speedNetRelayAt.Store(oldAt)
 	})
 	speedNetBase, speedNetOwn, connectRelay = cf, own, officialRelay
 	speedSecond = testSlow(100 * time.Millisecond)
+	relay := newFakeSpeedRelay(t)
+	tok := &tokenBox{}
+	tok.set("tok-speed")
+	speedNetRelay(relay.srv.URL+"/", tok)
+	return relay
 }
 
 // speedNetRefuser is Cloudflare's test turning every download away, with
@@ -673,7 +750,7 @@ func TestSpeedNetFallsBack(t *testing.T) {
 	speedReset()
 	cf, cfUp := speedNetRefuser(t, "3280")
 	own, ownUp := speedNetServing(t)
-	speedNetFallback(t, cf.URL, own.URL)
+	relay := speedNetFallback(t, cf.URL, own.URL)
 	v := speedNetEnd(t, f, "net-0010")
 	if v.St != "done" || v.Err != "" || v.Via != "own" {
 		t.Fatalf("fell back: %+v", v)
@@ -686,6 +763,122 @@ func TestSpeedNetFallsBack(t *testing.T) {
 	}
 	if cfUp.Load() != 0 || ownUp.Load() == 0 {
 		t.Fatalf("uploads: Cloudflare's %d, ours %d", cfUp.Load(), ownUp.Load())
+	}
+	// One ticket was asked, as a machine asks; every request to ours carried
+	// it, and none to Cloudflare's did.
+	if relay.asked.Load() != 1 || relay.proper.Load() != 1 {
+		t.Fatalf("the relay was asked %d times, %d of them properly", relay.asked.Load(), relay.proper.Load())
+	}
+	if with, without := speedTicketsAt(own); with == 0 || without != 0 {
+		t.Fatalf("requests to ours: %d with the ticket, %d without", with, without)
+	}
+	if with, _ := speedTicketsAt(cf); with != 0 {
+		t.Fatalf("%d requests to Cloudflare's test carried our ticket", with)
+	}
+}
+
+// Ours answers only a ticket, and a ticket is the relay's to give: where it
+// gives none, ours is never asked and Cloudflare's refusal is told, with the
+// relay's wait where that is over first.
+func TestSpeedNetFallbackTicket(t *testing.T) {
+	f := newGrantFixture(t)
+	speedReset()
+	cf, _ := speedNetRefuser(t, "3280")
+	own, _ := speedNetServing(t)
+	relay := speedNetFallback(t, cf.URL, own.URL)
+	cfWait := func(v speedView) bool { return v.Retry > 3280-120 && v.Retry <= 3280 }
+	refused := func(job, what string, wait func(speedView) bool) {
+		t.Helper()
+		speedReset()
+		v := speedNetEnd(t, f, job)
+		if v.St != "err" || v.Err != "net-refused" || v.Via != "" || !wait(v) {
+			t.Fatalf("%s: %+v", what, v)
+		}
+		if with, without := speedTicketsAt(own); with+without != 0 {
+			t.Fatalf("%s: ours was asked (%d with a ticket, %d without)", what, with, without)
+		}
+	}
+	// This machine has had its tickets for now: the relay's wait, being the
+	// shorter, is the one told.
+	relay.status.Store(http.StatusTooManyRequests)
+	relay.retry.Store("600")
+	refused("net-0030", "tickets used up", func(v speedView) bool { return v.Retry > 600-120 && v.Retry <= 600 })
+	// The longer of the two is not.
+	relay.retry.Store("7000")
+	refused("net-0031", "tickets used up for longer than Cloudflare's wait", cfWait)
+	// Used up, and no wait said.
+	relay.retry.Store("")
+	refused("net-0032", "tickets used up, no wait said", cfWait)
+	// A relay that gives none (an older one, somebody's own), one that fails.
+	for i, st := range []int{http.StatusNotFound, http.StatusNotImplemented, http.StatusInternalServerError, 423} {
+		relay.status.Store(int64(st))
+		refused("net-004"+strconv.Itoa(i), "the relay answering "+strconv.Itoa(st), cfWait)
+	}
+	// A 401 twice over: not asked a third time.
+	relay.status.Store(http.StatusUnauthorized)
+	before := relay.asked.Load()
+	refused("net-0033", "the relay not taking the signature", cfWait)
+	if n := relay.asked.Load() - before; n != 2 {
+		t.Fatalf("asked %d times after a 401, want 2", n)
+	}
+	// An answer that is not a ticket is not sent on as one.
+	relay.status.Store(0)
+	for i, bad := range []string{"", "ticket", testSpeedTicket + "\r\nX-Evil: 1", "st1.1900000000.AAAAAAAAAAAA.short", strings.Repeat("A", 5000)} {
+		relay.ticket.Store(bad)
+		refused("net-005"+strconv.Itoa(i), "the relay answering "+strconv.Quote(bad[:min(len(bad), 24)]), cfWait)
+	}
+	relay.ticket.Store(testSpeedTicket)
+	// Stopped while the relay is asked: it ended stopped, not refused.
+	held, asking := make(chan struct{}), make(chan struct{}, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asking <- struct{}{}
+		select {
+		case <-held:
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow.Close()
+	defer close(held)
+	whole := speedNetRelayAt.Load()
+	speedNetRelayAt.Store(&speedNetRelayRef{base: slow.URL, tok: whole.tok})
+	speedReset()
+	if r := f.command(t, f.peer, "speed-net", map[string]any{"job": "net-0037", "secs": 3}); r.Code != 0 {
+		t.Fatalf("speed-net: %+v", r)
+	}
+	select {
+	case <-asking:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay was never asked")
+	}
+	if r := f.command(t, f.peer, "speed-stop", map[string]string{"job": "net-0037"}); r.Code != 0 {
+		t.Fatal(r)
+	}
+	var stopped speedView
+	filesWaitFor(t, "the stopped measurement to end", func() bool {
+		stopped = speedStatus(t, f, "net-0037")
+		return speedFinished(stopped.St)
+	})
+	if stopped.Err == "net-refused" || stopped.Retry != 0 || stopped.Via != "" {
+		t.Fatalf("stopped while a ticket was asked: %+v", stopped)
+	}
+	speedNetRelayAt.Store(whole)
+	// No relay known to this helper, or one that cannot be reached.
+	at := speedNetRelayAt.Load()
+	speedNetRelayAt.Store(nil)
+	refused("net-0034", "no relay", cfWait)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	speedNetRelayAt.Store(&speedNetRelayRef{base: gone.URL, tok: at.tok})
+	refused("net-0035", "the relay gone", cfWait)
+	speedNetRelayAt.Store(at)
+	// A 401 once (a clock that was off): asked again, and the run is made.
+	relay.once401.Store(true)
+	speedReset()
+	if v := speedNetEnd(t, f, "net-0036"); v.St != "done" || v.Via != "own" {
+		t.Fatalf("a ticket at the second asking: %+v", v)
+	}
+	if with, without := speedTicketsAt(own); with == 0 || without != 0 {
+		t.Fatalf("requests to ours: %d with the ticket, %d without", with, without)
 	}
 }
 
@@ -765,7 +958,7 @@ func TestSpeedNetFallbackOnlyWhenRefused(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	})
-	speedNetFallback(t, broken.URL, own.URL)
+	relay := speedNetFallback(t, broken.URL, own.URL)
 	if v := speedNetEnd(t, f, "net-0016"); v.Err != "net-status-500" || v.Via != "" {
 		t.Fatalf("a failure that is no refusal: %+v", v)
 	}
@@ -787,6 +980,9 @@ func TestSpeedNetFallbackOnlyWhenRefused(t *testing.T) {
 	}
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("ours was asked %d times", n)
+	}
+	if n := relay.asked.Load(); n != 0 {
+		t.Fatalf("the relay was asked for a ticket %d times", n)
 	}
 	if speedNetOwnBase() != "" {
 		t.Fatal("ours named for a helper on no relay")
