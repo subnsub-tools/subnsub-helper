@@ -557,6 +557,319 @@ func TestSpeedNetRefused(t *testing.T) {
 	if v.St != "err" || v.Err != "net-refused" {
 		t.Fatalf("refused: %+v", v)
 	}
+	// It said no wait: none is told.
+	if v.Retry != 0 {
+		t.Fatalf("a wait nobody asked for: %+v", v)
+	}
+}
+
+// Cloudflare saying for how long is told with the refusal: the seconds
+// still to go, and only with a refusal.
+func TestSpeedNetRefusedWait(t *testing.T) {
+	f := newGrantFixture(t)
+	speedReset()
+	oldBase, oldSec := speedNetBase, speedSecond
+	t.Cleanup(func() { speedReset(); speedNetBase, speedSecond = oldBase, oldSec })
+	speedSecond = testSlow(100 * time.Millisecond)
+	srv, _ := fakeCloudflare(t, func(w http.ResponseWriter, n int) {
+		if n == 0 {
+			return
+		}
+		w.Header().Set("Retry-After", "3280")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	speedNetBase = srv.URL
+	if r := f.command(t, f.peer, "speed-net", map[string]any{"job": "net-0005", "secs": 3}); r.Code != 0 {
+		t.Fatalf("speed-net: %+v", r)
+	}
+	var v speedView
+	filesWaitFor(t, "the measurement to end", func() bool {
+		v = speedStatus(t, f, "net-0005")
+		return speedFinished(v.St)
+	})
+	if v.St != "err" || v.Err != "net-refused" {
+		t.Fatalf("refused: %+v", v)
+	}
+	if v.Retry <= 3280-120 || v.Retry > 3280 {
+		t.Fatalf("the wait told: %d", v.Retry)
+	}
+	// Counted when asked: a wait that is over is no longer told.
+	speedJobs.Lock()
+	j := speedJobs.m["net-0005"]
+	speedJobs.Unlock()
+	if j == nil {
+		t.Fatal("the job is gone")
+	}
+	j.set(func(j *speedJob) { j.again = time.Now().Add(-time.Second) })
+	if v = speedStatus(t, f, "net-0005"); v.Retry != 0 {
+		t.Fatalf("a wait already over: %+v", v)
+	}
+	// And never more than a day is told.
+	j.set(func(j *speedJob) { j.again = time.Now().Add(48 * time.Hour) })
+	if v = speedStatus(t, f, "net-0005"); v.Retry != 86400 {
+		t.Fatalf("more than a day: %+v", v)
+	}
+}
+
+// speedNetFallback is a helper on our relay, with Cloudflare's test at cf
+// and ours at own, both put back when the test ends.
+func speedNetFallback(t *testing.T, cf, own string) {
+	t.Helper()
+	oldBase, oldOwn, oldRelay, oldSec := speedNetBase, speedNetOwn, connectRelay, speedSecond
+	t.Cleanup(func() {
+		speedReset()
+		speedNetBase, speedNetOwn, connectRelay, speedSecond = oldBase, oldOwn, oldRelay, oldSec
+	})
+	speedNetBase, speedNetOwn, connectRelay = cf, own, officialRelay
+	speedSecond = testSlow(100 * time.Millisecond)
+}
+
+// speedNetRefuser is Cloudflare's test turning every download away, with
+// the wait it asks for.
+func speedNetRefuser(t *testing.T, wait string) (*httptest.Server, *atomic.Int64) {
+	return fakeCloudflare(t, func(w http.ResponseWriter, n int) {
+		if n == 0 {
+			return
+		}
+		if wait != "" {
+			w.Header().Set("Retry-After", wait)
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+}
+
+func speedNetServing(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	return fakeCloudflare(t, func(w http.ResponseWriter, n int) {
+		w.Header().Set("Content-Length", strconv.Itoa(n))
+		buf := make([]byte, 32<<10)
+		for n > 0 {
+			k := min(n, len(buf))
+			if _, err := w.Write(buf[:k]); err != nil {
+				return
+			}
+			n -= k
+		}
+	})
+}
+
+func speedNetEnd(t *testing.T, f *filesFixture, job string) speedView {
+	t.Helper()
+	if r := f.command(t, f.peer, "speed-net", map[string]any{"job": job, "secs": 3}); r.Code != 0 {
+		t.Fatalf("speed-net: %+v", r)
+	}
+	var v speedView
+	filesWaitFor(t, "the measurement to end", func() bool {
+		v = speedStatus(t, f, job)
+		return speedFinished(v.St)
+	})
+	return v
+}
+
+// Turned away by Cloudflare, a helper on our relay measures against our own
+// test, and the run says so; nothing of the try that was turned away is
+// left in it.
+func TestSpeedNetFallsBack(t *testing.T) {
+	f := newGrantFixture(t)
+	speedReset()
+	cf, cfUp := speedNetRefuser(t, "3280")
+	own, ownUp := speedNetServing(t)
+	speedNetFallback(t, cf.URL, own.URL)
+	v := speedNetEnd(t, f, "net-0010")
+	if v.St != "done" || v.Err != "" || v.Via != "own" {
+		t.Fatalf("fell back: %+v", v)
+	}
+	if v.Down <= 0 || v.Up <= 0 || v.Ping <= 0 || v.Colo != "SJC" || v.Cc != "US" || len(v.Rtts) == 0 {
+		t.Fatalf("the run against ours: %+v", v)
+	}
+	if v.Retry != 0 {
+		t.Fatalf("a wait told with a run that was made: %+v", v)
+	}
+	if cfUp.Load() != 0 || ownUp.Load() == 0 {
+		t.Fatalf("uploads: Cloudflare's %d, ours %d", cfUp.Load(), ownUp.Load())
+	}
+}
+
+// Ours turning it away too, Cloudflare's refusal is told, with whichever
+// wait is over first.
+func TestSpeedNetFallbackRefused(t *testing.T) {
+	f := newGrantFixture(t)
+	speedReset()
+	cf, _ := speedNetRefuser(t, "3280")
+	own, _ := speedNetRefuser(t, "60")
+	speedNetFallback(t, cf.URL, own.URL)
+	v := speedNetEnd(t, f, "net-0011")
+	if v.St != "err" || v.Err != "net-refused" || v.Via != "" {
+		t.Fatalf("both said no: %+v", v)
+	}
+	// Ours answered the trace and the round trips before it said no: none
+	// of that is told with Cloudflare's refusal.
+	if v.Ping != 0 || v.Colo != "" || v.Cc != "" || len(v.Rtts) != 0 || v.Down != 0 {
+		t.Fatalf("what ours had measured is told with the refusal: %+v", v)
+	}
+	if v.Retry <= 0 || v.Retry > 60 {
+		t.Fatalf("the wait that is over first: %d", v.Retry)
+	}
+	// The other way about: Cloudflare's is the shorter.
+	speedReset()
+	cf2, _ := speedNetRefuser(t, "30")
+	own2, _ := speedNetRefuser(t, "600")
+	speedNetBase, speedNetOwn = cf2.URL, own2.URL
+	if v = speedNetEnd(t, f, "net-0012"); v.Err != "net-refused" || v.Retry <= 0 || v.Retry > 30 {
+		t.Fatalf("Cloudflare's shorter wait: %+v", v)
+	}
+	// Ours saying no wait: Cloudflare's stands.
+	speedReset()
+	own3, _ := speedNetRefuser(t, "")
+	speedNetBase, speedNetOwn = cf.URL, own3.URL
+	if v = speedNetEnd(t, f, "net-0013"); v.Err != "net-refused" || v.Retry <= 3280-120 || v.Retry > 3280 {
+		t.Fatalf("Cloudflare's wait alone: %+v", v)
+	}
+}
+
+// Ours not to be had, Cloudflare's refusal and its wait are what is told,
+// not ours failing.
+func TestSpeedNetFallbackUnreachable(t *testing.T) {
+	f := newGrantFixture(t)
+	speedReset()
+	cf, _ := speedNetRefuser(t, "3280")
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	speedNetFallback(t, cf.URL, gone.URL)
+	v := speedNetEnd(t, f, "net-0014")
+	if v.St != "err" || v.Err != "net-refused" || v.Via != "" || v.Retry <= 3280-120 || v.Retry > 3280 {
+		t.Fatalf("ours gone: %+v", v)
+	}
+	// Ours answering with something else than the test (a 500).
+	speedReset()
+	broken, _ := fakeCloudflare(t, func(w http.ResponseWriter, n int) {
+		if n != 0 {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	speedNetOwn = broken.URL
+	if v = speedNetEnd(t, f, "net-0015"); v.Err != "net-refused" || v.Via != "" || v.Retry <= 3280-120 {
+		t.Fatalf("ours broken: %+v", v)
+	}
+}
+
+// Ours is asked only after a refusal, and only by a helper on our relay.
+func TestSpeedNetFallbackOnlyWhenRefused(t *testing.T) {
+	f := newGrantFixture(t)
+	speedReset()
+	asked := new(atomic.Int64)
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Add(1) }))
+	t.Cleanup(own.Close)
+	// Cloudflare's test failing otherwise is told as it is.
+	broken, _ := fakeCloudflare(t, func(w http.ResponseWriter, n int) {
+		if n != 0 {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	speedNetFallback(t, broken.URL, own.URL)
+	if v := speedNetEnd(t, f, "net-0016"); v.Err != "net-status-500" || v.Via != "" {
+		t.Fatalf("a failure that is no refusal: %+v", v)
+	}
+	// A run that Cloudflare's test makes is Cloudflare's.
+	speedReset()
+	good, _ := speedNetServing(t)
+	speedNetBase = good.URL
+	if v := speedNetEnd(t, f, "net-0017"); v.St != "done" || v.Via != "" {
+		t.Fatalf("Cloudflare's own run: %+v", v)
+	}
+	// A helper on somebody's own relay, or on none, is not sent to ours.
+	cf, _ := speedNetRefuser(t, "3280")
+	for i, relay := range []string{"https://relay.example", ""} {
+		speedReset()
+		speedNetBase, connectRelay = cf.URL, relay
+		if v := speedNetEnd(t, f, "net-002"+strconv.Itoa(i)); v.Err != "net-refused" || v.Via != "" || v.Retry <= 3280-120 {
+			t.Fatalf("relay %q: %+v", relay, v)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("ours was asked %d times", n)
+	}
+	if speedNetOwnBase() != "" {
+		t.Fatal("ours named for a helper on no relay")
+	}
+	connectRelay = officialRelay + "/"
+	if speedNetOwnBase() != own.URL {
+		t.Fatal("ours not named for a helper on our relay")
+	}
+}
+
+// Streams turned away at once each say a wait: the latest moment stands,
+// whichever of them is noted last.
+func TestSpeedNetNoteLatest(t *testing.T) {
+	var until atomic.Pointer[time.Time]
+	waits := []string{"600", "3600", "60", "soon", ""}
+	i := new(atomic.Int64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := waits[int(i.Add(1)-1)%len(waits)]; h != "" {
+			w.Header().Set("Retry-After", h)
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+	hc := speedNetClient(&until)
+	defer hc.CloseIdleConnections()
+	t0 := time.Now()
+	for range waits {
+		resp, err := hc.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	u := until.Load()
+	if u == nil {
+		t.Fatal("no wait noted")
+	}
+	if d := u.Sub(t0); d < 3590*time.Second || d > 3610*time.Second {
+		t.Fatalf("the wait that stands: %v", d)
+	}
+	// An answer that is not a refusal says nothing, whatever its header.
+	var none atomic.Pointer[time.Time]
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "600")
+	}))
+	t.Cleanup(ok.Close)
+	hc2 := speedNetClient(&none)
+	defer hc2.CloseIdleConnections()
+	resp, err := hc2.Get(ok.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if none.Load() != nil {
+		t.Fatal("a wait noted from an answer that was no refusal")
+	}
+}
+
+func TestSpeedRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		h    string
+		want time.Duration
+	}{
+		{"3280", 3280 * time.Second},
+		{" 60 ", time.Minute},
+		{"0", 0},
+		{"-5", 0},
+		{"-10000000000", 0},
+		{"-18446744000", 0},
+		{"", 0},
+		{"soon", 0},
+		{"1.5", 0},
+		{"999999999999", 24 * time.Hour},
+		{"99999999999999999999999", 0},
+		{now.Add(90 * time.Minute).Format(http.TimeFormat), 90 * time.Minute},
+		{now.Add(-time.Minute).Format(http.TimeFormat), 0},
+		{now.Add(72 * time.Hour).Format(http.TimeFormat), 24 * time.Hour},
+	} {
+		if got := speedRetryAfter(c.h, now); got != c.want {
+			t.Errorf("%q: %v, want %v", c.h, got, c.want)
+		}
+	}
 }
 
 func TestSpeedNetTiming(t *testing.T) {

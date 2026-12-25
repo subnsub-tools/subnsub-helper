@@ -16,7 +16,16 @@ package main
    Plain HTTP/1.1, each stream on a connection of its own: one HTTP/2
    connection would carry all four streams down a single TCP road. A round
    trip is the time to the first byte less the time Cloudflare's end says it
-   spent (its Server-Timing), as the browser's engine counts it. */
+   spent (its Server-Timing), as the browser's engine counts it.
+
+   Cloudflare turns a machine away (429) once it has drawn a good deal from
+   the test, and says for how long (Retry-After). A helper on our relay then
+   measures once more against our own test (speed.subnsub.com, the Worker
+   in speed-worker/: the same two requests, answered at Cloudflare's edge
+   nearest the machine), and the run says so (via: own). Where that cannot
+   be had either, the refusal is told with the wait still to go
+   (speed-status's retry), so the page can say when to come back instead of
+   "in a while". */
 
 import (
 	"bufio"
@@ -37,6 +46,26 @@ import (
 // speedNetBase is Cloudflare's speed test. A variable, so a test puts its
 // own server in its place.
 var speedNetBase = "https://speed.cloudflare.com"
+
+// speedNetOwn is our own speed test, asked when Cloudflare's turns the
+// machine away. It answers /__down and /__up as Cloudflare's does, and
+// /cdn-cgi/trace is Cloudflare's on every host it serves, so one measurement
+// runs against either; it says nothing of the TCP connection (no cfL4).
+var speedNetOwn = "https://speed.subnsub.com"
+
+// speedNetOwnBase is where the fallback is asked, or nothing. Ours is for a
+// helper on our relay: one aimed at somebody's own relay, or at none, never
+// chose our servers, and is not sent to them for a measurement either.
+func speedNetOwnBase() string {
+	if !sameHost(connectRelay, officialRelay) {
+		return ""
+	}
+	return speedNetOwn
+}
+
+// speedNetBaseKey carries, in a measurement's context, the test it runs
+// against where that is not Cloudflare's.
+type speedNetBaseKey struct{}
 
 const (
 	// One download asks for this much and another follows: Cloudflare
@@ -69,9 +98,73 @@ type speedTCP struct {
 	Sent    float64 `json:"sent"`
 }
 
+// speedNetWaitMax is the longest wait taken from Cloudflare's word: a day.
+const speedNetWaitMax = 24 * time.Hour
+
+// speedRetryAfter reads a Retry-After header: seconds, or a date. Nothing
+// for a wait that cannot be read or is already over; a day at most.
+func speedRetryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	var d time.Duration
+	if n, err := strconv.ParseInt(h, 10, 64); err == nil {
+		// Before the multiplication: a large negative number of seconds
+		// would wrap round to a wait.
+		if n <= 0 {
+			return 0
+		}
+		if n > int64(speedNetWaitMax/time.Second) {
+			return speedNetWaitMax
+		}
+		d = time.Duration(n) * time.Second
+	} else if t, err := http.ParseTime(h); err == nil {
+		d = t.Sub(now)
+	}
+	switch {
+	case d <= 0:
+		return 0
+	case d > speedNetWaitMax:
+		return speedNetWaitMax
+	}
+	return d
+}
+
+// speedNetNote is a measurement's transport: it notes, from any answer that
+// turns the machine away, until when Cloudflare asked to be left alone.
+// Several streams are turned away at once, each on a goroutine of its own:
+// the latest moment any of them was told stands. The time keeps its
+// monotonic reading, so the wait still to go does not move with the clock
+// being set.
+type speedNetNote struct {
+	rt    *http.Transport
+	until *atomic.Pointer[time.Time]
+}
+
+func (n *speedNetNote) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := n.rt.RoundTrip(req)
+	if err == nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden) {
+		now := time.Now()
+		if d := speedRetryAfter(resp.Header.Get("Retry-After"), now); d > 0 {
+			t := now.Add(d)
+			for {
+				old := n.until.Load()
+				if (old != nil && !t.After(*old)) || n.until.CompareAndSwap(old, &t) {
+					break
+				}
+			}
+		}
+	}
+	return resp, err
+}
+
+func (n *speedNetNote) CloseIdleConnections() { n.rt.CloseIdleConnections() }
+
 // speedNetClient makes connections of its own for one measurement, closed
 // with it. HTTP/2 is left out (TLSNextProto), redirects are not followed.
-func speedNetClient() *http.Client {
+// A wait Cloudflare asks for is noted in until.
+func speedNetClient(until *atomic.Pointer[time.Time]) *http.Client {
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -82,11 +175,15 @@ func speedNetClient() *http.Client {
 		DisableCompression:    true,
 		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
 	}
-	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: &speedNetNote{rt: tr, until: until}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func speedNetReq(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, method, speedNetBase+path, body)
+	base := speedNetBase
+	if b, ok := ctx.Value(speedNetBaseKey{}).(string); ok && b != "" {
+		base = b
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -108,12 +205,60 @@ func speedNetCode(ctx context.Context, err error, status int) string {
 	}
 }
 
+// workNet is the measurement. Turned away by Cloudflare, it is made once
+// more against our own test where this helper has one; where that cannot
+// be had either, Cloudflare's refusal is what is told, and the wait asked
+// for is kept with the job before it is.
 func (j *speedJob) workNet(ctx context.Context) (string, string) {
-	hc := speedNetClient()
+	var until atomic.Pointer[time.Time]
+	st, code := j.workNetOn(ctx, &until)
+	if code != "net-refused" {
+		return st, code
+	}
+	again := until.Load()
+	if own := speedNetOwnBase(); own != "" && ctx.Err() == nil {
+		// What the try that was turned away had learned is not this one's.
+		j.set(func(j *speedJob) {
+			j.st, j.phase, j.via = "dial", time.Now(), "own"
+			j.ping, j.jit, j.down, j.up, j.live = 0, 0, 0, 0, 0
+			j.dlLat, j.dlJit, j.ulLat, j.ulJit = 0, 0, 0, 0
+			j.rtts, j.dlRtts, j.ulRtts = nil, nil, nil
+			j.colo, j.cc, j.tcp = "", "", nil
+		})
+		var wait atomic.Pointer[time.Time]
+		st, code = j.workNetOn(context.WithValue(ctx, speedNetBaseKey{}, own), &wait)
+		// Done, or ended for a reason that is the job's own (stopped, the
+		// key or the console taken away): that is the answer.
+		if st == "done" || code == "stopped" || code == "unpinned" || code == "console-off" {
+			return st, code
+		}
+		// Ours turned it away too: whichever wait is over first is when a
+		// measurement can be had again.
+		if w := wait.Load(); code == "net-refused" && w != nil && (again == nil || w.Before(*again)) {
+			again = w
+		}
+	}
+	// What is told is Cloudflare's refusal: nothing ours had measured before
+	// it gave up goes with it.
+	j.set(func(j *speedJob) {
+		j.via = ""
+		j.ping, j.jit, j.down, j.up, j.live = 0, 0, 0, 0, 0
+		j.dlLat, j.dlJit, j.ulLat, j.ulJit = 0, 0, 0, 0
+		j.rtts, j.dlRtts, j.ulRtts = nil, nil, nil
+		j.colo, j.cc, j.tcp = "", "", nil
+		if again != nil {
+			j.again = *again
+		}
+	})
+	return "err", "net-refused"
+}
+
+func (j *speedJob) workNetOn(ctx context.Context, until *atomic.Pointer[time.Time]) (string, string) {
+	hc := speedNetClient(until)
 	defer hc.CloseIdleConnections()
 	// The round trips under load go on a client of their own, so that a
 	// stream's connection is never one of theirs.
-	pc := speedNetClient()
+	pc := speedNetClient(until)
 	defer pc.CloseIdleConnections()
 	j.mu.Lock()
 	secs := j.secs

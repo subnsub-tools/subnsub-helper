@@ -127,6 +127,12 @@ type speedJob struct {
 	colo string
 	cc   string
 	tcp  *speedTCP
+	// Turned away by Cloudflare (net-refused): until when it asked to be
+	// left alone, where it said.
+	again time.Time
+	// "own": measured against our own test, Cloudflare's having turned the
+	// machine away (speednet.go).
+	via string
 }
 
 // speedView is a measurement as speed-status tells it.
@@ -159,6 +165,12 @@ type speedView struct {
 	Colo string    `json:"colo,omitempty"`
 	Cc   string    `json:"cc,omitempty"`
 	TCP  *speedTCP `json:"tcp,omitempty"`
+	// With err net-refused, where Cloudflare said how long it wants to be
+	// left alone: the seconds of that wait still to go, counted when asked.
+	Retry int64 `json:"retry,omitempty"`
+	// "own" where the measurement is made against our own test, Cloudflare's
+	// having turned the machine away; nothing where it is Cloudflare's.
+	Via string `json:"via,omitempty"`
 }
 
 var speedJobs = struct {
@@ -206,13 +218,19 @@ func (j *speedJob) view() speedView {
 	defer j.mu.Unlock()
 	v := speedView{Job: j.job, St: j.st, Err: j.err, Road: j.road, Route: j.route, Ping: j.ping, Jit: j.jit,
 		Down: j.down, Up: j.up, Secs: j.secs, At: j.at.Unix(),
-		Net: j.net, Colo: j.colo, Cc: j.cc, DlLat: j.dlLat, DlJit: j.dlJit, UlLat: j.ulLat, UlJit: j.ulJit, TCP: j.tcp,
+		Net: j.net, Colo: j.colo, Cc: j.cc, Via: j.via, DlLat: j.dlLat, DlJit: j.dlJit, UlLat: j.ulLat, UlJit: j.ulJit, TCP: j.tcp,
 		Rtts: speedTenths(j.rtts), DlRtts: speedTenths(j.dlRtts), UlRtts: speedTenths(j.ulRtts)}
 	if j.st == "down" || j.st == "up" {
 		v.Live = j.live
 	}
 	if !j.phase.IsZero() && !speedFinished(j.st) {
 		v.T = time.Since(j.phase).Milliseconds()
+	}
+	if j.st == "err" && j.err == "net-refused" && !j.again.IsZero() {
+		// Never more than the day a wait is cut to, whatever the clock did.
+		if s := min(int64(math.Ceil(time.Until(j.again).Seconds())), int64(speedNetWaitMax/time.Second)); s > 0 {
+			v.Retry = s
+		}
 	}
 	return v
 }
