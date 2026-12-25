@@ -255,7 +255,8 @@ func main() {
 		// helper itself, never typed.
 		os.Exit(runPtyHold(args[1:]))
 	case "screen-host":
-		// This computer's screen for one viewer (screenhost_windows.go):
+		// This computer's screen for one viewer (screenhost_windows.go,
+		// screenhost_linux.go):
 		// started by the helper itself, never typed.
 		os.Exit(runScreenHost(args[1:]))
 	case "linux-in":

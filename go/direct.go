@@ -1008,11 +1008,12 @@ func directCapsFor(r *http.Request) []string {
 				// browser on the list and not a portable copy, where a key is
 				// pinned. On a Mac, only where out is installed; eco where out
 				// has parked a screen for it, on a phone, whose own host
-				// serves it (screen_android_linux.go), or on Windows with
-				// the system's encoder (screen_windows.go).
+				// serves it (screen_android_linux.go), on Windows with the
+				// system's encoder (screen_windows.go), or on Linux with an
+				// X display and ffmpeg (screen_linux.go).
 				if screenEnabled() && loadTrust().sealed && screenHostOK() {
 					caps = append(caps, transport.CapScreen)
-					if (putSupported && putEcoScreenReady()) || androidScreenOK() || windowsScreenOK() {
+					if (putSupported && putEcoScreenReady()) || androidScreenOK() || windowsScreenOK() || linuxScreenOK() {
 						caps = append(caps, transport.CapScreenEco)
 					}
 				}

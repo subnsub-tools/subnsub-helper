@@ -242,3 +242,56 @@ func TestWshToNV12(t *testing.T) {
 		t.Error("converted in parts, the picture differs")
 	}
 }
+
+func TestWshFLV(t *testing.T) {
+	tag := func(kind byte, body []byte) []byte {
+		n := len(body)
+		b := []byte{kind, byte(n >> 16), byte(n >> 8), byte(n), 0, 0, 0, 0, 0, 0, 0}
+		b = append(b, body...)
+		n += 11
+		return append(b, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	}
+	record := []byte{1, 0x64, 0, 0x1f, 0xff, 0xe1, 0, 2, 0x67, 0x64, 1, 0, 1, 0x68}
+	units := []byte{0, 0, 0, 2, 0x09, 0xf0, 0, 0, 0, 3, 0x65, 1, 2}
+	later := []byte{0, 0, 0, 2, 0x41, 9}
+	var stream []byte
+	stream = append(stream, 'F', 'L', 'V', 1, 1, 0, 0, 0, 9, 0, 0, 0, 0)
+	stream = append(stream, tag(18, []byte("onMetaData"))...)
+	stream = append(stream, tag(9, append([]byte{0x17, 0, 0, 0, 0}, record...))...)
+	stream = append(stream, tag(8, []byte{0xaf, 1})...)
+	stream = append(stream, tag(9, append([]byte{0x17, 1, 0, 0, 0}, units...))...)
+	stream = append(stream, tag(9, append([]byte{0x27, 1, 0, 0, 0}, later...))...)
+	r := bytes.NewReader(stream)
+	if err := wshFLVStart(r); err != nil {
+		t.Fatal(err)
+	}
+	v, err := wshFLVNext(r)
+	if err != nil || !bytes.Equal(v.record, record) {
+		t.Fatalf("the record: %v %x", err, v.record)
+	}
+	v, err = wshFLVNext(r)
+	if err != nil || !v.key || !bytes.Equal(v.units, units) {
+		t.Fatalf("the key picture: %v %v %x", err, v.key, v.units)
+	}
+	// The delimiter is dropped, the picture's own unit kept after its length.
+	p := wshRepack(v.units)
+	if !p.key || !bytes.Equal(p.units, []byte{0, 0, 0, 3, 0x65, 1, 2}) {
+		t.Fatalf("repacked: %v %x", p.key, p.units)
+	}
+	v, err = wshFLVNext(r)
+	if err != nil || v.key || !bytes.Equal(v.units, later) {
+		t.Fatalf("the next picture: %v %v %x", err, v.key, v.units)
+	}
+	if _, err = wshFLVNext(r); err == nil {
+		t.Fatal("a tag after the stream's end")
+	}
+	if wshFLVStart(bytes.NewReader([]byte("not a stream"))) == nil {
+		t.Fatal("anything is taken for an FLV stream")
+	}
+	// Parameter sets among the units make the record, and a length past the
+	// end stops the reading.
+	p = wshRepack([]byte{0, 0, 0, 4, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 0, 0, 0, 9, 1})
+	if len(p.sps) != 4 || len(p.pps) != 1 || !bytes.Equal(p.units, []byte{0, 0, 0, 1, 0x65}) {
+		t.Fatalf("parameter sets: %x %x %x", p.sps, p.pps, p.units)
+	}
+}

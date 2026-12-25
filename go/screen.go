@@ -218,8 +218,8 @@ func (hub *screenHub) openMode(peer key.NodePublic, signer ed25519.PublicKey, mo
 	}
 	// Eco is out's on a Mac, a phone's own host on Android
 	// (screen_android_linux.go), and the helper's own on Windows
-	// (screen_windows.go).
-	if mode == "eco" && !putSupported && !androidScreenOK() && !windowsScreenOK() {
+	// (screen_windows.go) and on Linux (screen_linux.go).
+	if mode == "eco" && !putSupported && !androidScreenOK() && !windowsScreenOK() && !linuxScreenOK() {
 		return "", "no-out"
 	}
 	var raw [16]byte
@@ -246,6 +246,13 @@ func (hub *screenHub) openMode(peer key.NodePublic, signer ed25519.PublicKey, mo
 		// Nobody signed in, or the host did not start: the page is told
 		// there is none ready, and connects to the VNC server instead.
 		if conn, err = windowsScreenDial(); err != nil {
+			warnf("screen: this computer's own screen host did not start: %v", err)
+			conn, err = nil, nil
+		}
+	} else if mode == "eco" && linuxScreenOK() {
+		// No display to copy any more, or the host did not start: as on
+		// Windows.
+		if conn, err = linuxScreenDial(); err != nil {
 			warnf("screen: this computer's own screen host did not start: %v", err)
 			conn, err = nil, nil
 		}

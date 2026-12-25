@@ -17,6 +17,8 @@ package main
 // A frame is its kind in one byte, its length in three, and its body.
 
 import (
+	"errors"
+	"io"
 	"time"
 )
 
@@ -176,6 +178,100 @@ func wshPack(annexB []byte) wshPicture {
 		p.units = append(p.units, u...)
 	}
 	return p
+}
+
+// wshRepack is wshPack for units that come each after its length already
+// (a container's way of keeping them).
+func wshRepack(b []byte) wshPicture {
+	var p wshPicture
+	for len(b) >= 4 {
+		n := int(b[0])<<24 | int(b[1])<<16 | int(b[2])<<8 | int(b[3])
+		if n <= 0 || n > len(b)-4 {
+			break
+		}
+		u := b[4 : 4+n]
+		b = b[4+n:]
+		switch u[0] & 0x1f {
+		case 7:
+			if p.sps == nil {
+				p.sps = u
+			}
+			continue
+		case 8:
+			if p.pps == nil {
+				p.pps = u
+			}
+			continue
+		case 9:
+			continue
+		case 5:
+			p.key = true
+		}
+		p.units = append(p.units, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+		p.units = append(p.units, u...)
+	}
+	return p
+}
+
+// wshFLVVideo is one video tag of an FLV stream, the container a Linux
+// computer's encoder writes (screenhost_linux.go) because it says where a
+// picture ends: either the decoder's record, or a picture's units each
+// after its length.
+type wshFLVVideo struct {
+	record []byte
+	units  []byte
+	key    bool
+}
+
+// wshFLVMost is the largest tag taken, which is the largest frame the page
+// takes: a key frame of the largest picture at the highest bitrate is far
+// below it.
+const wshFLVMost = 8 << 20
+
+// wshFLVStart reads the stream's own nine bytes and the four that follow.
+func wshFLVStart(r io.Reader) error {
+	var head [13]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return err
+	}
+	if head[0] != 'F' || head[1] != 'L' || head[2] != 'V' {
+		return errors.New("not an FLV stream")
+	}
+	if more := int(head[5])<<24 | int(head[6])<<16 | int(head[7])<<8 | int(head[8]); more > 9 {
+		if _, err := io.CopyN(io.Discard, r, int64(more-9)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wshFLVNext reads on to the next tag that holds H.264 video; what else
+// the stream carries is passed over.
+func wshFLVNext(r io.Reader) (wshFLVVideo, error) {
+	var head [11]byte
+	for {
+		if _, err := io.ReadFull(r, head[:]); err != nil {
+			return wshFLVVideo{}, err
+		}
+		n := int(head[1])<<16 | int(head[2])<<8 | int(head[3])
+		if n > wshFLVMost {
+			return wshFLVVideo{}, errors.New("an FLV tag too long")
+		}
+		body := make([]byte, n+4)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return wshFLVVideo{}, err
+		}
+		body = body[:n]
+		if head[0]&0x1f != 9 || n < 5 || body[0]&0x0f != 7 {
+			continue
+		}
+		switch body[1] {
+		case 0:
+			return wshFLVVideo{record: body[5:]}, nil
+		case 1:
+			return wshFLVVideo{units: body[5:], key: body[0]>>4 == 1}, nil
+		}
+	}
 }
 
 // wshPace is Out!'s ScreenEcoPace in short, as the phone's host has it: the
