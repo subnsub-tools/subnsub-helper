@@ -372,7 +372,12 @@ func scanMacMounts(card bool) ([]Mount, bool) {
 		if !okFS {
 			continue
 		}
-		found = append(found, Mount{Path: path, Total: fp(total), Used: fp(used), UsedPercent: usedPct})
+		var same *bool
+		if card && rootFS == "apfs" && macContainer(rootDev) != "" {
+			v := macSameContainer(rootFS, rootDev, fstype, dev)
+			same = &v
+		}
+		found = append(found, Mount{Path: path, Total: fp(total), Used: fp(used), UsedPercent: usedPct, SameDisk: same})
 	}
 	return found, true
 }

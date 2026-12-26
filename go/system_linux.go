@@ -15,6 +15,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -632,6 +633,7 @@ func scanLinuxMounts() ([]Mount, bool) {
 		return nil, false
 	}
 	root, android := linuxRootPath(), onAndroid()
+	rootDisk := blockDiskOfPath(root)
 	var found []Mount
 	seenDev := make(map[string]bool, 8)
 	for _, line := range strings.Split(raw, "\n") {
@@ -646,6 +648,11 @@ func scanLinuxMounts() ([]Mount, bool) {
 		if android && !androidMountWorthListing(path) {
 			continue
 		}
+		// Before the device is marked as seen: a file mounted from a disk must
+		// not take the row of a directory mounted from the same disk later on.
+		if mountOnFile(path) {
+			continue
+		}
 		// One row per DEVICE. A btrfs volume with four subvolumes mounted is
 		// four rows with identical numbers, and a bind mount is the same
 		// filesystem seen twice — neither is a second disk, and listing them
@@ -658,7 +665,14 @@ func scanLinuxMounts() ([]Mount, bool) {
 		if !okFS {
 			continue
 		}
-		found = append(found, Mount{Path: path, Total: fp(total), Used: fp(used), UsedPercent: usedPct})
+		var same *bool
+		if rootDisk != "" {
+			if d := blockDiskOfPath(path); d != "" {
+				v := d == rootDisk
+				same = &v
+			}
+		}
+		found = append(found, Mount{Path: path, Total: fp(total), Used: fp(used), UsedPercent: usedPct, SameDisk: same})
 		// A machine with hundreds of mounts (a Kubernetes node) must not be
 		// walked in full: every entry costs a statfs, which BLOCKS on a network
 		// filesystem whose server is away. This bounds the WORK, and it is not
@@ -673,6 +687,73 @@ func scanLinuxMounts() ([]Mount, bool) {
 		}
 	}
 	return found, true
+}
+
+// The whole disk the filesystem at path is on, as the kernel names it ("sda",
+// "nvme0n1", "vda"), or "" when that cannot be told. Two filesystems with the
+// same answer are partitions of one drive (Mount.SameDisk).
+func blockDiskOfPath(path string) string {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return ""
+	}
+	dev := uint64(st.Dev)
+	// The kernel's dev_t: twelve bits of major above eight of minor, and the
+	// rest of each above those.
+	major := (dev>>8)&0xfff | (dev>>32)&^0xfff
+	minor := dev&0xff | (dev>>12)&^0xff
+	return blockDiskName("/sys", major, minor)
+}
+
+// sysfs has a directory per block device, the partitions inside their disk's:
+// /sys/dev/block/8:15 leads to …/block/sda/sda15, and a partition is known by
+// the "partition" file in it. A mapped device (LVM, LUKS, a RAID array)
+// names what it stands on under slaves/, and is of a disk only when all of
+// those are of one; a volume spread over two drives is of neither, and so
+// is a partition of such an array (md0p1 of an md0 over two drives).
+//
+// Major 0 is no block device at all: an overlay, a btrfs subvolume, a
+// container's root. Nothing is said about those, and nothing is marked on a
+// machine whose own "/" is one.
+func blockDiskName(sysfs string, major, minor uint64) string {
+	if major == 0 {
+		return ""
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Join(sysfs, "dev", "block",
+		strconv.FormatUint(major, 10)+":"+strconv.FormatUint(minor, 10)))
+	if err != nil {
+		return ""
+	}
+	return blockDiskOfDir(dir, 0)
+}
+
+func blockDiskOfDir(dir string, depth int) string {
+	if depth >= 8 {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(dir, "partition")); err == nil {
+		return blockDiskOfDir(filepath.Dir(dir), depth+1)
+	}
+	under, err := os.ReadDir(filepath.Join(dir, "slaves"))
+	if err != nil || len(under) == 0 {
+		return filepath.Base(dir)
+	}
+	if len(under) > 16 {
+		return ""
+	}
+	disk := ""
+	for _, e := range under {
+		real, err := filepath.EvalSymlinks(filepath.Join(dir, "slaves", e.Name()))
+		if err != nil {
+			return ""
+		}
+		d := blockDiskOfDir(real, depth+1)
+		if d == "" || (disk != "" && d != disk) {
+			return ""
+		}
+		disk = d
+	}
+	return disk
 }
 
 // The kernel escapes space, tab, newline and backslash in mount fields as

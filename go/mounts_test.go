@@ -1,6 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -373,6 +377,7 @@ func TestMacMountHidden(t *testing.T) {
 // is mounted at /Volumes/Recovery.
 func TestMacInRootContainer(t *testing.T) {
 	const size = 494384795648.0 // the container, in bytes
+	const drift = 30 << 20      // how far one volume's figure stood from the others' on a MacBook
 	cases := []struct {
 		name            string
 		rootFS, rootDev string
@@ -388,6 +393,10 @@ func TestMacInRootContainer(t *testing.T) {
 		{"a name that only starts like a slice of this disk", "apfs", "/dev/disk3s1s1", "apfs", "disk3s5", size, false},
 		{"root not mounted from a snapshot", "apfs", "/dev/disk1s1", "apfs", "/dev/disk1s4", size, true},
 		{"a volume there with a size of its own", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s7", size / 4, false},
+		{"the Recovery volume, its figure 30 MiB under root's", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s3", size - drift, true},
+		{"the Recovery volume, its figure 30 MiB over root's", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s3", size + drift, true},
+		{"a volume there given all but a fiftieth of the disk", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s7", size * 0.98, false},
+		{"a volume there whose size could not be read", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s7", 0, false},
 		{"an external APFS disk", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk5s1", 2 * size, false},
 		{"an external APFS disk of the same size", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk5s1", size, false},
 		{"disk30 is not disk3", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk30s1", size, false},
@@ -422,8 +431,91 @@ func TestMacInRootContainer(t *testing.T) {
 
 // A root with a size of its own is told by a volume of its container that
 // answers with more; equal sizes then prove nothing.
+// A file is no disk; a directory, or a path that cannot be looked at, is left
+// to the rest of the scan.
+func TestMountOnFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "docker-init")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !mountOnFile(file) {
+		t.Errorf("mountOnFile(a file) = false, want true")
+	}
+	if mountOnFile(dir) {
+		t.Errorf("mountOnFile(a directory) = true, want false")
+	}
+	if mountOnFile(filepath.Join(dir, "gone")) {
+		t.Errorf("mountOnFile(a path that is not there) = true, want false")
+	}
+}
+
+// A volume of the startup container is on the startup disk at any size; a
+// disk of its own, or anything that is not APFS on both sides, is not.
+func TestMacSameContainer(t *testing.T) {
+	cases := []struct {
+		name            string
+		rootFS, rootDev string
+		fs, dev         string
+		want            bool
+	}{
+		{"a volume of the startup container", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s7", true},
+		{"a snapshot there, mounted by name", "apfs", "/dev/disk3s1s1", "apfs", "snap@/dev/disk3s5", true},
+		{"an external APFS disk", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk5s1", false},
+		{"an HFS+ disk", "apfs", "/dev/disk3s1s1", "hfs", "/dev/disk3s9", false},
+		{"an HFS+ startup disk", "hfs", "/dev/disk1s2", "hfs", "/dev/disk1s3", false},
+		{"a network share", "apfs", "/dev/disk3s1s1", "apfs", "//user@server/share", false},
+		{"root could not be read", "", "", "apfs", "/dev/disk3s3", false},
+	}
+	for _, c := range cases {
+		if got := macSameContainer(c.rootFS, c.rootDev, c.fs, c.dev); got != c.want {
+			t.Errorf("%s: macSameContainer = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The mark travels with its row through the fold and the cap, and is sent
+// under the name the relay and the page read.
+func TestCapMountsKeepsSameDisk(t *testing.T) {
+	yes, no := true, false
+	out := capMounts([]Mount{
+		{Path: "/boot/efi", UsedPercent: fp(6), SameDisk: &yes},
+		{Path: "/data", UsedPercent: fp(40), SameDisk: &no},
+		{Path: "/boot", UsedPercent: fp(25), SameDisk: &yes},
+		{Path: "/mnt/share", UsedPercent: fp(10)},
+	})
+	got := map[string]string{}
+	for _, m := range out {
+		switch {
+		case m.SameDisk == nil:
+			got[m.Path] = "unknown"
+		case *m.SameDisk:
+			got[m.Path] = "same"
+		default:
+			got[m.Path] = "other"
+		}
+	}
+	if len(out) != 4 || got["/boot"] != "same" || got["/boot/efi"] != "same" || got["/data"] != "other" || got["/mnt/share"] != "unknown" {
+		t.Fatalf("capMounts lost or moved the mark: %v", got)
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), `"same_disk":true`); n != 2 {
+		t.Errorf("want same_disk true for the two partitions, got %d in %s", n, b)
+	}
+	if n := strings.Count(string(b), `"same_disk":false`); n != 1 {
+		t.Errorf("want same_disk false for the other disk, got %d in %s", n, b)
+	}
+	if n := strings.Count(string(b), `"same_disk"`); n != 3 {
+		t.Errorf("a row that could not be told sends no same_disk: %s", b)
+	}
+}
+
 func TestMacRootSized(t *testing.T) {
 	const size = 494384795648.0
+	const drift = 30 << 20
 	cases := []struct {
 		name            string
 		rootFS, rootDev string
@@ -434,6 +526,8 @@ func TestMacRootSized(t *testing.T) {
 	}{
 		{"a system volume with the container's size", "apfs", "/dev/disk1s1", size / 2, "apfs", "/dev/disk1s4", size, true},
 		{"a volume as big as root", "apfs", "/dev/disk1s1", size / 2, "apfs", "/dev/disk1s5", size / 2, false},
+		{"the Update volume, its figure 30 MiB over root's", "apfs", "/dev/disk3s1s1", size - drift, "apfs", "/dev/disk3s4", size, false},
+		{"a volume a fiftieth bigger than root", "apfs", "/dev/disk1s1", size * 0.98, "apfs", "/dev/disk1s4", size, true},
 		{"a smaller volume", "apfs", "/dev/disk1s1", size, "apfs", "/dev/disk1s5", size / 2, false},
 		{"a bigger disk of its own", "apfs", "/dev/disk1s1", size / 2, "apfs", "/dev/disk5s1", size, false},
 		{"a bigger HFS+ disk", "apfs", "/dev/disk1s1", size / 2, "hfs", "/dev/disk4s2", size, false},

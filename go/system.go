@@ -299,11 +299,21 @@ type NIC struct {
 // the time it lands here; Used and UsedPercent are split for the same reason
 // the root fields are — the percentage's denominator excludes root-reserved
 // blocks and Total includes them, so one cannot be derived from the other.
+//
+// SameDisk says the filesystem is on the disk "/" is on: /boot and /boot/efi
+// beside a cloud machine's root, a /home partition of the one drive, a Mac
+// volume of the startup container. The Monitor card lists those under its
+// Disk tile and gives a tile of its own only to another disk (user
+// 2026-12-26: the boot partitions stood beside Disk on every machine as if
+// they were disks). Three answers: true, false (another disk: a Pi's
+// /boot/firmware on the SD card beside a root on NVMe), and left out when
+// it could not be told, where the page goes by the mount point.
 type Mount struct {
 	Path        string   `json:"path"`
 	Total       *float64 `json:"total,omitempty"`
 	Used        *float64 `json:"used,omitempty"`
 	UsedPercent *float64 `json:"used_percent,omitempty"`
+	SameDisk    *bool    `json:"same_disk,omitempty"`
 }
 
 // One frame's worth of samples, oldest first, laid on a fixed grid.

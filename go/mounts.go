@@ -44,6 +44,7 @@ package main
 // agent that ever pushes to it.
 
 import (
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -119,6 +120,15 @@ var realFsTypes = map[string]bool{
 	"ufs": true, "ffs": true,
 }
 
+// Whether a mount point is a single file rather than a directory. Container
+// runtimes mount files from the host's disk one at a time
+// (/usr/sbin/docker-init, /etc/hosts); such a mount is no disk of this
+// machine, and its tile read the HOST's disk under a program's name.
+func mountOnFile(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && !fi.IsDir()
+}
+
 // <sys/mount.h>'s MNT_RDONLY and MNT_DONTBROWSE, spelled out for the reason
 // system_darwin.go spells out MNT_NOWAIT: the syscall package does not export
 // them on darwin. Here rather than there so the rule below is tested on every
@@ -174,11 +184,24 @@ func macMountHidden(path string, flags uint32) bool {
 // instead of the container's. It can fill while the disk has room, which is a
 // fact the Disk tile does not show, so it keeps its tile.
 //
+// "The container's size" is not one number to the byte. The kernel keeps a
+// figure per mount and hands that out (getfsstat does not ask each volume
+// again), and the figures of one container drift apart by a little: on a
+// MacBook on 2026-12-26 every volume of disk3 said 120691733 blocks and the
+// Update volume said 120699413, 30 MiB more. So sizes within macSizeSlack of
+// each other count as the same (macSameSize).
+//
 // This is for the Monitor card only. The Storage view lists every volume
 // (scanMacMounts(false)): a walk from "/" does not enter another volume, so
 // one that is left out there cannot be looked into at all.
 func macInRootContainer(rootFS, rootDev string, rootSize float64, fs, dev string, size float64) bool {
-	if rootFS != "apfs" || fs != "apfs" || rootSize <= 0 || size != rootSize {
+	return macSameSize(size, rootSize) && macSameContainer(rootFS, rootDev, fs, dev)
+}
+
+// Whether a Mac volume is of the APFS container "/" is in: the same disk,
+// whatever size the volume answers with (Mount.SameDisk).
+func macSameContainer(rootFS, rootDev, fs, dev string) bool {
+	if rootFS != "apfs" || fs != "apfs" {
 		return false
 	}
 	c := macContainer(dev)
@@ -190,12 +213,34 @@ func macInRootContainer(rootFS, rootDev string, rootSize float64, fs, dev string
 // not the container's, and "the same size as /" stops meaning "the whole
 // container": two volumes given equal sizes would pass for one disk. With
 // such a root nothing is taken off the card (scanMacMounts).
+//
+// "More" is more than the drift between figures of one container
+// (macSameSize). Released in 2026.12.26.4 as any amount more, which the
+// Update volume's 30 MiB met on that MacBook: the rule stood down and the
+// Recovery volume kept its tile.
 func macRootSized(rootFS, rootDev string, rootSize float64, fs, dev string, size float64) bool {
-	if rootFS != "apfs" || fs != "apfs" || rootSize <= 0 || size <= rootSize {
+	if rootSize <= 0 || size <= rootSize || macSameSize(size, rootSize) {
 		return false
 	}
-	c := macContainer(dev)
-	return c != "" && c == macContainer(rootDev)
+	return macSameContainer(rootFS, rootDev, fs, dev)
+}
+
+// How far apart two sizes may be and still be one container's: a hundredth.
+// The drift seen is 30 MiB in 460 GB; a volume given a size of its own that
+// is within a hundredth of the whole disk fills when the disk does.
+const macSizeSlack = 0.01
+
+// Whether two sizes are the same container's size, give or take the drift
+// between the kernel's figures. Never for a size that could not be read.
+func macSameSize(a, b float64) bool {
+	if a <= 0 || b <= 0 {
+		return false
+	}
+	big, small := a, b
+	if small > big {
+		big, small = small, big
+	}
+	return big-small <= big*macSizeSlack
 }
 
 // The container of an APFS volume's device node: /dev/disk3s5 and
