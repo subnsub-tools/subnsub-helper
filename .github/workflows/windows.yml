@@ -77,8 +77,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: go vet ./...
 
+      # Some tests cut a second of measuring to a tenth or less, and a runner
+      # that is busy fits nothing in it: those times are given three times
+      # over (go/slow_test.go).
       - name: Test
         if: ${{ !cancelled() }}
+        env:
+          HELPER_TEST_SLOW: '3'
         run: go test ./...
 
       - name: Smoke

@@ -1208,24 +1208,32 @@ func (f *fetchRun) view() fetchView {
 func (f *fetchRun) run(ctx context.Context) {
 	st, why := f.work(ctx)
 	f.mu.Lock()
-	if f.stop {
-		st, why = "stopped", ""
+	// Given up for good while it ran: the part it stopped at goes, and goes
+	// before the job is said to be over, so whoever reads that it has stopped
+	// finds the part gone. The job still counts as running while the part is
+	// removed, so a word that comes at any moment of its run is heard here,
+	// in the same hold of the lock as the state that ends it; one that comes
+	// later finds the job over.
+	for {
+		if f.stop {
+			st, why = "stopped", ""
+		}
+		if !f.drop || f.rec.Tree == nil || st == "done" || f.rec.Tree.PK == "" {
+			break
+		}
+		dropDir, dropK := f.rec.Tree.PD, f.rec.Tree.PK
+		f.rec.Tree.PD, f.rec.Tree.PK = "", ""
+		f.mu.Unlock()
+		filesPutDiscard(dropDir, dropK)
+		f.mu.Lock()
+	}
+	if f.drop && f.rec.Tree != nil && st != "done" {
+		f.rec.Tree.PD, f.rec.Tree.PK = "", ""
 	}
 	f.rec.St, f.rec.Err, f.rec.End, f.rec.Node = st, why, time.Now().Unix(), ""
 	f.cancel = nil
-	// Given up for good while it ran: the part it stopped at goes. Taken
-	// here, with the state that ends it, so a word that came at any moment
-	// of its run is heard; one that comes later finds the job over.
-	dropDir, dropK := "", ""
-	if f.drop && f.rec.Tree != nil && st != "done" {
-		dropDir, dropK = f.rec.Tree.PD, f.rec.Tree.PK
-		f.rec.Tree.PD, f.rec.Tree.PK = "", ""
-	}
 	f.drop = false
 	f.mu.Unlock()
-	if dropK != "" {
-		filesPutDiscard(dropDir, dropK)
-	}
 	if why != "" {
 		warnf("files: a fetch from another computer ended: %s", why)
 	}

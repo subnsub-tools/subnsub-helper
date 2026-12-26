@@ -605,6 +605,20 @@ func approvalsAnswer(dir, id, what string) string {
 		}
 		return "failed"
 	}
+	// The hook that takes an answer removes its question, then the answer. One
+	// that did both between the look at the question above and the making of
+	// this file left room that is no room: a second answer would be taken down
+	// as given, and its file left for nobody. So the question is looked for
+	// again while the file is still empty, which the hook takes for no answer
+	// yet: with the question gone, this is not one.
+	if _, err := os.Stat(filepath.Join(dir, id+".req")); err != nil {
+		f.Close()
+		os.Remove(ans)
+		if os.IsNotExist(err) {
+			return "not-found"
+		}
+		return "failed"
+	}
 	_, werr := f.WriteString(what + "\n")
 	if cerr := f.Close(); werr != nil || cerr != nil {
 		os.Remove(ans)
