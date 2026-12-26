@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -633,7 +634,11 @@ func TestPrimaryNamesRound(t *testing.T) {
 	if json.Unmarshal(raw, &st) != nil || st.Seen[self] != "ns t.ts.net" {
 		t.Fatalf("the record: %s", raw)
 	}
-	if info, err := os.Stat(primaryPath(namesFile)); err != nil || info.Mode().Perm()&0o077 != 0 {
+	// Windows has no such bits: there a file that can be written always reads as open to all, and
+	// who may read it is the folder's own list
+	if info, err := os.Stat(primaryPath(namesFile)); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("the record is this user's alone: %v", info.Mode())
 	}
 	// the name is written to the machine itself, which still says the one it came with
