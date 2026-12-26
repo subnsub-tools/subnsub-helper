@@ -7,8 +7,9 @@ package main
 // The list the primary keeps (shelf_list.go) was reached by its members
 // alone, helper to helper. This opens it for reading to a key on the
 // allowlist: a browser or an app the owner approved, over the same roads and
-// by the same gate as the rest of what such a key is shown. Nothing is
-// written here: what a device adds to the Shelf is not this door's.
+// by the same gate as the rest of what such a key is shown. What such a
+// device adds to the Shelf or takes off it comes by the same door, as POSTs
+// (shelf_put.go).
 //
 //	GET /v1/shelf/list            every item: [id, when it leaves, picture kept, text kept, when its card last changed]; the removals
 //	GET /v1/shelf/item?id=        one item, its card as out wrote it
@@ -51,6 +52,19 @@ func shelfHas(id string) bool {
 func (h *directHandler) shelfDoor(w http.ResponseWriter, r *http.Request) {
 	if !peerListed(r) {
 		h.refuse(w, http.StatusForbidden, "not-allowed")
+		return
+	}
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case shelfDoorFile:
+			h.shelfPutPiece(w, r)
+		case shelfDoorAdd:
+			h.shelfPutAdd(w, r)
+		case shelfDoorRemove:
+			h.shelfPutRemove(w, r)
+		default:
+			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
+		}
 		return
 	}
 	if r.Method != http.MethodGet {

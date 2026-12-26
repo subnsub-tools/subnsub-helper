@@ -366,3 +366,82 @@ func TestMacMountHidden(t *testing.T) {
 		}
 	}
 }
+
+// A volume of the startup disk's own container is the Disk tile again; a disk
+// of its own is not, and neither is a volume with a size of its own. Device
+// names as getfsstat gives them on an Apple-silicon Mac whose Recovery volume
+// is mounted at /Volumes/Recovery.
+func TestMacInRootContainer(t *testing.T) {
+	const size = 494384795648.0 // the container, in bytes
+	cases := []struct {
+		name            string
+		rootFS, rootDev string
+		fs, dev         string
+		size            float64
+		want            bool
+	}{
+		{"the Recovery volume", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s3", size, true},
+		{"a second volume on the internal disk", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s7", size, true},
+		{"a snapshot of a volume there", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s5s1", size, true},
+		{"a snapshot there, mounted by name", "apfs", "/dev/disk3s1s1", "apfs", "com.apple.TimeMachine.2026-12-26-091500.local@/dev/disk3s5", size, true},
+		{"a snapshot on another disk, named after a slice of this one", "apfs", "/dev/disk3s1s1", "apfs", "disk3s5@/dev/disk5s1", size, false},
+		{"a name that only starts like a slice of this disk", "apfs", "/dev/disk3s1s1", "apfs", "disk3s5", size, false},
+		{"root not mounted from a snapshot", "apfs", "/dev/disk1s1", "apfs", "/dev/disk1s4", size, true},
+		{"a volume there with a size of its own", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3s7", size / 4, false},
+		{"an external APFS disk", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk5s1", 2 * size, false},
+		{"an external APFS disk of the same size", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk5s1", size, false},
+		{"disk30 is not disk3", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk30s1", size, false},
+		{"an HFS+ disk", "apfs", "/dev/disk3s1s1", "hfs", "/dev/disk4s2", size, false},
+		{"two HFS+ partitions of one disk", "hfs", "/dev/disk1s2", "hfs", "/dev/disk1s3", size, false},
+		{"a disk image, not a slice", "apfs", "/dev/disk3s1s1", "apfs", "/dev/disk3", size, false},
+		{"a network share", "apfs", "/dev/disk3s1s1", "apfs", "//user@server/share", size, false},
+		{"no device name", "apfs", "/dev/disk3s1s1", "apfs", "", size, false},
+		{"root could not be read", "", "", "apfs", "/dev/disk3s3", size, false},
+	}
+	for _, c := range cases {
+		rootSize := size
+		if c.rootDev == "" {
+			rootSize = 0
+		}
+		if got := macInRootContainer(c.rootFS, c.rootDev, rootSize, c.fs, c.dev, c.size); got != c.want {
+			t.Errorf("%s: macInRootContainer(%q, %q, …, %q, %q) = %v, want %v", c.name, c.rootFS, c.rootDev, c.fs, c.dev, got, c.want)
+		}
+	}
+	for in, want := range map[string]string{
+		"/dev/disk3s5": "disk3", "/dev/disk3s1s1": "disk3", "/dev/disk12s2": "disk12",
+		"snap@/dev/disk3s5": "disk3", "a@b@/dev/disk7s1": "disk7", "disk3s5@/dev/disk5s1": "disk5",
+		"disk3s5": "", "/dev/disk3": "", "/dev/disks1": "", "/dev/disk3x1": "", "/dev/disk3s": "",
+		"/dev/disk3s5x": "", "/dev/disk3s5-bak": "", "/dev/disk3s1s": "", "snap@/dev/disk3": "",
+		"/dev/sda1": "", "//user@server/share": "", "": "",
+	} {
+		if got := macContainer(in); got != want {
+			t.Errorf("macContainer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A root with a size of its own is told by a volume of its container that
+// answers with more; equal sizes then prove nothing.
+func TestMacRootSized(t *testing.T) {
+	const size = 494384795648.0
+	cases := []struct {
+		name            string
+		rootFS, rootDev string
+		rootSize        float64
+		fs, dev         string
+		size            float64
+		want            bool
+	}{
+		{"a system volume with the container's size", "apfs", "/dev/disk1s1", size / 2, "apfs", "/dev/disk1s4", size, true},
+		{"a volume as big as root", "apfs", "/dev/disk1s1", size / 2, "apfs", "/dev/disk1s5", size / 2, false},
+		{"a smaller volume", "apfs", "/dev/disk1s1", size, "apfs", "/dev/disk1s5", size / 2, false},
+		{"a bigger disk of its own", "apfs", "/dev/disk1s1", size / 2, "apfs", "/dev/disk5s1", size, false},
+		{"a bigger HFS+ disk", "apfs", "/dev/disk1s1", size / 2, "hfs", "/dev/disk4s2", size, false},
+		{"root could not be read", "", "", 0, "apfs", "/dev/disk1s4", size, false},
+	}
+	for _, c := range cases {
+		if got := macRootSized(c.rootFS, c.rootDev, c.rootSize, c.fs, c.dev, c.size); got != c.want {
+			t.Errorf("%s: macRootSized = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

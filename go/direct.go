@@ -762,6 +762,10 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			strings.HasPrefix(r.URL.Path, shelfPrefix) || r.URL.Path == settingsPath) {
 			break
 		}
+		// What an approved device adds to the Shelf or takes off it (shelf_put.go).
+		if r.Method == http.MethodPost && (r.URL.Path == shelfDoorFile || r.URL.Path == shelfDoorAdd || r.URL.Path == shelfDoorRemove) {
+			break
+		}
 		if r.Method != http.MethodGet {
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 			return

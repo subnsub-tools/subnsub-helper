@@ -768,7 +768,8 @@ func tailnetInnerOK(p string) bool {
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done",
 		"/v1/tailnet", "/v1/tsping", "/v1/roadpath", "/v1/logins", "/v1/perms",
 		"/v1/firewall", "/v1/firewall/check", "/v1/cloud",
-		"/v1/phone", "/v1/phone/sms", "/v1/phone/screencap":
+		"/v1/phone", "/v1/phone/sms", "/v1/phone/screencap",
+		shelfDoorList, shelfDoorItem, shelfDoorBlob, shelfDoorFile, shelfDoorAdd, shelfDoorRemove:
 		return true
 	}
 	// The Speed tab's end of a measurement (speed.go).

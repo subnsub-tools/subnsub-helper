@@ -6,7 +6,7 @@ import (
 )
 
 func storageVolumes() []storageVolume {
-	ms, _ := scanMacMounts()
+	ms, _ := scanMacMounts(false)
 	return storageVolumesFrom("/", ms)
 }
 

@@ -156,6 +156,86 @@ func macMountHidden(path string, flags uint32) bool {
 	return flags&macMntRdonly != 0 && flags&macMntDontBrowse != 0
 }
 
+// Whether a Mac volume is one more name for the startup disk: an APFS volume in
+// the container "/" is in, with the container's size as its own. The system
+// mounts some of these outside /System/ and writable, so macMountHidden lets
+// them through: the Recovery volume at /Volumes/Recovery on some Macs, or a
+// second volume somebody added to the internal disk. statfs answers for each
+// with the container's size and free space, so its tile read the Disk tile's
+// figures to the byte, a second time, under another name.
+//
+// The container is told by the device node: an APFS container is a disk of
+// its own (disk3), its volumes are that disk's slices (disk3s3) and a
+// snapshot is a slice of a slice (disk3s1s1, which is what "/" is mounted
+// from). Two partitions of one physical disk never meet this rule, because
+// neither is mounted from an APFS volume of the same container.
+//
+// A volume given a size of its own (diskutil's -quota) answers with that size
+// instead of the container's. It can fill while the disk has room, which is a
+// fact the Disk tile does not show, so it keeps its tile.
+//
+// This is for the Monitor card only. The Storage view lists every volume
+// (scanMacMounts(false)): a walk from "/" does not enter another volume, so
+// one that is left out there cannot be looked into at all.
+func macInRootContainer(rootFS, rootDev string, rootSize float64, fs, dev string, size float64) bool {
+	if rootFS != "apfs" || fs != "apfs" || rootSize <= 0 || size != rootSize {
+		return false
+	}
+	c := macContainer(dev)
+	return c != "" && c == macContainer(rootDev)
+}
+
+// Whether a volume shows that "/" has a size of its own: it is in the same
+// container and answers with more than "/" does. The size "/" gives is then
+// not the container's, and "the same size as /" stops meaning "the whole
+// container": two volumes given equal sizes would pass for one disk. With
+// such a root nothing is taken off the card (scanMacMounts).
+func macRootSized(rootFS, rootDev string, rootSize float64, fs, dev string, size float64) bool {
+	if rootFS != "apfs" || fs != "apfs" || rootSize <= 0 || size <= rootSize {
+		return false
+	}
+	c := macContainer(dev)
+	return c != "" && c == macContainer(rootDev)
+}
+
+// The container of an APFS volume's device node: /dev/disk3s5 and
+// /dev/disk3s1s1 are both of disk3. A snapshot mounted by name is
+// "<snapshot>@/dev/disk3s5", and is of disk3 as well. "" for anything else:
+// the name has to be /dev/disk, digits, and one or more slices to its end, so
+// "disk3s5@/dev/disk5s1" (a snapshot on disk5 that somebody named after a
+// slice of disk3) is of disk5, and "/dev/disk3" alone, the container, is not
+// a volume of it.
+func macContainer(dev string) string {
+	if i := strings.LastIndex(dev, "@/dev/"); i >= 0 {
+		dev = dev[i+1:]
+	}
+	name, ok := strings.CutPrefix(dev, "/dev/disk")
+	if !ok {
+		return ""
+	}
+	end := 0
+	for end < len(name) && name[end] >= '0' && name[end] <= '9' {
+		end++
+	}
+	if end == 0 || end == len(name) {
+		return ""
+	}
+	for i := end; i < len(name); {
+		if name[i] != 's' {
+			return ""
+		}
+		j := i + 1
+		for j < len(name) && name[j] >= '0' && name[j] <= '9' {
+			j++
+		}
+		if j == i+1 {
+			return ""
+		}
+		i = j
+	}
+	return "disk" + name[:end]
+}
+
 // Fold one mount point down to the disk it describes. Returns "" for anything
 // that should not be sent at all — the root (which has its own fields), a
 // relative path, an empty one.

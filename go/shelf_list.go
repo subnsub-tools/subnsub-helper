@@ -283,8 +283,25 @@ func shelfSweepLocked() {
 		warnf("shelf list: could not note what is past its time: %v", err)
 		return
 	}
+	// What a device put there through the door (shelf_put.go) may never
+	// have been on a Mac, so no Mac sees it leave and takes its bytes down
+	// as the Macs do for their own: they are taken down here. Not under
+	// this lock: what is hosted has its own.
+	var down []string
 	for _, id := range old {
+		if m := shelfState.items[id]; m != nil && m.From == shelfPutFrom {
+			down = append(down, id)
+		}
 		shelfDeleteLocked(id)
+	}
+	if len(down) > 0 {
+		go func() {
+			for _, id := range down {
+				if !hostDrop(id) {
+					warnf("shelf list: could not take down the bytes of %s, past its time", id)
+				}
+			}
+		}()
 	}
 }
 
@@ -438,6 +455,10 @@ func shelfPutItem(id string, expires float64, raw []byte, from string) string {
 	if !shelfLoadLocked() {
 		return "failed"
 	}
+	return shelfPutItemLocked(id, expires, raw, from)
+}
+
+func shelfPutItemLocked(id string, expires float64, raw []byte, from string) string {
 	if _, g := shelfState.gone[id]; g || expires <= float64(time.Now().Unix()) {
 		return "gone"
 	}
@@ -473,6 +494,10 @@ func shelfPutBlob(id, what string, b []byte) string {
 	if !shelfLoadLocked() {
 		return "failed"
 	}
+	return shelfPutBlobLocked(id, what, b)
+}
+
+func shelfPutBlobLocked(id, what string, b []byte) string {
 	m, ok := shelfState.items[id]
 	if !ok {
 		if _, g := shelfState.gone[id]; g {
@@ -508,6 +533,78 @@ func shelfPutBlob(id, what string, b []byte) string {
 		return "failed"
 	}
 	return ""
+}
+
+// shelfAdd keeps a new item whole, its card with its small picture or its
+// text, so that nobody reading the list sees the one without the other (a
+// Mac takes a card it finds without a picture as it is). For what a device
+// adds through the door (shelf_put.go); "exists" for one that is here.
+func shelfAdd(id string, expires float64, card []byte, what string, blob []byte, from string) string {
+	if !harchIDRE.MatchString(id) || math.IsNaN(expires) || math.IsInf(expires, 0) || expires <= 0 ||
+		len(card) == 0 || len(card) > shelfItemMax || card[0] != '{' || !json.Valid(card) ||
+		(len(blob) > 0 && (shelfBlobLimit(what) == 0 || int64(len(blob)) > shelfBlobLimit(what))) {
+		return "bad-args"
+	}
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	// The role may have ended while the request was read: the list goes
+	// with it (shelfWipe, under this lock), and is not begun again here.
+	if hostOff() || !primaryIsPrimary() {
+		return "not-primary"
+	}
+	if !shelfLoadLocked() {
+		return "failed"
+	}
+	shelfSweepLocked()
+	if _, ok := shelfState.items[id]; ok {
+		return "exists"
+	}
+	if code := shelfPutItemLocked(id, expires, card, from); code != "" {
+		return code
+	}
+	if len(blob) > 0 {
+		if code := shelfPutBlobLocked(id, what, blob); code != "" {
+			shelfDeleteLocked(id)
+			return code
+		}
+	}
+	return ""
+}
+
+// shelfKnown says why an id is not one to add: "exists" on the Shelf now,
+// "gone" removed from it; "" for neither.
+func shelfKnown(id string) string {
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	if !shelfLoadLocked() {
+		return "failed"
+	}
+	shelfSweepLocked()
+	if _, ok := shelfState.items[id]; ok {
+		return "exists"
+	}
+	if _, ok := shelfState.gone[id]; ok {
+		return "gone"
+	}
+	return ""
+}
+
+// shelfOnList is those of ids that are on the Shelf now, each once.
+func shelfOnList(ids []string) []string {
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	if !shelfLoadLocked() {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if _, ok := shelfState.items[id]; ok && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func shelfOpenBlob(id, what string) harchAnswer {
@@ -574,6 +671,8 @@ func shelfWipe() {
 		}
 	}
 	shelfState.loaded = false
+	// The pieces a device was sending waited in that folder (shelf_put.go).
+	shelfPartsForget()
 }
 
 // shelfHolding: a list is kept here, and this machine is no primary.

@@ -307,10 +307,16 @@ func macRoot(s *System) {
 // update its statistics first, which is a blocking round trip per network
 // mount. Cached figures a moment old are the right trade for a collector that
 // runs every second.
-func macMounts(s *System) { fillMounts(s, scanMacMounts) }
+func macMounts(s *System) {
+	fillMounts(s, func() ([]Mount, bool) { return scanMacMounts(true) })
+}
 
 // The bool is "could the mount table be read at all" — see fillMounts.
-func scanMacMounts() ([]Mount, bool) {
+//
+// card: the list is for the Monitor card, where a volume that only repeats
+// the Disk tile is left out (macInRootContainer). The Storage view asks with
+// false and gets every volume, as before.
+func scanMacMounts(card bool) ([]Mount, bool) {
 	n, err := syscall.Getfsstat(nil, mntNoWait)
 	if err != nil {
 		return nil, false
@@ -327,6 +333,27 @@ func scanMacMounts() ([]Mount, bool) {
 	if err != nil || n <= 0 {
 		return nil, false
 	}
+	// "/" first: a volume that shares its container is told by it, wherever
+	// the two stand in the table (macInRootContainer). A root with a size of
+	// its own tells nothing (macRootSized), so nothing is left out then.
+	var rootFS, rootDev string
+	var rootSize float64
+	if card {
+		for i := 0; i < n && i < len(buf); i++ {
+			if cstr(buf[i].Mntonname[:]) == "/" {
+				rootFS, rootDev = cstr(buf[i].Fstypename[:]), cstr(buf[i].Mntfromname[:])
+				rootSize = float64(buf[i].Blocks) * fsBlockSize(&buf[i])
+				break
+			}
+		}
+		for i := 0; i < n && i < len(buf); i++ {
+			st := &buf[i]
+			if macRootSized(rootFS, rootDev, rootSize, cstr(st.Fstypename[:]), cstr(st.Mntfromname[:]), float64(st.Blocks)*fsBlockSize(st)) {
+				rootSize = 0
+				break
+			}
+		}
+	}
 	var found []Mount
 	seenDev := make(map[string]bool, 8)
 	for i := 0; i < n && i < len(buf); i++ {
@@ -335,6 +362,9 @@ func scanMacMounts() ([]Mount, bool) {
 		fstype := cstr(st.Fstypename[:])
 		dev := cstr(st.Mntfromname[:])
 		if path == "/" || !realFsTypes[fstype] || dev == "" || seenDev[dev] || macMountHidden(path, st.Flags) {
+			continue
+		}
+		if card && macInRootContainer(rootFS, rootDev, rootSize, fstype, dev, float64(st.Blocks)*fsBlockSize(st)) {
 			continue
 		}
 		seenDev[dev] = true
