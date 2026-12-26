@@ -151,8 +151,10 @@ type meshPeersAnswer struct {
 	On      bool      `json:"on"`
 	Serving bool      `json:"serving"`
 	Carry   bool      `json:"carry"`
-	Tunnel  bool      `json:"tunnel"`
-	Version string    `json:"version"`
+	// This helper uses no UDP (udp.go).
+	UDPOff  bool   `json:"udp_off,omitempty"`
+	Tunnel  bool   `json:"tunnel"`
+	Version string `json:"version"`
 	// MON_MESH=off where this view was made: the running helper's, when it
 	// answered.
 	Off bool `json:"off,omitempty"`
@@ -165,7 +167,7 @@ type meshPeersAnswer struct {
 func meshLocalView() meshPeersAnswer {
 	out := meshPeersAnswer{
 		OK: true, Self: meshWho{Agent: agentID(), Name: agentLabel()}, Peers: []meshWho{},
-		On: meshOn(), Serving: meshServing(), Carry: meshCarrying(),
+		On: meshOn(), Serving: meshServing(), Carry: meshCarrying(), UDPOff: udpOff(),
 		Tunnel: directAddress() != "", Version: helperVersion,
 		Off: meshOff(),
 		Net: netViewNow(),
@@ -557,6 +559,9 @@ func runPeersCLI(args []string) int {
 	default:
 		fmt.Printf("ports here, for the computers below: %s (given while the console is on)\n", onOff(view.Serving))
 		fmt.Printf("carrying for other computers: %s ('subnsub-helper carry on' or 'off')\n", onOff(view.Carry))
+	}
+	if view.UDPOff {
+		fmt.Println("UDP: off; everything this helper sends goes through the relay, over TCP ('subnsub-helper udp on')")
 	}
 	if view.On && view.Net.Print != "" {
 		switch {

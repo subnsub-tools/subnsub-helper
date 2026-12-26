@@ -645,6 +645,9 @@ func runMeshKey(c consoleCmd) consoleResult {
 		// Whether a port would be given here now, and whether this machine
 		// carries for others: the page shows a rule that a switch holds back.
 		"serving": meshServing(), "carry": meshCarrying(),
+		// This helper uses no UDP: what it sends goes through the relay
+		// (udp.go).
+		"udp_off": udpOff(),
 		// The owner's signed network as held here (net.go): the number of the
 		// policy in force, 0 for none, and whether it counts this computer in.
 		"net": netViewNow(),

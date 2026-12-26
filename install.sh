@@ -455,6 +455,7 @@ uninstall_one() {
           "$HOME/.config/$NAME/mesh-peers" "$HOME/.config/$NAME/mesh-peers.new" \
           "$HOME/.config/$NAME/mesh-seed" "$HOME/.config/$NAME/mesh-seed.new" \
           "$HOME/.config/$NAME/mesh-carry" "$HOME/.config/$NAME/mesh.sock" \
+          "$HOME/.config/$NAME/udp-off" \
           "$HOME/.config/$NAME/mesh-net" "$HOME/.config/$NAME/mesh-net.new" \
           "$HOME/.config/$NAME/net-join" "$HOME/.config/$NAME/net-join.new" \
           "$HOME/.config/$NAME/join-seed" "$HOME/.config/$NAME/join-seed.new" \

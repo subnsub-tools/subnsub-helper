@@ -287,7 +287,7 @@ if ($Uninstall) {
                      'tailcat.key', 'tailcat.region', 'tailcat.region.new', 'tailcat.psk', 'tailcat.psk.new',
                      'address', 'address.new', 'probes-state.json', 'probes-state.json.new',
                      'probes.key', 'probes.key.new', 'update-github-down', 'access-asked',
-                     'mesh-peers', 'mesh-peers.new', 'mesh-seed', 'mesh-seed.new', 'mesh-carry', 'mesh.sock',
+                     'mesh-peers', 'mesh-peers.new', 'mesh-seed', 'mesh-seed.new', 'mesh-carry', 'mesh.sock', 'udp-off',
                      'mesh-net', 'mesh-net.new', 'net-join', 'net-join.new', 'metrics.sock',
                      'pairing', 'pairing.new', 'clones', 'clones.new', 'clone-access', 'clone-access.new',
                      'primary-sign', 'primary-seed', 'primary-roster', 'primary-roster.new',

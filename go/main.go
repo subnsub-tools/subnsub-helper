@@ -70,6 +70,8 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
                                          reads and searches the files on another of your computers
                                          (--root DIR: the folder its paths start from; --via and --direct as for nc)
   subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
+  subnsub-helper udp [on|off]           show or set whether this helper uses UDP; off sends everything through the relay,
+                                         over TCP (for a machine whose network holds its UDP back)
   subnsub-helper measure [on|off|auto]  show or set whether this machine measures the roads to your other computers
   subnsub-helper links                  the score of the road to each of your other computers, from what was measured
   subnsub-helper firewall               print what the Security page reads of this computer's firewall and listening ports
@@ -224,6 +226,9 @@ the message text travels: no transcript file, no paths, no tool plumbing.
 `
 
 func main() {
+	// Whether this process uses UDP is settled before anything in it could
+	// start a tunnel (udp.go).
+	udpApply()
 	// Started by an update in place of the old binary: the sockets that image
 	// left open are nobody's now, and are closed before anything here opens
 	// one (fdseal_unix.go).
@@ -349,6 +354,9 @@ func main() {
 		// No child, and no update put in this process's place, inherits a
 		// descriptor a library opened without close-on-exec (fdseal_unix.go).
 		go sealFDsLoop()
+		// The switch for UDP is taken at start: turned, this starts again
+		// (udp.go).
+		go udpWatch()
 		// A router with no service manager learns to start this at boot
 		// (autostart.go). Every daemon start, so an auto-update carries it.
 		startAutostart()
@@ -739,6 +747,9 @@ func main() {
 
 	case "carry":
 		os.Exit(runCarryCLI(args[1:]))
+
+	case "udp":
+		os.Exit(runUDPCLI(args[1:]))
 
 	case "measure":
 		os.Exit(runMeasureCLI(args[1:]))
