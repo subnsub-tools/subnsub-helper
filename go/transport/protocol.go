@@ -281,6 +281,10 @@ const (
 	// computers while its switch says to, keeps a score for each, and
 	// answers mesh-quality with them (main package, mesh_probe.go).
 	CapMeshQuality = "mesh-quality"
+	// CapMeshUDP: this helper takes "mesh-udp", the page's press of the
+	// switch for whether its connections use UDP, and says how that switch
+	// stands in its answer to mesh-key (main package, udp.go).
+	CapMeshUDP = "mesh-udp"
 	// CapPrimary: this machine coordinates the owner's helpers — it holds
 	// the primary signing key and signs the limited set of kinds members
 	// accept from it (main package, primary.go).

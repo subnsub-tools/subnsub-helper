@@ -20,6 +20,8 @@ func udpClean(t *testing.T) {
 		os.Unsetenv(udpEnvVar)
 		udpWant.Store(false)
 		udpIsOff.Store(false)
+		udpTheirs.Store(false)
+		udpAnswering.Store(0)
 	}
 	clear()
 	t.Cleanup(clear)
@@ -229,5 +231,98 @@ func TestUDPCLI(t *testing.T) {
 	}
 	if rc := runUDPCLI([]string{"on"}); rc != 0 || udpSwitchOff() {
 		t.Fatalf("on: %d, file %v", rc, udpSwitchOff())
+	}
+}
+
+// The page's press: a command under the pinned key writes the file the
+// command line writes, and is refused where the environment holds UDP off.
+func TestMeshUDPCommand(t *testing.T) {
+	f := newMeshFixture(t)
+	udpClean(t)
+	udpApply()
+	if res := f.command(t, "mesh-udp", "", "sideways"); res.Code == 0 || res.Error != "bad-args" {
+		t.Fatalf("a word that is neither: %d %q", res.Code, res.Error)
+	}
+	res := f.command(t, "mesh-udp", "", "off")
+	if res.Code != 0 || res.Out != `{"udp_off":true}` || !udpSwitchOff() {
+		t.Fatalf("off: %d %q %q, file %v", res.Code, res.Error, res.Out, udpSwitchOff())
+	}
+	if !udpTurned() {
+		t.Fatal("the running helper has nothing to start again for")
+	}
+	res = f.command(t, "mesh-udp", "", "on")
+	if res.Code != 0 || res.Out != `{"udp_off":false}` || udpSwitchOff() {
+		t.Fatalf("on: %d %q %q, file %v", res.Code, res.Error, res.Out, udpSwitchOff())
+	}
+	// Held off by the environment this process started with: no file turns
+	// it on, and the page is told so; off is still taken.
+	os.Setenv(udpEnvVar, "off")
+	udpApply()
+	if res := f.command(t, "mesh-udp", "", "on"); res.Code == 0 || res.Error != "held" {
+		t.Fatalf("on under MON_UDP=off: %d %q", res.Code, res.Error)
+	}
+	if res := f.command(t, "mesh-udp", "", "off"); res.Code != 0 || !udpSwitchOff() {
+		t.Fatalf("off under MON_UDP=off: %d %q", res.Code, res.Error)
+	}
+	os.Unsetenv(udpEnvVar)
+	// By somebody else's variable: the same. What this helper set under
+	// MON_UDP is taken back first, so that the variable set next is not its
+	// own.
+	if err := setUDP(true); err != nil {
+		t.Fatal(err)
+	}
+	udpApply()
+	if udpOff() || os.Getenv(udpMarkEnv) != "" {
+		t.Fatalf("not taken back: off=%v mark=%q", udpOff(), os.Getenv(udpMarkEnv))
+	}
+	envknob.Setenv(udpKnob, "true")
+	udpApply()
+	if res := f.command(t, "mesh-udp", "", "on"); res.Code == 0 || res.Error != "held" {
+		t.Fatalf("on under another's variable: %d %q", res.Code, res.Error)
+	}
+	// And where the file said off at start as well: on would take the file
+	// away and leave UDP off all the same.
+	if err := setUDP(false); err != nil {
+		t.Fatal(err)
+	}
+	udpApply()
+	if res := f.command(t, "mesh-udp", "", "on"); res.Code == 0 || res.Error != "held" || !udpSwitchOff() {
+		t.Fatalf("on under another's variable with the file off: %d %q, file %v", res.Code, res.Error, udpSwitchOff())
+	}
+	// Not without a pinned key's network on this machine.
+	t.Setenv(meshEnvVar, "off")
+	if res := f.command(t, "mesh-udp", "", "off"); res.Code == 0 || res.Error != "unsupported" {
+		t.Fatalf("with the network closed here: %d %q", res.Code, res.Error)
+	}
+}
+
+// The page's press is answered before the helper starts again: the watcher
+// that finds the switch turned waits out the time the answer is given.
+func TestUDPWatchLetsThePagesAnswerBack(t *testing.T) {
+	f := newMeshFixture(t)
+	udpClean(t)
+	if err := os.MkdirAll(filepath.Dir(meshPath(udpOffFile)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	udpApply()
+	restarts := make(chan time.Time, 8)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		udpWatchLoop(stop, 5*time.Millisecond, time.Hour, func() { restarts <- time.Now() })
+	}()
+	defer func() { close(stop); <-done }()
+
+	asked := time.Now()
+	if res := f.command(t, "mesh-udp", "", "off"); res.Code != 0 {
+		t.Fatalf("off: %d %q", res.Code, res.Error)
+	}
+	select {
+	case at := <-restarts:
+		if d := at.Sub(asked); d < udpAnswerTime-200*time.Millisecond {
+			t.Fatalf("started again %v after the press, before the answer had its time", d)
+		}
+	case <-time.After(udpAnswerTime + 5*time.Second):
+		t.Fatal("did not start again after the page's press")
 	}
 }

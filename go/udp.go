@@ -35,6 +35,17 @@ package main
 // inside that (mesh_stream.go). A relay passes on ciphertext addressed by a
 // public key, whoever runs it.
 //
+// THE PAGE MAY TURN IT TOO. "mesh-udp" with "on" or "off" is the owner's press
+// on the Security page: a command under a pinned key, from the tunnel alone
+// and never under a delegated key (console.go), that writes the same file
+// the command line does. The console's switch and carrying's are a machine's
+// own word on what a page may ask of it, and are turned at the machine alone;
+// this one decides only which road the packets take, so the page that may
+// already change who reaches this machine may turn it. The answer goes back
+// before the helper starts again, and the tunnel the page speaks through
+// comes back whichever way the switch was turned, through the relay where
+// not straight: a page that turned it off can always turn it on again.
+//
 // IT IS TAKEN AT START AND AT NO OTHER TIME. The library chooses its sockets
 // when a tunnel starts, and its own switch is not one to turn under running
 // goroutines (envknob.Setenv says so). The long-running helper therefore
@@ -88,6 +99,12 @@ var (
 	// Whether this process uses no UDP: the switch, or the library's
 	// variable as somebody else set it.
 	udpIsOff atomic.Bool
+	// The library's variable was in the environment this process started
+	// with, and not by this helper's doing: no file turns UDP on here.
+	udpTheirs atomic.Bool
+	// Until when (Unix nanoseconds) the helper does not start again: the
+	// answer to the page's press is on its way back (runMeshUDP).
+	udpAnswering atomic.Int64
 )
 
 const (
@@ -95,6 +112,9 @@ const (
 	// waits after a handover that did not happen.
 	udpWatchEvery = 5 * time.Second
 	udpRetry      = time.Minute
+	// How long the answer to the page's press is given to get back before
+	// the helper starts again and takes the tunnel it travels on with it.
+	udpAnswerTime = 3 * time.Second
 )
 
 // udpSwitch reads the file: whether it says no UDP, and whether there was an
@@ -160,6 +180,7 @@ func udpApply() {
 	theirs, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv(udpKnob)))
 	udpWant.Store(want)
 	udpIsOff.Store(want || theirs)
+	udpTheirs.Store(set && !ours)
 }
 
 func setUDP(on bool) error {
@@ -208,6 +229,15 @@ func udpWatchLoop(stop <-chan struct{}, every, retry time.Duration, restart func
 		if !udpTurned() {
 			continue
 		}
+		// Turned by the page a moment ago: its answer gets back first.
+		if d := time.Until(time.Unix(0, udpAnswering.Load())); d > 0 {
+			if !wait(d) {
+				return
+			}
+			if !udpTurned() {
+				continue
+			}
+		}
 		if udpWanted() {
 			warnf("udp: turned off here; starting again to send everything through the relay, over TCP")
 		} else {
@@ -218,6 +248,42 @@ func udpWatchLoop(stop <-chan struct{}, every, retry time.Duration, restart func
 			return
 		}
 	}
+}
+
+// runMeshUDP is the page's press of the switch: Cmd is "on" or "off". It
+// writes the file and answers {"udp_off": what the file now says}; the
+// helper starts again a few seconds later (udpWatch), and not before the
+// answer has had udpAnswerTime to get back: the tunnel it travels on ends
+// with this process. "held": asked on while this process's environment keeps
+// UDP off whatever the file says (MON_UDP, or the library's variable as
+// somebody else set it), which no file changes.
+func runMeshUDP(c consoleCmd) consoleResult {
+	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
+	if !meshCommandGate(&res) {
+		return res
+	}
+	var on bool
+	switch c.Cmd {
+	case "on":
+		on = true
+	case "off":
+	default:
+		res.Error = "bad-args"
+		return res
+	}
+	if on && (udpEnvOff() || udpTheirs.Load()) {
+		res.Error = "held"
+		return res
+	}
+	udpAnswering.Store(time.Now().Add(udpAnswerTime).UnixNano())
+	if err := setUDP(on); err != nil {
+		udpAnswering.Store(0)
+		res.Error = "unavailable"
+		return res
+	}
+	b, _ := json.Marshal(map[string]any{"udp_off": !on})
+	res.Code, res.Out = 0, string(b)
+	return res
 }
 
 // udpRunning asks the helper running here what it started with: whether it

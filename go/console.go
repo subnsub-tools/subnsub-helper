@@ -625,7 +625,7 @@ func mailboxRefusal(c consoleCmd) string {
 		// the primary's, for the files it hosts (host.go): an address holds
 		// the tunnel's pre-shared key, and never goes through the relay.
 		return "tunnel-only"
-	case "mesh-key", "mesh-peer", "mesh-peers", "mesh-narrow", "mesh-links", "mesh-quality":
+	case "mesh-key", "mesh-peer", "mesh-peers", "mesh-narrow", "mesh-links", "mesh-quality", "mesh-udp":
 		// The owner's other computers, their tunnel addresses and what each
 		// may ask here (mesh.go): tunnel business, as put's list is.
 		return "tunnel-only"
@@ -686,6 +686,9 @@ func runCommand(c consoleCmd) (res consoleResult, swap bool) {
 		return runMeshPeers(c), false
 	case "mesh-narrow":
 		return runMeshNarrow(c), false
+	case "mesh-udp":
+		// The page's press of the switch for UDP (udp.go).
+		return runMeshUDP(c), false
 	case "primary-on":
 		// This machine becomes the primary (primary.go): its own signing
 		// key is made here and never leaves.

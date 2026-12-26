@@ -500,7 +500,7 @@ func TestMeshEntryNeedsItsSigner(t *testing.T) {
 }
 
 func TestMeshCommandsAreTheTunnelsAlone(t *testing.T) {
-	for _, kind := range []string{"mesh-key", "mesh-peer", "mesh-peers", "mesh-narrow", "mesh-links"} {
+	for _, kind := range []string{"mesh-key", "mesh-peer", "mesh-peers", "mesh-narrow", "mesh-links", "mesh-udp"} {
 		if why := mailboxRefusal(consoleCmd{Kind: kind}); why != "tunnel-only" {
 			t.Errorf("%s by the relay: %q", kind, why)
 		}
