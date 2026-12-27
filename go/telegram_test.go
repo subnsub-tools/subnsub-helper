@@ -31,7 +31,24 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   op=$(printf '%s' "$line" | sed -n 's/.*"op":"\([a-z]*\)".*/\1/p')
   item=$(printf '%s' "$line" | sed -n 's/.*"item":"\([^"]*\)".*/\1/p')
+  path=$(printf '%s' "$line" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
+  message=$(printf '%s' "$line" | sed -n 's/.*"messages*":\[*\([0-9]*\).*/\1/p')
+  if test -n "$TG_FAKE_KEEP" && test "$op" = file; then
+    # Kept as the chat keeps it, under the message's number.
+    kept=$((${kept:-100} + 1))
+    cp "$path" "$TG_FAKE_KEEP/$kept"
+    printf '{"id":%s,"ok":true,"message_id":%s}\n' "$id" "$kept"
+    continue
+  fi
   case "$op" in
+    take)
+      if test -f "$TG_FAKE_KEEP/$message"; then
+        cat "$TG_FAKE_KEEP/$message" > "$path"
+        printf '{"id":%s,"ok":true}\n' "$id"
+      else
+        printf '{"id":%s,"ok":false,"error":"missing"}\n' "$id"
+      fi ;;
+    unsend) rm -f "$TG_FAKE_KEEP/$message"; printf '{"id":%s,"ok":true}\n' "$id" ;;
     status)
       if test -s "$session"; then
         printf '{"id":%s,"ok":true,"state":"signed-in","name":"Test","account":"%s","username":"@test","phone":"+1 *** 22"}\n' "$id" "$(cat "$session")"

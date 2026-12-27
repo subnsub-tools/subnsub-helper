@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"net"
 	"os"
@@ -334,5 +336,50 @@ func TestAgentIDCarriesNoIdentity(t *testing.T) {
 				t.Fatalf("id %q contains %q", id, secret)
 			}
 		}
+	}
+}
+
+// A computer new to the account whose install line carried a voucher's seed
+// takes the id that voucher's key gives, the one the Dashboard computed when
+// it signed the voucher; one that has an id keeps it; a seed that is no seed
+// gives none.
+func TestResolveAgentFromJoinSeed(t *testing.T) {
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	want := voucherAgentID(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+	// Fixed, so that the page's computation (monitor.js netAgentOf, checked
+	// against this value in infra/net-page-unit.mjs) cannot drift from it.
+	if want != "QKxyZH2Vp-HQ" {
+		t.Fatalf("the id of the fixed voucher key is %q", want)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, joinSeedFile), []byte(base64.RawURLEncoding.EncodeToString(seed)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := resolveAgent(dir, "", ""); id != want {
+		t.Fatalf("a new computer with a seed took %q, want %q", id, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "agent-id")); strings.TrimSpace(string(b)) != want {
+		t.Fatalf("the id was not saved: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, joinedIDFile)); strings.TrimSpace(string(b)) != want {
+		t.Fatalf("that the id came from a voucher was not noted: %q", b)
+	}
+	// One that has an id keeps it, whatever seed a later line leaves.
+	old := t.TempDir()
+	first, _ := resolveAgent(old, "", "")
+	os.WriteFile(filepath.Join(old, joinSeedFile), []byte(base64.RawURLEncoding.EncodeToString(seed)+"\n"), 0o600)
+	if id, _ := resolveAgent(old, "", ""); id != first || id == want {
+		t.Fatalf("a computer with an id changed it: %q then %q", first, id)
+	}
+	if _, err := os.Stat(filepath.Join(old, joinedIDFile)); err == nil {
+		t.Fatal("an id this computer made itself is noted as a voucher's")
+	}
+	bad := t.TempDir()
+	os.WriteFile(filepath.Join(bad, joinSeedFile), []byte("not a seed\n"), 0o600)
+	if id, _ := resolveAgent(bad, "", ""); id == "" || id == want {
+		t.Fatalf("a seed that is none gave %q", id)
 	}
 }

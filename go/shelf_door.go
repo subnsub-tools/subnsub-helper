@@ -11,7 +11,7 @@ package main
 // device adds to the Shelf or takes off it comes by the same door, as POSTs
 // (shelf_put.go).
 //
-//	GET /v1/shelf/list            every item: [id, when it leaves, picture kept, text kept, when its card last changed]; the removals
+//	GET /v1/shelf/list            every item: [id, when it leaves, picture kept, text kept, when its card last changed, its lock]; the removals
 //	GET /v1/shelf/item?id=        one item, its card as out wrote it
 //	GET /v1/shelf/blob?id=&what=  its small picture ("thumb") or a text's bytes ("body")
 //	GET /v1/shelf/file?id=        an image's or a file's own bytes, kept under hosted/ by the same id; ranges are answered,
@@ -62,6 +62,8 @@ func (h *directHandler) shelfDoor(w http.ResponseWriter, r *http.Request) {
 			h.shelfPutAdd(w, r)
 		case shelfDoorRemove:
 			h.shelfPutRemove(w, r)
+		case shelfDoorLock:
+			h.shelfPutLock(w, r)
 		default:
 			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
 		}

@@ -260,6 +260,10 @@ func runHostMove(ctx context.Context) {
 		if shelfMoveRound(ctx) {
 			left = true
 		}
+		// And what is known of History's backups (history_backup.go).
+		if hbackMoveRound(ctx) {
+			left = true
+		}
 		if left {
 			t = time.NewTimer(hostMoveRetry[min(fails, len(hostMoveRetry)-1)])
 			wait = t.C

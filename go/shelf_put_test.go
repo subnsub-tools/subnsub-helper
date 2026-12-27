@@ -213,7 +213,7 @@ func TestShelfDoorTakesWhatAnApprovedDeviceAdds(t *testing.T) {
 		t.Fatal("the bytes of an item past its time are still hosted")
 	}
 	// The paths of the door are served on the tailnet road too.
-	for _, p := range []string{shelfDoorList, shelfDoorItem, shelfDoorBlob, shelfDoorFile, shelfDoorAdd, shelfDoorRemove} {
+	for _, p := range []string{shelfDoorList, shelfDoorItem, shelfDoorBlob, shelfDoorFile, shelfDoorAdd, shelfDoorRemove, shelfDoorLock} {
 		if !tailnetInnerOK(p) {
 			t.Fatalf("%s is not served on the tailnet road", p)
 		}
@@ -280,5 +280,68 @@ func TestShelfDoorLetsGoAPartNobodyAdded(t *testing.T) {
 	big := "33333333-aaaa-4bbb-8ccc-00000000000d"
 	if rec := post(shelfDoorFile+"?id="+big+"&o=0&size=99999999999999", "x"); rec.Code != http.StatusInsufficientStorage {
 		t.Fatalf("a file larger than the primary keeps: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A device locks an item and unlocks it; the picture the Dashboard's
+// background was chosen from is locked for that, one at a time.
+func TestShelfDoorLocks(t *testing.T) {
+	f := newPrimaryFixture(t)
+	hostReset(t)
+	shelfForget()
+	f.primaryOn(t)
+	later := float64(time.Now().Add(time.Hour).Unix())
+	for _, id := range []string{shelfA, shelfB} {
+		if code := shelfPutCard(t, id, later, "a.png"); code != "" {
+			t.Fatal(code)
+		}
+	}
+	post := func(target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req.WithContext(transport.WithPeer(req.Context(), f.brows)))
+		return rec
+	}
+	lock := func(id string, on bool, why string) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"id": id, "on": on, "why": why})
+		if rec := post(shelfDoorLock, string(b)); rec.Code != http.StatusOK {
+			t.Fatalf("lock %s: %d %s", id, rec.Code, rec.Body)
+		}
+	}
+	state := func(id string) (bool, string) {
+		shelfState.Lock()
+		defer shelfState.Unlock()
+		return shelfState.items[id].Locked, shelfState.items[id].LockWhy
+	}
+	lock(shelfA, true, shelfForPage)
+	lock(shelfB, true, shelfForPage)
+	if on, _ := state(shelfA); on {
+		t.Fatal("the background before is still locked")
+	}
+	if on, why := state(shelfB); !on || why != shelfForPage {
+		t.Fatalf("the background: %t %q", on, why)
+	}
+	if rec := post(shelfDoorRemove, `{"ids":["`+shelfB+`"]}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "locked") {
+		t.Fatalf("a locked item removed: %d %s", rec.Code, rec.Body)
+	}
+	// Locked by a person before it became the background: it stays locked after.
+	time.Sleep(2 * time.Millisecond)
+	lock(shelfA, true, "")
+	lock(shelfA, true, shelfForPage)
+	time.Sleep(2 * time.Millisecond)
+	lock(shelfB, true, shelfForPage)
+	if on, why := state(shelfA); !on || why != "" {
+		t.Fatalf("a lock of the owner's: %t %q", on, why)
+	}
+	lock(shelfB, false, "")
+	if rec := post(shelfDoorRemove, `{"ids":["`+shelfB+`"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("an unlocked item: %d %s", rec.Code, rec.Body)
+	}
+	for body, want := range map[string]int{`{"id":"` + shelfB + `","on":true}`: http.StatusNotFound, `{"id":"x","on":true}`: http.StatusBadRequest,
+		`{"id":"` + shelfA + `","on":true,"why":"other"}`: http.StatusBadRequest} {
+		if rec := post(shelfDoorLock, body); rec.Code != want {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
 	}
 }

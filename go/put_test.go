@@ -78,6 +78,7 @@ func putReset() {
 	putLocal.screens = nil
 	putLocal.Unlock()
 	putHistoryReset()
+	putGuideReset()
 }
 
 func testPutAddr(t *testing.T) string {

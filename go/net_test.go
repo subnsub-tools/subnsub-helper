@@ -1273,3 +1273,35 @@ func TestNetPutAndHostRequireBidirectionalRules(t *testing.T) {
 		t.Fatal("revoking one direction did not cut the open Out! stream")
 	}
 }
+
+// The id a voucher's key gives is for the computer that joins under that
+// voucher: one let in under another voucher of the owner's does not take it
+// (and with it the rules the passkey listed for that id before it came); the
+// computer the voucher is for does.
+func TestNetAVouchersIDIsItsOwn(t *testing.T) {
+	dev := newNetDev()
+	_, seedA, _ := ed25519.GenerateKey(nil)
+	_, seedB, _ := ed25519.GenerateKey(nil)
+	ka, kb := b64(seedA.Public().(ed25519.PublicKey)), b64(seedB.Public().(ed25519.PublicKey))
+	idA := voucherAgentID(seedA.Public().(ed25519.PublicKey))
+	old := newNetBox("box-old")
+	rightful, taker := newNetBox(idA), newNetBox(idA)
+	exp := time.Now().Unix() + 3600
+	vouchers := []netEnvelope{
+		dev.env(voucherSigVersion, netVoucher{V: 1, K: ka, Exp: exp}),
+		dev.env(voucherSigVersion, netVoucher{V: 1, K: kb, Exp: exp}),
+	}
+	policy := dev.policy(netPolicy{Rev: 1, Members: map[string]string{old.agent: b64(old.pub)},
+		Rules: []netRule{{From: idA, To: "box-old", Svc: []string{"ssh"}}}})
+	h := &netHeld{}
+	// Under the other voucher, calling itself the id the first one gives.
+	netMerge(h, netBundle{Seq: 1, Policy: policy, Vouchers: vouchers, Joins: []netJoin{netJoinFor(seedB, taker)}}, dev.judge())
+	if _, in := netRead(h, dev.judge()).members[idA]; in {
+		t.Fatal("a computer under another voucher took the id this voucher gives")
+	}
+	netMerge(h, netBundle{Seq: 2, Policy: policy, Vouchers: vouchers, Joins: []netJoin{netJoinFor(seedA, rightful)}}, dev.judge())
+	m, in := netRead(h, dev.judge()).members[idA]
+	if !in || m.Key != b64(rightful.pub) {
+		t.Fatalf("the computer the voucher is for did not come in under its id: %+v (in %v)", m, in)
+	}
+}

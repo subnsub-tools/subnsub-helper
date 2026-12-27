@@ -34,11 +34,14 @@
 //	{"id":10,"op":"resend"}                   → another code event if Telegram allows it
 //	{"id":11,"op":"stop","item":"…"}          → cancel a pending text or file
 //	    {"event":"progress","item":"…","progress":0..100} during file upload
+//	{"id":13,"op":"take","message":N,"path":"…","item":"…"} → the file in that message written to path: {"id":13,"ok":true,"size":…},
+//	    with progress events as above; "missing" when the message or its file is not there
+//	{"id":14,"op":"unsend","messages":[N,…],"item":"…"}     → those messages deleted for everyone in the chat
 //	{"id":12,"op":"chats","query":"…"}        → {"id":12,"ok":true,"chats":[{"id","name","username","kind","hash"}]}
 //	    the chats this account can send to whose name matches, the latest first
 //
-// "text" and "file" take "chat":{"id":"…","hash":"…"}, as listed, and go to
-// Saved Messages without it.
+// "text", "file", "take" and "unsend" take "chat":{"id":"…","hash":"…"}, as listed, and go to
+// Saved Messages without it. "stop" ends a "take" or an "unsend" too.
 //
 // Both signed-in responses carry account (decimal string), name, username,
 // masked phone and, with a profile photo, photo (its ID) and avatar (base64
@@ -194,6 +197,8 @@ type shelf struct {
 	loggingOut bool
 	queue      []*transfer
 	sent       sentItems // Accessed by one sender at a time, replaced on logout.
+	// take and unsend under way, by item (pack.go).
+	packs map[string]context.CancelFunc
 
 	talk *talk // With --chat or --talk only.
 
@@ -211,7 +216,7 @@ type shelf struct {
 const sentMax = 10000
 
 func newShelf(dir string, keys appKeys, out *writer, chats, carried bool) *shelf {
-	s := &shelf{dir: dir, out: out, disp: tg.NewUpdateDispatcher(), sent: sentItems{}}
+	s := &shelf{dir: dir, out: out, disp: tg.NewUpdateDispatcher(), sent: sentItems{}, packs: map[string]context.CancelFunc{}}
 	options := telegram.Options{
 		SessionStorage: &session.FileStorage{Path: filepath.Join(dir, "session.json")},
 		UpdateHandler:  s.disp,
@@ -325,6 +330,13 @@ func (s *shelf) handle(ctx context.Context, r request) {
 			return
 		}
 		s.enqueue(ctx, r)
+	case "take", "unsend":
+		_, ok := r.Chat.peer()
+		if !ok || r.Item == "" || s.packs[r.Item] != nil || (r.Op == "take" && (r.Message <= 0 || r.Path == "")) || (r.Op == "unsend" && len(r.Messages) == 0) {
+			s.out.reply(r.ID, "bad-args")
+			return
+		}
+		s.pack(ctx, r)
 	case "chats":
 		go s.chats(ctx, r)
 	case "talk":
@@ -399,6 +411,11 @@ func (s *shelf) enqueue(ctx context.Context, r request) {
 
 // An empty item is internal: logout stops everything in this session.
 func (s *shelf) stop(item string) {
+	for id, cancel := range s.packs {
+		if item == "" || id == item {
+			cancel()
+		}
+	}
 	for i := len(s.queue) - 1; i >= 0; i-- {
 		job := s.queue[i]
 		if item != "" && job.r.Item != item {

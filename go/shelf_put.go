@@ -14,7 +14,11 @@ package main
 //	                                   file ("image", "file"): its pieces are all here, and the body is
 //	                                   its small picture, or empty. keep: seconds on the Shelf, 0 for
 //	                                   until it is removed. 409 "exists" for one that is there already
-//	POST /v1/shelf/remove              {"ids":[…]}: taken off the Shelf, and its bytes taken down
+//	POST /v1/shelf/remove              {"ids":[…]}: taken off the Shelf, and its bytes taken down; 409
+//	                                   "locked" when one of them is locked, and none is taken off
+//	POST /v1/shelf/lock                {"id","on","why"}: locked, so that it stays until it is unlocked, or
+//	                                   unlocked. why "background": the Dashboard's background was chosen from
+//	                                   it; the one locked for that before is unlocked
 //
 // The helper writes the card as out writes one (ShelfItem in out, in
 // JSONEncoder's own form: dates in seconds since 2001), so a Mac going over
@@ -51,6 +55,7 @@ import (
 const (
 	shelfDoorAdd    = shelfDoorPrefix + "add"
 	shelfDoorRemove = shelfDoorPrefix + "remove"
+	shelfDoorLock   = shelfDoorPrefix + "lock"
 	shelfPutDirName = "door"
 	// Parts waiting to be added, at most, and how long one waits untouched.
 	shelfPutPartsMax = 8
@@ -66,6 +71,8 @@ const (
 	shelfForever = 63113904000
 	// What the list's record says put it there.
 	shelfPutFrom = "page"
+	// What a lock says when the Dashboard's background was chosen from the item.
+	shelfForPage = "background"
 )
 
 type shelfPart struct {
@@ -239,7 +246,7 @@ func shelfPutOK(w http.ResponseWriter, v any) {
 // what is hosted, and this file's own.
 func shelfPutStatus(code string) int {
 	switch code {
-	case "exists", "no-file":
+	case "exists", "no-file", "locked":
 		return http.StatusConflict
 	case "no-put":
 		return http.StatusNotFound
@@ -512,6 +519,10 @@ func (h *directHandler) shelfPutRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only what is on the Shelf: an id nobody put there is not remembered as removed.
 	ids := shelfOnList(ask.IDs)
+	if len(shelfLockedOf(ids)) > 0 {
+		h.refuse(w, shelfPutStatus("locked"), "locked")
+		return
+	}
 	if len(ids) > 0 {
 		// The bytes first: an item whose bytes could not be taken down stays
 		// on the list, so the same request asked again finds it and tries again.
@@ -521,10 +532,63 @@ func (h *directHandler) shelfPutRemove(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if code := shelfRemove(ids); code != "" {
+		if _, code := shelfRemove(ids); code != "" {
 			h.refuse(w, shelfPutStatus(code), code)
 			return
 		}
 	}
 	shelfPutOK(w, map[string]any{"ok": true, "removed": len(ids)})
+}
+
+// shelfPutLock is POST /v1/shelf/lock: one item locked or unlocked by a
+// device, now, by this machine's clock.
+func (h *directHandler) shelfPutLock(w http.ResponseWriter, r *http.Request) {
+	if !h.shelfPutGate(w, r) {
+		return
+	}
+	http.NewResponseController(w).SetReadDeadline(time.Now().Add(filesPutRead))
+	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<10+1))
+	var ask shelfLockAsk
+	if err == nil && len(b) <= 1<<10 {
+		err = json.Unmarshal(b, &ask)
+	}
+	ask.ID, ask.At = strings.ToLower(ask.ID), 0
+	if err != nil || len(b) > 1<<10 || !ask.ok() || (ask.Why != "" && ask.Why != shelfForPage) {
+		h.refuse(w, http.StatusBadRequest, "bad-args")
+		return
+	}
+	if !shelfHas(ask.ID) {
+		h.refuse(w, http.StatusNotFound, "missing")
+		return
+	}
+	locks := []shelfLockAsk{ask}
+	if ask.On && ask.Why == shelfForPage {
+		locks = shelfLocksForPage(ask)
+	}
+	if code := shelfLock(locks); code != "" {
+		h.refuse(w, shelfPutStatus(code), code)
+		return
+	}
+	shelfPutOK(w, map[string]bool{"ok": true})
+}
+
+// shelfLocksForPage is the background's lock and the end of the one it had: a
+// picture that was locked only because it was the background is let go again.
+// One a person locked keeps the lock it has.
+func shelfLocksForPage(ask shelfLockAsk) []shelfLockAsk {
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	var out []shelfLockAsk
+	if !shelfLoadLocked() {
+		return []shelfLockAsk{ask}
+	}
+	if m := shelfState.items[ask.ID]; m == nil || !m.Locked {
+		out = append(out, ask)
+	}
+	for id, m := range shelfState.items {
+		if id != ask.ID && m.Locked && m.LockWhy == shelfForPage {
+			out = append(out, shelfLockAsk{ID: id})
+		}
+	}
+	return out
 }

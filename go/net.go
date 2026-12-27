@@ -1274,11 +1274,31 @@ func netTake(h *netHeld, b netBundle, judge func(ed25519.PublicKey, json.RawMess
 		have[v.K] = v
 		vouchers = append(vouchers, e)
 	}
+	// The id a voucher's key gives (agent.go voucherAgentID) is for the
+	// computer that joins under that voucher: the passkey's list may hold
+	// rules that name it before it has come, and no computer let in under
+	// another voucher takes them by calling itself that.
+	given := map[string]string{}
+	for k := range have {
+		if pub := exactKey(k); pub != nil {
+			given[voucherAgentID(pub)] = k
+		}
+	}
+	if h.Allow != nil {
+		for k := range h.Allow.Vouch {
+			if pub := exactKey(k); pub != nil {
+				given[voucherAgentID(pub)] = k
+			}
+		}
+	}
 	var joins []netJoin
 	for _, j := range b.Joins {
 		v, vouched := have[j.K]
 		if !vouched || !joinOK(j) || len(joins) >= netMaxMembers ||
 			slices.ContainsFunc(joins, func(x netJoin) bool { return x.K == j.K || x.Agent == j.Agent }) {
+			continue
+		}
+		if k, is := given[j.Agent]; is && k != j.K {
 			continue
 		}
 		// An id stays with the first key seen for it.

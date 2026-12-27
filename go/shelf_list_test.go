@@ -343,6 +343,102 @@ func TestShelfListLetsGoWhatIsPastItsTime(t *testing.T) {
 	}
 }
 
+// A locked item stays, whoever removes it and whatever its time; of two
+// changes of a lock the later one holds.
+func TestShelfListKeepsWhatIsLocked(t *testing.T) {
+	f := newPrimaryFixture(t)
+	hostReset(t)
+	shelfForget()
+	f.primaryOn(t)
+	later := float64(time.Now().Add(time.Hour).Unix())
+	for _, id := range []string{shelfA, shelfB} {
+		if code := shelfPutCard(t, id, later, "a"); code != "" {
+			t.Fatal(code)
+		}
+	}
+	lock := func(id string, on bool, at int64, why string) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"locks": []shelfLockAsk{{ID: id, On: on, At: at, Why: why}}})
+		if code, _ := shelfDo(t, http.MethodPost, shelfLockPath, url.Values{}, b); code != "" {
+			t.Fatal(code)
+		}
+	}
+	remove := func(id string) []string {
+		t.Helper()
+		ids, _ := json.Marshal(map[string]any{"ids": []string{id}})
+		code, out := shelfDo(t, http.MethodPost, shelfRemovePath, url.Values{}, ids)
+		var v struct {
+			Kept []string `json:"kept"`
+		}
+		if code != "" || json.Unmarshal(out, &v) != nil || v.Kept == nil {
+			t.Fatalf("remove: %q %s", code, out)
+		}
+		return v.Kept
+	}
+	now := time.Now().UnixMilli()
+	lock(shelfA, true, now-1000, "")
+	if kept := remove(shelfA); len(kept) != 1 || kept[0] != shelfA {
+		t.Fatalf("a locked item removed: %v", kept)
+	}
+	shelfState.Lock()
+	shelfState.items[shelfA].Expires = float64(time.Now().Add(-time.Hour).Unix())
+	shelfState.Unlock()
+	shelfForget()
+	l := shelfListNow(t)
+	if len(l.Items) != 2 || len(l.Gone) != 0 {
+		t.Fatalf("the list: %v %v", l.Items, l.Gone)
+	}
+	for _, r := range l.Items {
+		if held, ok := r[5].([]any); r[0] == shelfA && (!ok || held[0] != float64(1) || held[1] != float64(now-1000)) {
+			t.Fatalf("the lock's row: %v", r)
+		} else if r[0] == shelfB && r[5] != float64(0) {
+			t.Fatalf("a row that never had one: %v", r)
+		}
+	}
+	// An older change comes late; one from a clock that is ahead counts as now.
+	lock(shelfA, false, now-5000, "")
+	if len(remove(shelfA)) != 1 {
+		t.Fatal("an older unlock is taken")
+	}
+	lock(shelfB, true, now+int64(time.Hour/time.Millisecond), "background")
+	shelfState.Lock()
+	at := shelfState.items[shelfB].LockAt
+	shelfState.Unlock()
+	if at > time.Now().UnixMilli() {
+		t.Fatalf("a lock from the future: %d", at-now)
+	}
+	time.Sleep(2 * time.Millisecond)
+	lock(shelfB, false, 0, "")
+	if len(remove(shelfB)) != 0 {
+		t.Fatal("an unlocked item stays")
+	}
+	// Unlocked past its time, it does not go at once.
+	lock(shelfA, false, 0, "")
+	if code := shelfPutCard(t, shelfA, float64(time.Now().Add(-time.Hour).Unix()), "a"); code != "" {
+		t.Fatalf("just unlocked: %q", code)
+	}
+	if l := shelfListNow(t); len(l.Items) != 1 {
+		t.Fatalf("just unlocked: %v", l.Items)
+	}
+	// Removed here before this machine heard of its lock: it is let in again,
+	// and only with the lock.
+	if code := shelfPutCard(t, shelfB, later, "b"); code != "gone" {
+		t.Fatalf("a removed item put again: %q", code)
+	}
+	put := url.Values{"id": {shelfB}, "at": {strconv.FormatFloat(later, 'f', -1, 64)}, "lockAt": {strconv.FormatInt(time.Now().UnixMilli(), 10)}, "lock": {"1"}}
+	if code, _ := shelfDo(t, http.MethodPost, shelfItemPath, put, []byte(`{"id":"b"}`)); code != "" {
+		t.Fatalf("a removed item that is locked: %q", code)
+	}
+	shelfForget()
+	if l := shelfListNow(t); len(l.Items) != 2 || len(l.Gone) != 0 {
+		t.Fatalf("after it came back: %v %v", l.Items, l.Gone)
+	}
+	bad, _ := json.Marshal(map[string]any{"locks": []shelfLockAsk{{ID: shelfA, On: true, Why: "<b>"}}})
+	if code, _ := shelfDo(t, http.MethodPost, shelfLockPath, url.Values{}, bad); code != "bad-args" {
+		t.Fatalf("a lock for what is no word: %q", code)
+	}
+}
+
 // An approved device reads the Shelf on the primary and writes nothing; a key
 // that is not on the allowlist reads nothing.
 func TestShelfDoorIsReadByAnApprovedDevice(t *testing.T) {
@@ -385,7 +481,7 @@ func TestShelfDoorIsReadByAnApprovedDevice(t *testing.T) {
 
 	rec := get(shelfDoorList, f.brows)
 	var l shelfListed
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &l) != nil || len(l.Items) != 2 || len(l.Items[0]) != 5 {
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &l) != nil || len(l.Items) != 2 || len(l.Items[0]) != 6 {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
 	}
 	if rec := get(shelfDoorItem+"?id="+shelfA, f.brows); rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"name":"a"`)) {

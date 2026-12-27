@@ -584,6 +584,8 @@ func runDirect(ctx context.Context) {
 		// And what this machine hosted while it was the primary goes to
 		// the one after it (host_move.go).
 		go runHostMove(pctx)
+		// And History goes to Telegram a day at a time (history_backup.go).
+		go runHistoryBackup(pctx)
 		go runHostShare(pctx)
 		serveDirect(ctx, tc)
 		pcancel()
@@ -763,7 +765,7 @@ func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		// What an approved device adds to the Shelf or takes off it (shelf_put.go).
-		if r.Method == http.MethodPost && (r.URL.Path == shelfDoorFile || r.URL.Path == shelfDoorAdd || r.URL.Path == shelfDoorRemove) {
+		if r.Method == http.MethodPost && (r.URL.Path == shelfDoorFile || r.URL.Path == shelfDoorAdd || r.URL.Path == shelfDoorRemove || r.URL.Path == shelfDoorLock) {
 			break
 		}
 		if r.Method != http.MethodGet {
@@ -1085,7 +1087,7 @@ func directCapsFor(r *http.Request) []string {
 					// from hello.primary (a role taken after the
 					// hello is not in the hello's caps).
 					if !hostOff() {
-						caps = append(caps, transport.CapHistoryArchive)
+						caps = append(caps, transport.CapHistoryArchive, transport.CapHistoryRemove, transport.CapShelfLock)
 					}
 				}
 				return caps

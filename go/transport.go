@@ -459,6 +459,12 @@ func connect(base, token string) {
 					// cannot it has said why, and this one asks seldom.
 					twinSplit()
 				}
+				if code == http.StatusLocked && joinedIDRefused() {
+					// The id its voucher gave is another computer's by
+					// now (the install line was run there first): this
+					// one becomes a computer of its own, once.
+					twinSplit()
+				}
 				if second {
 					again = twinRefused(held)
 				}

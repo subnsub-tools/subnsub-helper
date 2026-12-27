@@ -22,7 +22,9 @@ package main
 // reintroduce exactly what the paragraph above rules out.
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -138,11 +140,79 @@ func resolveAgent(dir, envID, envLabel string) (id, label string) {
 		// Overwrite it rather than carry a value the relay will reject.
 	}
 
-	id = newID()
+	// A computer added from a signed-in device takes the id its voucher
+	// gives (joinedID), so that the device could name it before it came.
+	joined := joinedID(dir)
+	if id = joined; id == "" {
+		id = newID()
+	}
+	if joined != "" {
+		// Said beside it, for the one case where the id has to be given up
+		// again (joinedIDRefused).
+		os.WriteFile(filepath.Join(dir, joinedIDFile), []byte(id+"\n"), 0o600)
+	}
 	if err := writeID(dir, path, id); err != nil {
 		warnf("could not save this machine's id: it will change on restart")
 	}
 	return id, label
+}
+
+// agentIDVersion heads what a voucher's key is hashed with for the id of the
+// computer that joins under it. The Dashboard computes the same (monitor.js
+// netAgentOf).
+const agentIDVersion = "subnsub-agent-id-v1\n"
+
+// voucherAgentID is the id a computer new to the account takes when its
+// install line carried a voucher's seed (machine.go): the hash of the
+// voucher's key, cut to an id's length. The device that signed the voucher
+// knows the key, so it knows this id before the computer exists, and the one
+// press of the passkey that lets the computer in can list the rules that name
+// it as well (user 2026-12-28: after a computer was added the passkey was
+// asked a second time, for its rules, since nobody knew its id until it came).
+func voucherAgentID(pub ed25519.PublicKey) string {
+	h := sha256.Sum256(append([]byte(agentIDVersion), pub...))
+	return base64.RawURLEncoding.EncodeToString(h[:idBytes])
+}
+
+// joinedID is that id where the installer left a seed here (join-seed) and
+// this computer has no id yet, or "". Only a computer with no id takes it:
+// one that had an id keeps it, as it always did, and the Dashboard asks about
+// its rules once it has come. A line run on a second new computer gives it
+// the same id; the relay takes an id from one key alone, and the page says
+// so there (the twin gate), as for a copied disk.
+func joinedID(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, joinSeedFile))
+	if err != nil {
+		return ""
+	}
+	seed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return ""
+	}
+	return cleanID(voucherAgentID(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)))
+}
+
+// joinedIDFile says, beside agent-id, that the id there was given by a
+// voucher (joinedID) and which. --uninstall takes it with the directory.
+const joinedIDFile = "agent-id-join"
+
+// joinedIDRefused: the relay holds this computer's id for another key
+// (423), and the id is one a voucher gave: the install line was run on
+// another new computer first, which has the id and the voucher. True once,
+// for the caller to make this one a computer of its own (twinSplit), as for
+// a copied disk; an id this computer made itself is never given up here.
+func joinedIDRefused() bool {
+	dir := configDir()
+	if dir == "" {
+		return false
+	}
+	p := filepath.Join(dir, joinedIDFile)
+	b, err := os.ReadFile(p)
+	if err != nil || strings.TrimSpace(string(b)) != agentID() {
+		return false
+	}
+	os.Remove(p)
+	return true
 }
 
 func writeID(dir, path, id string) error {

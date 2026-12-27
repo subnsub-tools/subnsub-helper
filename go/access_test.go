@@ -23,6 +23,8 @@ func accessStub(t *testing.T, full *bool, guarded func(string) bool) (opened *in
 		}
 	}
 	oldFull, oldOpen, oldGuarded, oldNamed, oldOn := accessFull, accessOpen, accessGuarded, accessNamed, accessOn
+	oldGuide := accessGuide
+	accessGuide = func(string) {}
 	n := 0
 	accessFull = func() bool { return *full }
 	accessOpen = func() string { n++; return "" }
@@ -34,6 +36,7 @@ func accessStub(t *testing.T, full *bool, guarded func(string) bool) (opened *in
 	accessAskedState.Unlock()
 	t.Cleanup(func() {
 		accessFull, accessOpen, accessGuarded, accessNamed, accessOn = oldFull, oldOpen, oldGuarded, oldNamed, oldOn
+		accessGuide = oldGuide
 		accessAskedState.Lock()
 		accessAskedState.read, accessAskedState.asked = false, false
 		accessAskedState.Unlock()

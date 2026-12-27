@@ -455,6 +455,7 @@ func runPrimaryOff(c consoleCmd) consoleResult {
 	} else {
 		hostClear()
 		harchWipe()
+		hbackWipe()
 		shelfWipe()
 	}
 	// out's settings (settings_sync.go) end here either way: every Mac has

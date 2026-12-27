@@ -1095,6 +1095,8 @@ type filesArgs struct {
 	BeforeID string `json:"beforeId"`
 	// history-open (history_archive.go): which of the record ID's parts.
 	Part int `json:"part"`
+	// history-remove: the records.
+	IDs []string `json:"ids"`
 	// ports-end (ports.go): the program, by its pid and its start; force:
 	// SIGKILL. ports-icons: the keys a list gave. ports-stop-container: ID
 	// and Name. serve-port (serve.go): the local port to serve on Port.
@@ -1235,6 +1237,14 @@ func runFilesCommand(c consoleCmd, peer key.NodePublic, hasPeer bool, signer ed2
 		// The primary's copy of out's History: a record's recording or
 		// files, read as an opened file is (history_archive.go).
 		body, code := harchFilesCommand(c.Target, peer, signer, arg.ID, arg.Part)
+		if code != "" {
+			res.Error = code
+			return res
+		}
+		out = body
+	case "history-remove":
+		// Records removed on the page: from every machine, as out removes one.
+		body, code := harchFilesRemove(arg.IDs)
 		if code != "" {
 			res.Error = code
 			return res

@@ -308,6 +308,12 @@ const (
 	// out's History; the Clipboard tab may read a record's recording and
 	// files from it (history_archive.go).
 	CapHistoryArchive = "history-archive"
+	// CapHistoryRemove: a page may remove records from it too, and so from
+	// every machine (files history-remove).
+	CapHistoryRemove = "history-remove"
+	// CapShelfLock: an item of the Shelf may be locked on this primary, and
+	// is then removed by nobody (/v1/shelf/lock, shelf_put.go).
+	CapShelfLock = "shelf-lock"
 	// CapPorts: the Demos tab's Ports view may list the programs listening
 	// on this machine's TCP ports and end one of this account's (helper
 	// ports.go) — the console's grant, as Files is.

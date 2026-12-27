@@ -21,7 +21,8 @@ import (
 // first time the system's one-off question would do but Full Disk Access is
 // the better answer, ask for that). Full Disk
 // Access: the helper opens that page of System Settings on the Mac
-// (access-open) and the page asks "access" until it is on. This folder only:
+// (access-open), out there is asked for its guide beside it (put_guide.go),
+// and the page asks "access" until it is on. This folder only:
 // the page says so (access-folders) and opens the folder again, and the
 // system asks as it always did. Either answer is kept (accessAsked), and the
 // offer is not made by itself again on this Mac.
@@ -53,6 +54,9 @@ var (
 	// By its name alone, nothing looked at: for a walk, which follows no links.
 	accessNamed = filesGuarded
 	accessOn    = accessSupported
+	// out on this Mac, where there is one, guides the person through the page
+	// System Settings was opened on (put_guide.go).
+	accessGuide = func(name string) { putGuideAsk("disk", name) }
 )
 
 var accessAskedState struct {
@@ -161,6 +165,7 @@ func runAccessCommand(op string) (any, string) {
 		if code := accessOpen(); code != "" {
 			return nil, code
 		}
+		go accessGuide(accessName())
 		return accessNow(), ""
 	case "access-folders":
 		accessSetAsked()

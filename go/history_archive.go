@@ -137,13 +137,17 @@ type harchPart struct {
 // harchItem is a record as kept. Entry is out's own, read back as it was
 // put; the rest is what the archive orders and keeps it by.
 type harchItem struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Changed float64         `json:"changed"`
-	Date    float64         `json:"date"`
-	Pinned  bool            `json:"pinned,omitempty"`
-	Entry   json.RawMessage `json:"entry,omitempty"`
-	Parts   []harchPart     `json:"parts"`
+	ID      string  `json:"id"`
+	Kind    string  `json:"kind"`
+	Changed float64 `json:"changed"`
+	Date    float64 `json:"date"`
+	Pinned  bool    `json:"pinned,omitempty"`
+	// When it was put back from a daily backup (history_backup_back.go), in
+	// Unix seconds; the entry says it, and a Mac that keeps copies for some
+	// days counts them from here.
+	Back  float64         `json:"back,omitempty"`
+	Entry json.RawMessage `json:"entry,omitempty"`
+	Parts []harchPart     `json:"parts"`
 	// Whether a Mac that has the parts said what they are: a record put by
 	// a Mac that has only its entry has none yet.
 	Listed bool   `json:"listed,omitempty"`
@@ -374,6 +378,8 @@ func harchStatus(code string) int {
 		return http.StatusNotFound
 	case "gone":
 		return http.StatusGone
+	case "busy":
+		return http.StatusConflict
 	case "full":
 		return http.StatusInsufficientStorage
 	case "off", "not-primary":
@@ -454,6 +460,9 @@ func harchServeAsk(method, path string, q url.Values, body io.Reader, size int64
 			return harchAnswer{code: code}
 		}
 		return harchJSON(map[string]bool{"ok": true})
+	case path == hbackPath:
+		// Saved to Telegram a day at a time (history_backup.go).
+		return hbackServe(method, q, body, size)
 	}
 	return harchAnswer{code: "not-allowed"}
 }
@@ -487,7 +496,11 @@ func harchList() harchAnswer {
 		if m.Pinned {
 			pinned = 1
 		}
-		items = append(items, []any{id, m.Changed, kind, len(m.Parts), have, pinned, m.Date, dropped, listed})
+		row := []any{id, m.Changed, kind, len(m.Parts), have, pinned, m.Date, dropped, listed}
+		if m.Back > 0 {
+			row = append(row, m.Back)
+		}
+		items = append(items, row)
 	}
 	gone := make([]string, 0, len(harchState.gone))
 	for id := range harchState.gone {
@@ -580,6 +593,12 @@ func harchPutEntry(id string, raw []byte, from string, moved bool) ([]int, strin
 	entry := json.RawMessage(nil)
 	if in.Changed >= m.Changed {
 		m.Changed, m.Date, m.Pinned, m.Kind = in.Changed, in.Date, in.Pinned, in.Kind
+		var back struct {
+			Restored float64 `json:"restored"`
+		}
+		if m.Back = 0; json.Unmarshal(in.Entry, &back) == nil && back.Restored > 0 && back.Restored < 1e11 {
+			m.Back = back.Restored + hbackApple
+		}
 		entry = in.Entry
 	}
 	// An empty list for a record that has parts is a Mac that cannot read
@@ -1022,9 +1041,11 @@ func harchRefusal(resp *http.Response) string {
 //	part-put   id n size     → send, the bytes, then {"ok":true,"size":…} and {"ok":true}
 //	remove     size          → send, {"ids":[…]}, then the answer
 //	clear      what at       → the answer
+//	backup     what          → how the backup to Telegram stands, or what=records, copy (history_backup.go)
+//	backup-set, backup-restore, backup-delete, backup-take  size → send, then the answer
 //
 // Refusals: no-primary, unreachable, off, bad-args, not-primary, gone,
-// missing, full, failed.
+// missing, full, failed; and the backup's own.
 func harchLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 	defer c.Close()
 	fail := func(code string) { putAnswer(c, map[string]any{"ok": false, "error": code}) }
@@ -1055,6 +1076,11 @@ func harchLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		path, method = harchClearPath, http.MethodPost
 		q["what"] = []string{ask.What}
 		q["at"] = []string{strconv.FormatFloat(ask.At, 'f', -1, 64)}
+	case "backup":
+		path, q["what"] = hbackPath, []string{ask.What}
+	case "backup-set", "backup-restore", "backup-delete", "backup-take":
+		path, method, upload = hbackPath, http.MethodPost, true
+		q["do"] = []string{strings.TrimPrefix(ask.Do, "backup-")}
 	default:
 		fail("bad-args")
 		return
@@ -1432,4 +1458,52 @@ func harchFilesCommand(target string, peer key.NodePublic, signer ed25519.Public
 	harchState.Unlock()
 	body.Path = ""
 	return body, ""
+}
+
+// Records a page removes at once, at most.
+const harchPageRemove = 200
+
+// harchFilesRemove is the files command history-remove ({"ids":[…]}): records
+// removed for good, on every machine, and each one's item taken off the Shelf
+// as out does it. One that is locked there stays on the Shelf: {"kept":N}.
+func harchFilesRemove(ids []string) (any, string) {
+	if hostOff() {
+		return nil, "off"
+	}
+	if !primaryIsPrimary() {
+		return nil, "not-primary"
+	}
+	if len(ids) == 0 || len(ids) > harchPageRemove {
+		return nil, "bad-args"
+	}
+	var items []string
+	for _, id := range ids {
+		id = strings.ToLower(id)
+		if !harchIDRE.MatchString(id) {
+			return nil, "bad-args"
+		}
+		if it, ok := hbackRead(id); ok {
+			var e hbackEntry
+			if json.Unmarshal(it.Entry, &e); e.Shelf != "" {
+				items = append(items, strings.ToLower(e.Shelf))
+			}
+		}
+	}
+	if code := harchRemove(ids); code != "" {
+		return nil, code
+	}
+	defer harchNews()
+	items = shelfOnList(items)
+	kept := shelfLockedOf(items)
+	var off []string
+	for _, id := range items {
+		// Its bytes first: one whose bytes stay up stays on the Shelf.
+		if !kept[id] && hostDrop(id) {
+			off = append(off, id)
+		}
+	}
+	if len(off) > 0 {
+		shelfRemove(off)
+	}
+	return map[string]any{"removed": len(ids), "kept": len(kept)}, ""
 }

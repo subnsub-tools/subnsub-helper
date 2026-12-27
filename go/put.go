@@ -43,6 +43,10 @@ package main
 //	                             tailnet and the tunnel reach that Mac (put_path.go)
 //	{"op":"history"}           → waits; {"ask":"history"}, and out answers its
 //	                             History as one line (put_history.go)
+//	{"op":"guide"}             → waits; {"ask":"disk","name":…} when a page has
+//	                             System Settings opened for this program, and
+//	                             out answers {"ok":true} where its guide comes
+//	                             up beside it (put_guide.go)
 //	{"op":"telegram-v2",…}     → the Shelf saved to Telegram: accounts, settings
 //	{"op":"telegram-send-v2",…}  and an item sent (telegram.go)
 //
@@ -1152,6 +1156,9 @@ type putAsk struct {
 	N    int     `json:"n,omitempty"`
 	What string  `json:"what,omitempty"`
 	At   float64 `json:"at,omitempty"`
+	// shelf-list (shelf_list.go): when the item put was last locked or
+	// unlocked; On: locked, What: what for.
+	LockAt int64 `json:"lockAt,omitempty"`
 	// manage (manage.go): What is which, Name the name, On the switch.
 	On *bool `json:"on,omitempty"`
 	// telegram-chat-file (telegram_talk.go): the file, as the client named it.
@@ -1217,7 +1224,7 @@ func servePutLocal(c net.Conn) {
 	// Only the user's own programs reach this socket, and put asks these: it
 	// is on this Mac. A hint rather than proof of the app, as the socket is.
 	switch ask.Op {
-	case "peers", "open", "accept", "screen", "screen-eco", "path", "host", "unhost", "history", "history-archive", "shelf-list", "settings-sync", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
+	case "peers", "open", "accept", "screen", "screen-eco", "path", "host", "unhost", "history", "guide", "history-archive", "shelf-list", "settings-sync", "sync", "manage", tgOp, tgSendOp, tgTalkOp, tgTalkFileOp, tgTalkPutOp:
 		if !putSeen.Swap(true) {
 			// out has just begun to run here: the other Macs are to hear of
 			// this one (primary_ask.go).
@@ -1269,6 +1276,13 @@ func servePutLocal(c net.Conn) {
 			return
 		}
 		putParkHistory(c)
+	case "guide":
+		if r.Buffered() > 0 {
+			// Nothing may follow until it is asked.
+			c.Close()
+			return
+		}
+		putParkGuide(c)
 	case "path":
 		putPathServe(c, ask.Agent)
 	case "open":

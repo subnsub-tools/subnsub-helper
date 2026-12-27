@@ -318,6 +318,8 @@ func tgSignedInLocked(m map[string]any) {
 	}
 	proc.owner = id
 	tgRun.st = tgState{State: "on", Name: name, Account: id}
+	// A backup of History that waited for this goes on (history_backup.go).
+	hbackKick()
 }
 
 // On its own goroutine: the client's event reader, which found the duplicate,
@@ -454,7 +456,7 @@ func tgEvent(turn int, ev string, m map[string]any) {
 func tgCode(v any) string {
 	code, _ := v.(string)
 	switch code {
-	case "busy", "bad-args", "bad-app", "bad-phone", "bad-code", "code-expired", "no-delivery", "wrong-password", "flood", "signed-out", "cancelled", "too-large", "no-chat", "failed":
+	case "busy", "bad-args", "bad-app", "bad-phone", "bad-code", "code-expired", "no-delivery", "wrong-password", "flood", "signed-out", "cancelled", "too-large", "no-chat", "missing", "failed":
 		return code
 	}
 	return "failed"
