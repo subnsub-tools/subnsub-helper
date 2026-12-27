@@ -186,7 +186,7 @@ func (l *agentLink) ensure() (int, error) {
 		err = errors.New(agentRefusal(hello.Error, l.root))
 	}
 	if err == nil && hello.V != agentProtoVersion {
-		err = errors.New("that computer's helper speaks another version of this: update the helper on both")
+		err = errors.New("subnsub on that computer speaks another version of this: update subnsub on both")
 	}
 	if err != nil {
 		l.drop(gen)
@@ -231,9 +231,9 @@ func agentRefusal(code, what string) string {
 	case "not-dir":
 		return what + " is not a folder"
 	case "private":
-		return what + " is a Photos or Music library, or inside one: the helper never opens those"
+		return what + " is a Photos or Music library, or inside one: subnsub never opens those"
 	case "denied":
-		return what + ": the system there does not let the helper's user read it"
+		return what + ": the system there does not let subnsub's user read it"
 	case "binary":
 		return what + " is not text"
 	case "too-big":
@@ -285,7 +285,7 @@ func mcpDialer(machine string, via []string, direct bool) func() (io.WriteCloser
 		}
 		if err := se.RequestSubsystem(sshAgentSub); err != nil {
 			end()
-			return nil, nil, nil, fmt.Errorf("%s: its helper does not answer a coding agent yet; update the helper there", name)
+			return nil, nil, nil, fmt.Errorf("%s: subnsub there does not answer a coding agent yet; update it there", name)
 		}
 		c.SetDeadline(time.Time{})
 		return in, out, end, nil
@@ -484,7 +484,7 @@ func mcpCall(l *agentLink, params json.RawMessage) (string, bool, *mcpErr) {
 // mcpInstructions tells the agent what it is looking at; a stream that could
 // not be opened yet is said, and tried again at the first call.
 func mcpInstructions(l *agentLink, machine string) string {
-	s := "These tools look at the files of " + machine + ", another of this person's computers, through the SUB&SUB helper network. They only look: nothing is written, moved, removed or run there."
+	s := "These tools look at the files of " + machine + ", another of this person's computers, through the SUB&SUB network. They only look: nothing is written, moved, removed or run there."
 	if _, err := l.ensure(); err != nil {
 		return s + " It could not be reached just now (" + err.Error() + "); a tool call tries again."
 	}
@@ -520,7 +520,7 @@ func mcpAnswer(l *agentLink, machine string, m mcpMsg) *mcpReply {
 		r.Result = map[string]any{
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "subnsub-helper", "version": helperVersion},
+			"serverInfo":      map[string]any{"name": "subnsub", "version": helperVersion},
 			"instructions":    mcpInstructions(l, machine),
 		}
 	case "ping":
@@ -624,7 +624,7 @@ func mcpServe(in io.Reader, out io.Writer, l *agentLink, machine string) int {
 
 // runMcpCLI is 'mcp MACHINE [--root DIR] [--via A,B | --direct]'.
 func runMcpCLI(args []string) int {
-	const say = "say: subnsub-helper mcp MACHINE [--root DIR] [--via MACHINE,… | --direct]"
+	const say = "say: subnsub mcp MACHINE [--root DIR] [--via MACHINE,… | --direct]"
 	var pos, via []string
 	direct, root := false, ""
 	for i := 0; i < len(args); i++ {

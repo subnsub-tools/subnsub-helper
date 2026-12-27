@@ -1847,7 +1847,7 @@ func runMusicCLI(args []string) int {
 			return false
 		}
 		if privateIn(abs) {
-			warnf("%s is a Photos or Music library, or inside one; the helper never opens those", abs)
+			warnf("%s is a Photos or Music library, or inside one; subnsub never opens those", abs)
 			return false
 		}
 		fi, err := os.Stat(abs)
@@ -1902,7 +1902,7 @@ func runMusicCLI(args []string) int {
 			}
 		}
 		if !musicOnConf(conf) {
-			fmt.Println("note: music is off; 'subnsub-helper music on' shares what is listed")
+			fmt.Println("note: music is off; 'subnsub music on' shares what is listed")
 		}
 		if rc := save(); rc >= 0 {
 			return rc
@@ -1937,9 +1937,9 @@ func runMusicCLI(args []string) int {
 		if rc := save(); rc >= 0 {
 			return rc
 		}
-		fmt.Println("the running helper reads every shared folder again within a few seconds")
+		fmt.Println("the running subnsub reads every shared folder again within a few seconds")
 	default:
-		warnf("usage: subnsub-helper music [on [FOLDER...] | off | add FOLDER... | add-webdav URL [--user NAME] [--name LABEL] [--pin sha256:HEX] | remove ID | rescan]")
+		warnf("usage: subnsub music [on [FOLDER...] | off | add FOLDER... | add-webdav URL [--user NAME] [--name LABEL] [--pin sha256:HEX] | remove ID | rescan]")
 		return 2
 	}
 	on := musicOnConf(conf)
@@ -1968,9 +1968,9 @@ func runMusicCLI(args []string) int {
 	if len(conf.Roots) == 0 {
 		switch {
 		case musicByConsole():
-			fmt.Println("nothing shared, and nothing read: choose a folder on the Monitor page, or 'subnsub-helper music add <folder>' here")
+			fmt.Println("nothing shared, and nothing read: choose a folder on the Monitor page, or 'subnsub music add <folder>' here")
 		default:
-			fmt.Println("nothing shared, and nothing read: 'subnsub-helper music add <folder>' names one")
+			fmt.Println("nothing shared, and nothing read: 'subnsub music add <folder>' names one")
 		}
 	}
 	return 0
@@ -2039,7 +2039,7 @@ func runMusicDavCLI(conf *musicConf, args []string) int {
 	}
 	conf.Roots = append(conf.Roots, musicRootConf{ID: musicNewID(), Kind: "webdav", URL: d.base.String(), User: user, Pass: pass, Pin: d.pin, Name: name})
 	if !musicOnConf(*conf) {
-		fmt.Println("note: music is off; 'subnsub-helper music on' shares what is listed")
+		fmt.Println("note: music is off; 'subnsub music on' shares what is listed")
 	}
 	if err := saveMusicConf(*conf); err != nil {
 		warnf("could not save the music settings: %v", err)

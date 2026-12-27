@@ -1028,7 +1028,7 @@ func parseExecOutput(spec tileSpec, out string) ([]tileSpec, error) {
 		dec := json.NewDecoder(strings.NewReader(out))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&over); err != nil {
-			return nil, fmt.Errorf("printed JSON this helper cannot read: %v", err)
+			return nil, fmt.Errorf("printed JSON subnsub cannot read: %v", err)
 		}
 		merged := base
 		mergeOver(&merged, &over)
@@ -1047,7 +1047,7 @@ func parseExecOutput(spec tileSpec, out string) ([]tileSpec, error) {
 		dec := json.NewDecoder(strings.NewReader(out))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&list); err != nil {
-			return nil, fmt.Errorf("printed JSON this helper cannot read: %v", err)
+			return nil, fmt.Errorf("printed JSON subnsub cannot read: %v", err)
 		}
 		if len(list) == 0 {
 			return nil, errors.New("printed an empty list")
@@ -1674,14 +1674,14 @@ func runMetricsCLI(args []string) int {
 		case "--json":
 			asJSON = true
 		default:
-			warnf("usage: subnsub-helper metrics [--json]")
+			warnf("usage: subnsub metrics [--json]")
 			return 2
 		}
 	}
 	paths := listCustomFiles()
 	live := pushedFromSocket()
 	if len(paths) == 0 && len(live) == 0 {
-		warnf("no custom tiles: write %s/<name>.json (see the helper README), or run `subnsub-helper metric set ID VALUE`", customDir())
+		warnf("no custom tiles: write %s/<name>.json (see the README), or run `subnsub metric set ID VALUE`", customDir())
 		return 2
 	}
 	code := 0
@@ -1792,13 +1792,13 @@ func tileValueText(t Tile) string {
 // and stamps `at` now; fields not named keep what they had.
 func runMetricCLI(args []string) int {
 	usage := func() int {
-		warnf("usage: subnsub-helper metric set ID VALUE [--name N] [--group G] [--type gauge|number|status|text]")
+		warnf("usage: subnsub metric set ID VALUE [--name N] [--group G] [--type gauge|number|status|text]")
 		warnf("           [--unit U | --suffix S] [--min N] [--max N] [--warn N] [--bad N] [--no-alerts] [--invert]")
 		warnf("           [--icon I] [--tint T] [--label TEXT] [--ttl SEC] [--history|--no-history] [--fold max|min] [--tag k=v]...")
 		warnf("           [--url URL]")
-		warnf("       subnsub-helper metric rm ID")
-		warnf("       subnsub-helper metric ls")
-		warnf("       subnsub-helper metric push [JSON-LINE]...   (or lines on stdin) to the running helper's socket")
+		warnf("       subnsub metric rm ID")
+		warnf("       subnsub metric ls")
+		warnf("       subnsub metric push [JSON-LINE]...   (or lines on stdin) to the running subnsub's socket")
 		return 2
 	}
 	if len(args) == 0 {

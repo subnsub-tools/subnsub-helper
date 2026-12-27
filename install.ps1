@@ -306,6 +306,15 @@ if ($Uninstall) {
         try { [System.IO.Directory]::Delete($ConfDir, $true) }
         catch { Say "warning: some of $ConfDir could not be removed: $($_.Exception.Message)" }
     }
+    # subnsub.cmd, the command a release from 2026-12-27 on puts beside the
+    # program (go/name.go), where it is that one: it says so on its first line.
+    $shim = Join-Path (Split-Path -Parent $bin) 'subnsub.cmd'
+    if (Test-Path -LiteralPath $shim) {
+        $first = Get-Content -LiteralPath $shim -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($first -and ([string]$first).StartsWith('@rem subnsub: runs the program beside this file')) {
+            Remove-Item -LiteralPath $shim -Force -ErrorAction SilentlyContinue
+        }
+    }
     Say "removed $AppName"
     if ($script:AsFile) { exit 0 }
     return

@@ -373,7 +373,9 @@ func trustsKey(k ed25519.PublicKey) bool {
 // (its trustSweep), and would otherwise bring that key back to a machine
 // that had just put it down. A key never removed here is pinned as before.
 func trustFromConsoleRefused(line string) bool {
-	if os.Getenv(consoleChildEnv) == "" {
+	// Under either name: a console started by a version from before
+	// 2026-12-27 sets only the old one, and may run this binary.
+	if os.Getenv(consoleChildEnv) == "" && os.Getenv(consoleChildEnvOld) == "" {
 		return false
 	}
 	k := parsePublicKey(line)

@@ -22,63 +22,63 @@ import (
 // platform rather than on two of them.
 var stderr io.Writer = os.Stderr
 
-const usage = `subnsub-helper — AI coding quota for machines you can't reach
+const usage = `subnsub — AI coding quota for machines you can't reach
 
-  subnsub-helper                        one snapshot as JSON, exit
-  subnsub-helper watch [SEC]            reprint every SEC seconds
-  subnsub-helper serve [PORT]           serve /quota + /events on 127.0.0.1
-  subnsub-helper connect URL [TOKEN]    dial out and push to the relay
-  subnsub-helper unregister URL         archive this installed machine at the relay
-  subnsub-helper rejoin                 say with the next report that the helper was installed again
-  subnsub-helper name [LABEL]           show or set this machine's dashboard name
-  subnsub-helper console [on|off]       show or set whether the dashboard may run commands here
-  subnsub-helper update [on|off]        show or set whether the dashboard may replace this helper
-  subnsub-helper autoupdate [on|off]    show or set whether this helper replaces itself, hourly, unasked
-  subnsub-helper diagnostics            report whether program names are read here (always, where /proc allows)
-  subnsub-helper autostart              OpenWrt: arrange (or report) starting at boot
-  subnsub-helper spaces [RELAY]         probe the other network namespaces' exits once and print
-  subnsub-helper netns                  say how many network namespaces this machine shows and which one this helper runs in
-  subnsub-helper roads                  measure every way out against the release host once and print
-  subnsub-helper probes [--json]        check the services in probes.json once and print each verdict
-  subnsub-helper metrics [--json]       read metrics.d/, run each command once and print every tile
-  subnsub-helper temps                  print this machine's temperature sensors as JSON
-  subnsub-helper metric set ID VALUE    put your own number on this machine's card (metric rm / ls too)
-  subnsub-helper sessions search TEXT   search this machine's coding-agent sessions
-  subnsub-helper sessions recent        list the newest coding-agent sessions here
-  subnsub-helper sessions open --id ID  print one session's messages, a page at a time
-  subnsub-helper sessions sync [on|off] show or set whether sessions go to the account archive
-  subnsub-helper approvals list         the permission questions agents started from the Dashboard have open
-  subnsub-helper trust [KEY]            list, or add, a dashboard key allowed to command this machine
-  subnsub-helper untrust KEY            stop accepting commands signed by that key
-  subnsub-helper passkey [add|remove]   list, add or remove a passkey that may vouch for a browser's key
-  subnsub-helper direct [on|off]        show or set whether a browser may reach this machine directly
-  subnsub-helper allow [KEY]            list, or add, a browser key allowed through the direct tunnel
-  subnsub-helper disallow KEY           stop serving that browser key
-  subnsub-helper address                print this machine's direct address and node key
-  subnsub-helper music [on|off|add|...] show or set the music this machine shares with the browsers
+  subnsub                        one snapshot as JSON, exit
+  subnsub watch [SEC]            reprint every SEC seconds
+  subnsub serve [PORT]           serve /quota + /events on 127.0.0.1
+  subnsub connect URL [TOKEN]    dial out and push to the relay
+  subnsub unregister URL         archive this installed machine at the relay
+  subnsub rejoin                 say with the next report that subnsub was installed again
+  subnsub name [LABEL]           show or set this machine's dashboard name
+  subnsub console [on|off]       show or set whether the dashboard may run commands here
+  subnsub update [on|off]        show or set whether the dashboard may replace subnsub here
+  subnsub autoupdate [on|off]    show or set whether subnsub replaces itself, hourly, unasked
+  subnsub diagnostics            report whether program names are read here (always, where /proc allows)
+  subnsub autostart              OpenWrt: arrange (or report) starting at boot
+  subnsub spaces [RELAY]         probe the other network namespaces' exits once and print
+  subnsub netns                  say how many network namespaces this machine shows and which one subnsub runs in
+  subnsub roads                  measure every way out against the release host once and print
+  subnsub probes [--json]        check the services in probes.json once and print each verdict
+  subnsub metrics [--json]       read metrics.d/, run each command once and print every tile
+  subnsub temps                  print this machine's temperature sensors as JSON
+  subnsub metric set ID VALUE    put your own number on this machine's card (metric rm / ls too)
+  subnsub sessions search TEXT   search this machine's coding-agent sessions
+  subnsub sessions recent        list the newest coding-agent sessions here
+  subnsub sessions open --id ID  print one session's messages, a page at a time
+  subnsub sessions sync [on|off] show or set whether sessions go to the account archive
+  subnsub approvals list         the permission questions agents started from the Dashboard have open
+  subnsub trust [KEY]            list, or add, a dashboard key allowed to command this machine
+  subnsub untrust KEY            stop accepting commands signed by that key
+  subnsub passkey [add|remove]   list, add or remove a passkey that may vouch for a browser's key
+  subnsub direct [on|off]        show or set whether a browser may reach this machine directly
+  subnsub allow [KEY]            list, or add, a browser key allowed through the direct tunnel
+  subnsub disallow KEY           stop serving that browser key
+  subnsub address                print this machine's direct address and node key
+  subnsub music [on|off|add|...] show or set the music this machine shares with the browsers
                                          on its direct allowlist (tailnet and tailcat only)
-  subnsub-helper clone [use|forget]     show, save, or delete a portable terminal access copy
-  subnsub-helper run MACHINE -- CMD     run a command on a machine using a portable copy
-  subnsub-helper shell MACHINE          open an interactive terminal on a machine using a portable copy
-  subnsub-helper clones [revoke ID]     list or revoke portable copies admitted on this machine
-  subnsub-helper linux [install|remove] on an Android phone: Linux, Claude Code and Codex for its Terminal
-  subnsub-helper peers                  list your other computers this machine reaches, and what each may ask here
-  subnsub-helper nc MACHINE SERVICE     join standard input and output to a port on another of your computers
+  subnsub clone [use|forget]     show, save, or delete a portable terminal access copy
+  subnsub run MACHINE -- CMD     run a command on a machine using a portable copy
+  subnsub shell MACHINE          open an interactive terminal on a machine using a portable copy
+  subnsub clones [revoke ID]     list or revoke portable copies admitted on this machine
+  subnsub linux [install|remove] on an Android phone: Linux, Claude Code and Codex for its Terminal
+  subnsub peers                  list your other computers this machine reaches, and what each may ask here
+  subnsub nc MACHINE SERVICE     join standard input and output to a port on another of your computers
                                          (SERVICE: ssh or a port number; --via MACHINE,… to go through others,
                                          --direct to go straight there)
-  subnsub-helper mcp MACHINE            an MCP server on standard input and output: a coding agent on this machine
+  subnsub mcp MACHINE            an MCP server on standard input and output: a coding agent on this machine
                                          reads and searches the files on another of your computers
                                          (--root DIR: the folder its paths start from; --via and --direct as for nc)
-  subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
-  subnsub-helper udp [on|off|auto]      show or set whether this helper uses UDP; off sends everything through the relay,
+  subnsub carry [on|off]         show or set whether this machine carries connections between your other computers
+  subnsub udp [on|off|auto]      show or set whether subnsub uses UDP here; off sends everything through the relay,
                                          over TCP (for a machine whose network holds its UDP back); auto does that
                                          only for as long as UDP is seen to be the slow road
-  subnsub-helper measure [on|off|auto]  show or set whether this machine measures the roads to your other computers
-  subnsub-helper links                  the score of the road to each of your other computers, from what was measured
-  subnsub-helper firewall               print what the Security page reads of this computer's firewall and listening ports
-  subnsub-helper firewall-read [on|off] on Linux, as root: let this helper read the firewall's rules (a fixed read-only job)
-  subnsub-helper version                print this build's version and exit
-  subnsub-helper selftest               show what the collectors can and cannot open
+  subnsub measure [on|off|auto]  show or set whether this machine measures the roads to your other computers
+  subnsub links                  the score of the road to each of your other computers, from what was measured
+  subnsub firewall               print what the Security page reads of this computer's firewall and listening ports
+  subnsub firewall-read [on|off] on Linux, as root: let subnsub read the firewall's rules (a fixed read-only job)
+  subnsub version                print this build's version and exit
+  subnsub selftest               show what the collectors can and cannot open
 
 serve only ever shows you THIS machine. connect is the real shape:
 outbound-only, so a browser anywhere can watch a box it has no route to.
@@ -93,15 +93,15 @@ console is OFF until you turn it on here, on this machine. With it on, the
 dashboard can run a command as this user and show you the output; each command
 is its own /bin/sh -c, so nothing persists between them, and every one of them
 is written to this machine's own log before it runs. Turn it off with
-'console off' and the helper stops asking the relay for work at all.
+'console off' and subnsub stops asking the relay for work at all.
 
-update is how a helper gets replaced without a shell here. The dashboard says
+update is how subnsub gets replaced without a shell here. The dashboard says
 WHEN; what gets installed comes from the release bucket and is checked against
 the published checksum, so the relay cannot point this machine at anything else.
 Turning the console on implies it — a console can already run the installer —
 and 'update on' is for a machine that wants the button and no console. Nothing
 is downloaded until somebody presses it — unless 'autoupdate on' as well: then
-this helper looks at the bucket once an hour and installs a newer release by
+subnsub looks at the bucket once an hour and installs a newer release by
 itself, the same way the button would. autoupdate counts only while update is
 on; 'update off' switches the timer off with it.
 
@@ -133,15 +133,15 @@ diagnostics is on wherever /proc shows other processes (Linux; Android as shell
 or root) and is not a switch. It is read-only and independent of the console:
 the dashboard may request a bounded top-process resource list, but receives no
 command lines, environment, working directories or open files. There, and on
-macOS, the helper also keeps the five busiest program names beside each bucket
+macOS, subnsub also keeps the five busiest program names beside each bucket
 of this machine's own history (30 days, in history.jsonl here), so the CPU chart
 can say whose CPU it was. Names only, served over the direct tunnel to browsers
 you allowed, never sent to the relay.
 
 On Linux, a machine with other NAMED network namespaces (ip netns add — a VPN
 exit on a router, say) gets each one's exit on its card as well: every five
-minutes the helper makes one request to the relay from inside each namespace,
-and the relay reports the address it saw. The helper itself never moves. It
+minutes subnsub makes one request to the relay from inside each namespace,
+and the relay reports the address it saw. subnsub itself never moves. It
 needs the privilege to enter a namespace (root, in practice) and says nothing
 about one it cannot enter. MON_NETNS=off turns it off; MON_NETNS=a,b limits it
 to those names.
@@ -160,14 +160,14 @@ MON_TRANSPORT=relay or =tailcat forces one or the other. On a machine that is
 on a Tailscale network the same view also answers on its Tailscale address, to
 a browser on that network whose key is allowed, sealed so the network does not
 have to be trusted; MON_TAILNET=off keeps that port closed. A browser that
-may open a terminal may also see and work this machine's screen: the helper
+may open a terminal may also see and work this machine's screen: subnsub
 connects to the VNC server already running here (127.0.0.1:5900, or the port
 MON_SCREEN_PORT names) and carries its bytes both ways, and that server asks
 for its own password. It never starts or configures one. MON_SCREEN=off turns
 the screen off while leaving the terminal on. A Mac's screen is shown only
 where out, the Mac app, is installed; there out can show it itself, as video
-with the Mac's sound, once its own switch for that is on: the helper hands
-out the session's streams and reads none of them. A primary helper also keeps
+with the Mac's sound, once its own switch for that is on: subnsub hands
+out the session's streams and reads none of them. The main computer also keeps
 the files out is asked to give a link to, and answers each link on its
 Tailscale address to whoever holds it (10 GB at most, MON_HOST_MAX_GB for
 another amount; MON_HOST=off for none). It keeps a copy of out's History too:
@@ -190,7 +190,7 @@ which of them it may dial, and what each may ask here: ssh, a port on this
 machine's own loopback, or to be carried onward. 'nc <machine> ssh' joins this
 command's input and output to that computer's sshd, which still asks for its
 own key or password, so ssh can go through it:
-  ssh -o ProxyCommand='subnsub-helper nc %h ssh' user@machine
+  ssh -o ProxyCommand='subnsub nc %h ssh' user@machine
 It goes the way the Monitor page chose for that computer: straight there, or
 through others of your computers. '--via a,b' goes through those in that order
 instead, and '--direct' straight there; what passes through a computer on the
@@ -207,7 +207,7 @@ their text there. It only looks: nothing is written or run. It is let in by
 the rule that lets this machine ask ssh of that computer, and goes the way nc
 goes. '--root DIR' is the folder its paths start from (the home folder there
 when left out). Add it to an agent as a command, for example:
-  claude mcp add server -- subnsub-helper mcp server --root '~/project'
+  claude mcp add server -- subnsub mcp server --root '~/project'
 
 music is OFF until 'music on' here, or until the console is: a machine whose
 console is on and which has pinned a dashboard key has music on, and that
@@ -342,7 +342,7 @@ func main() {
 
 	case "unregister":
 		if len(args) != 2 {
-			warnf("usage: subnsub-helper unregister URL")
+			warnf("usage: subnsub unregister URL")
 			os.Exit(2)
 		}
 		// The installer's uninstall, its one call into the helper, with the
@@ -373,9 +373,9 @@ func main() {
 		// Its name and icon where the system lists what runs in the
 		// background (appicon_*.go). As above: an update brings it.
 		startAppIcon()
-		// A machine installed under the old name answers to the new one
+		// A machine installed under an older name answers to the new one
 		// too (name.go).
-		bridgeLegacyName()
+		bridgeOldNames()
 		if len(args) < 2 {
 			fmt.Print(usage)
 			os.Exit(2)
@@ -832,16 +832,16 @@ func main() {
 				os.Exit(runSessionsSyncCLI(args[2:]))
 			}
 		}
-		warnf("usage: subnsub-helper sessions search [--limit N] [--json] [--project NAME] [--since WHEN] [--until WHEN] [--] TEXT...")
-		warnf("       subnsub-helper sessions recent [--limit N] [--json] [--project NAME] [--since WHEN] [--until WHEN]")
+		warnf("usage: subnsub sessions search [--limit N] [--json] [--project NAME] [--since WHEN] [--until WHEN] [--] TEXT...")
+		warnf("       subnsub sessions recent [--limit N] [--json] [--project NAME] [--since WHEN] [--until WHEN]")
 		warnf("       (WHEN is 7d, 24h, 30m, 4w, 2026-08-01 or a full RFC3339 stamp; both bound the session's LAST activity)")
 		warnf("       search also takes --term TEXT (a phrase, spaces and all), --not TEXT (must NOT appear),")
 		warnf("       --re PATTERN and --not-re PATTERN; all repeatable, all case-insensitive")
 		warnf("       and --role user|assistant|tool, which narrows to who said it (search only —")
 		warnf("       every session holds a user message, so a LISTING narrowed by role is not narrowed)")
-		warnf("       subnsub-helper sessions open --id ID [--around N | --before N | --after N] [--json]")
-		warnf("       subnsub-helper sessions where --id ID [--json]   (the directory it ran in, to resume it there)")
-		warnf("       subnsub-helper sessions sync [on|off] [--dry-run] [--json]")
+		warnf("       subnsub sessions open --id ID [--around N | --before N | --after N] [--json]")
+		warnf("       subnsub sessions where --id ID [--json]   (the directory it ran in, to resume it there)")
+		warnf("       subnsub sessions sync [on|off] [--dry-run] [--json]")
 		warnf("(reads the coding-agent sessions on this machine; the dashboard's fleet search runs the same verbs)")
 		os.Exit(2)
 

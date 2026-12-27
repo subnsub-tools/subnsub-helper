@@ -449,7 +449,7 @@ func TestMcpServe(t *testing.T) {
 		ServerInfo      struct{ Name string }
 	}
 	if r := rpc("initialize", `{"protocolVersion":"2025-03-26","capabilities":{}}`); json.Unmarshal(r.Result, &init) != nil ||
-		init.ProtocolVersion != "2025-03-26" || init.ServerInfo.Name != "subnsub-helper" ||
+		init.ProtocolVersion != "2025-03-26" || init.ServerInfo.Name != "subnsub" ||
 		!strings.Contains(init.Instructions, proj) || !strings.Contains(init.Instructions, "AGENTS.md") {
 		t.Fatalf("initialize: %s", r.Result)
 	}

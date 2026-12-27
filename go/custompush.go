@@ -373,7 +373,7 @@ func runMetricPush(args []string) int {
 	}
 	c, err := sockDial(path, 2*time.Second)
 	if err != nil {
-		warnf("no helper is listening on %s (is the service running, and is it 2026.09.19.1 or newer?): %v", path, err)
+		warnf("subnsub is not listening on %s (is the service running, and is it 2026.09.19.1 or newer?): %v", path, err)
 		return 1
 	}
 	defer c.Close()
@@ -397,7 +397,7 @@ func runMetricPush(args []string) int {
 			return false
 		}
 		if !replies.Scan() {
-			warnf("the helper closed the connection")
+			warnf("subnsub closed the connection")
 			code = 1
 			return false
 		}

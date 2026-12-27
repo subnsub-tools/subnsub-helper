@@ -340,7 +340,7 @@ func runSessionsSearchCLI(rest []string) int {
 	// decides the term a snippet is cut around.
 	q.terms = append(q.terms, sessTerms(strings.Join(parts, " "))...)
 	if q.empty() {
-		warnf("usage: subnsub-helper sessions search [--limit N] [--project NAME] [--since WHEN] [--until WHEN]")
+		warnf("usage: subnsub sessions search [--limit N] [--project NAME] [--since WHEN] [--until WHEN]")
 		warnf("       [--term TEXT] [--not TEXT] [--re PATTERN] [--not-re PATTERN] [--json] [--] TEXT...")
 		warnf("a search needs something to look FOR: exclusions alone would match every message ever written")
 		return 2

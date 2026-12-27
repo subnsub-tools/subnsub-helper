@@ -101,7 +101,7 @@ func runUninstall(c consoleCmd) consoleResult {
 		res.Error = "busy"
 		return res
 	}
-	warnf("uninstall: asked from the Dashboard; removing this helper")
+	warnf("uninstall: asked from the Dashboard; removing subnsub")
 	// What the helper cannot take away itself, as the lines that would:
 	// said now, for the page to show, since nothing will answer later.
 	res.Out = plan.rootLeft
@@ -115,8 +115,8 @@ func runUninstall(c consoleCmd) consoleResult {
 // page is still listening.
 type uninstallPlan struct {
 	home  string // the account's home (a page-installed phone: the helper's own)
-	conf  string // ~/.config/subnsub-helper, or the old name's
-	name  string // subnsub-helper, or subnsub-monitor on an install from before the rename
+	conf  string // ~/.config/subnsub, or an older name's
+	name  string // subnsub, or the older name an install from before goes by (name.go)
 	bin   string // the binary the service runs
 	label string // the launchd label (macOS)
 	relay string
@@ -140,7 +140,7 @@ func uninstallPlanHere() (uninstallPlan, string) {
 	p.name = installName()
 	// The directory is the install's by its name alone; anything else is
 	// not this code's to delete, whatever the environment says.
-	if b := filepath.Base(p.conf); b != helperName && b != legacyName {
+	if b := filepath.Base(p.conf); b != helperName && !oldInstallName(b) {
 		return p, "uninstall-unknown"
 	}
 	man := readManifest(filepath.Join(p.conf, "manifest"))
@@ -184,7 +184,7 @@ func readManifest(path string) map[string]string {
 		}
 		switch k {
 		case "INSTALLED_BIN":
-			if filepath.IsAbs(v) && strings.HasPrefix(filepath.Base(v), legacyName) || filepath.IsAbs(v) && strings.HasPrefix(filepath.Base(v), helperName) {
+			if filepath.IsAbs(v) && ownBinaryName(filepath.Base(v)) {
 				out[k] = filepath.Clean(v)
 			}
 		case "INSTALLED_LABEL":
@@ -231,7 +231,7 @@ func selfUninstall(p uninstallPlan) {
 	}
 	if p.relay != "" {
 		if err := unregisterMachine(p.relay, nil); err != nil {
-			warnf("uninstall: the relay was not told (%v); removing this helper anyway", err)
+			warnf("uninstall: the relay was not told (%v); removing subnsub anyway", err)
 		}
 	}
 	uninstallAway()
@@ -268,7 +268,7 @@ func uninstallAway() {
 // directory, and what is mounted there is somebody else's.
 func removeAllOwn(dir string) error {
 	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) == "/" {
-		return errors.New("not a directory of the helper's")
+		return errors.New("not a directory of subnsub's")
 	}
 	if mountedUnder(dir) {
 		return errors.New(dir + " has something mounted inside it")

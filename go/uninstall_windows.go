@@ -55,7 +55,7 @@ func endOwnProcesses(p uninstallPlan) {
 // (supervisorsDown).
 func removeOwnFiles(p uninstallPlan) {
 	if err := removeAllOwn(p.conf); err != nil {
-		warnf("uninstall: some of %s is still in use; it goes once the helper has ended", p.conf)
+		warnf("uninstall: some of %s is still in use; it goes once subnsub has ended", p.conf)
 	}
 	if p.bin != "" {
 		os.Remove(p.bin + ".prev")
@@ -69,7 +69,7 @@ func removeOwnFiles(p uninstallPlan) {
 func supervisorsDown(p uninstallPlan) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for _, task := range []string{helperName, legacyName} {
+	for _, task := range installNames {
 		c := exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/TN", task, "/F")
 		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 		c.Run()
@@ -103,6 +103,11 @@ func afterExit(p uninstallPlan) error {
 		if p.bin != "" {
 			s.WriteString("Remove-Item -LiteralPath " + psQuote(p.bin) + " -Force;")
 			s.WriteString("Remove-Item -LiteralPath " + psQuote(p.bin+".prev") + " -Force;")
+			// The subnsub.cmd put beside a program installed under an
+			// older name (name.go), where it is that and nobody's own.
+			if shim := filepath.Join(filepath.Dir(p.bin), bridgeShim); bridgeShimOurs(shim) {
+				s.WriteString("Remove-Item -LiteralPath " + psQuote(shim) + " -Force;")
+			}
 			// Old programs a terminal still held when an update replaced them
 			// (update_windows.go).
 			s.WriteString("Get-ChildItem -LiteralPath " + psQuote(filepath.Dir(p.bin)) + " -Filter " + psQuote(filepath.Base(p.bin)+".prev.*") + " -Force | Remove-Item -Force;")

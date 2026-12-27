@@ -154,7 +154,7 @@ func TestPickTokenRefusesAnotherAccountsToken(t *testing.T) {
 func TestStoredTokenIsScopedToItsRelay(t *testing.T) {
 	dir := t.TempDir()
 	setHome(t, dir)
-	conf := filepath.Join(dir, ".config", "subnsub-helper")
+	conf := filepath.Join(dir, ".config", helperName)
 	if err := os.MkdirAll(conf, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestSaveTokenLeavesNoTempFileBehind(t *testing.T) {
 	if err := saveToken(officialRelay, fakeToken(time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(dir, ".config", "subnsub-helper", tokenFile+".new")
+	stale := filepath.Join(dir, ".config", helperName, tokenFile+".new")
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Error("the staging file must not survive a successful save — it holds a bearer secret")
 	}
@@ -634,7 +634,7 @@ func writeTokenFile(t *testing.T, body string) string {
 	t.Helper()
 	home := t.TempDir()
 	setHome(t, home)
-	dir := filepath.Join(home, ".config", "subnsub-helper")
+	dir := filepath.Join(home, ".config", helperName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +717,7 @@ func TestInstalledEnvRefusesWhatItCannotVouchFor(t *testing.T) {
 	// A directory where the file should be.
 	home := t.TempDir()
 	setHome(t, home)
-	if err := os.MkdirAll(filepath.Join(home, ".config", "subnsub-helper", "token"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".config", helperName, "token"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if env := installedEnv(); len(env) != 0 {

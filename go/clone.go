@@ -667,7 +667,7 @@ func runClonesCLI(args []string) int {
 		return 0
 	}
 	if len(args) > 0 {
-		warnf("usage: subnsub-helper clones [revoke <id>]")
+		warnf("usage: subnsub clones [revoke <id>]")
 		return 2
 	}
 	t := loadTrust()

@@ -263,7 +263,7 @@ func TestCleanID(t *testing.T) {
 func TestSetLabelRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	setHome(t, dir)
-	conf := filepath.Join(dir, ".config", "subnsub-helper")
+	conf := filepath.Join(dir, ".config", helperName)
 
 	if err := setLabel("  tokyo  "); err != nil {
 		t.Fatal(err)

@@ -515,7 +515,7 @@ func runDirect(ctx context.Context) {
 	for ctx.Err() == nil {
 		if len(loadAllowedClients()) == 0 {
 			if !waited {
-				warnf("direct: no browser is allowed yet — run:  subnsub-helper allow <nodekey:...>")
+				warnf("direct: no browser is allowed yet — run:  subnsub allow <nodekey:...>")
 				warnf("direct: (the key is shown on the Monitor page; the tunnel starts when one is added)")
 				waited = true
 			}
@@ -1662,7 +1662,7 @@ func runDirectCLI(args []string) int {
 		fmt.Printf("on   (%s)\n", agentID())
 		if n := len(loadAllowedClients()); n == 0 {
 			fmt.Println("no browser is allowed yet, so the tunnel is not running —")
-			fmt.Println("  subnsub-helper allow <nodekey:...>   (the key is on the Monitor page)")
+			fmt.Println("  subnsub allow <nodekey:...>   (the key is on the Monitor page)")
 		} else {
 			fmt.Printf("%d browser key(s) allowed\n", n)
 		}
@@ -1670,7 +1670,7 @@ func runDirectCLI(args []string) int {
 		fmt.Printf("off  (%s)\n", agentID())
 	}
 	if len(args) > 0 {
-		fmt.Println("takes effect when the helper restarts (systemctl --user restart subnsub-helper,")
+		fmt.Printf("takes effect when subnsub restarts (systemctl --user restart %s,\n", installName())
 		fmt.Println("or re-run the installer)")
 	}
 	return 0
@@ -1695,7 +1695,7 @@ func runAllowCLI(args []string) int {
 	}
 	fmt.Printf("allowed (%s)\n", agentID())
 	if !directEnabled() {
-		fmt.Println("note: direct mode is off; 'subnsub-helper direct on' and a restart turn the tunnel on")
+		fmt.Println("note: direct mode is off; 'subnsub direct on' and a restart turn the tunnel on")
 	}
 	return 0
 }
@@ -1732,7 +1732,7 @@ func runAddressCLI() int {
 	} else if directEnabled() {
 		fmt.Println("(no address yet — the tunnel publishes one once it is up)")
 	} else {
-		fmt.Println("(direct mode is off — 'subnsub-helper direct on')")
+		fmt.Println("(direct mode is off — 'subnsub direct on')")
 	}
 	fmt.Printf("node key: %s\n", pub.String())
 	if s := pairingStatusLine(conf, time.Now()); s != "" {

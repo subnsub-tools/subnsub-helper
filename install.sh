@@ -494,6 +494,14 @@ uninstall_one() {
     for _n in subnsub-helper "$OLD_NAME"; do
         [ -L "$_bd/$_n" ] && rm -f "$_bd/$_n"
     done
+    # And subnsub, the command a release from 2026-12-27 on puts beside the
+    # binary as a link to it (go/name.go). Only where it points at this
+    # install's binary: a subnsub of somebody's own is left alone.
+    if [ -L "$_bd/subnsub" ] && command -v readlink >/dev/null 2>&1; then
+        case "$(readlink "$_bd/subnsub" 2>/dev/null)" in
+          subnsub-helper|"$OLD_NAME"|"$_bd/subnsub-helper"|"$_bd/$OLD_NAME") rm -f "$_bd/subnsub" ;;
+        esac
+    fi
     # Then the directory itself, with whatever else the helper kept in it: an
     # uninstall leaves nothing of the helper's behind, as the uninstall from
     # the panel leaves nothing (go/uninstall.go). The files above went first,

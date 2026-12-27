@@ -17,7 +17,10 @@ out="${1:-dist}"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 # Clear what a previous run left so removed targets do not linger in dist/.
-rm -f "$out"/subnsub-helper-* "$out"/subnsub-monitor-* "$out"/subnsub-telegram-* "$out/SHA256SUMS"
+# Every name a build has had: subnsub-<os>-<arch>, and the earlier names'
+# copies (prior-names.sh).
+rm -f "$out"/subnsub-linux-* "$out"/subnsub-darwin-* "$out"/subnsub-freebsd-* "$out"/subnsub-windows-* "$out"/subnsub-android-* \
+      "$out"/subnsub-helper-* "$out"/subnsub-monitor-* "$out"/subnsub-telegram-* "$out/SHA256SUMS"
 version=$(sed -n 's/^const helperVersion = "\(.*\)"$/\1/p' version.go)
 [ -n "$version" ] || { echo "no helperVersion in version.go" >&2; exit 1; }
 
@@ -84,12 +87,12 @@ for target in linux/amd64 linux/arm64 linux/arm \
     arch=${target#*/}
     ext=""
     [ "$os" = windows ] && ext=".exe"
-    bin="$out/subnsub-helper-$os-$arch$ext"
+    bin="$out/subnsub-$os-$arch$ext"
     goarm=""
     [ "$arch" = arm ] && goarm=7
     if [ "$os" = windows ]; then
         # GOOS and the rest empty: the tool runs here, whatever they say.
-        for prog in subnsub-helper subnsub-telegram; do
+        for prog in subnsub subnsub-telegram; do
             syso=rsrc_windows_$arch.syso
             [ "$prog" = subnsub-telegram ] && syso=../telegram/$syso
             GOOS= GOARCH= GOARM= "$go" run ./tools/winres "$arch" "$version" "$prog.exe" "$syso" \
@@ -125,6 +128,6 @@ done
 
 # Checksums, so install.sh can grow a verification step and so a published
 # release has something to compare against.
-( cd "$out" && sha256sum subnsub-helper-* subnsub-telegram-* > SHA256SUMS 2>/dev/null \
-  || shasum -a 256 subnsub-helper-* subnsub-telegram-* > SHA256SUMS )
+( cd "$out" && sha256sum subnsub-linux-* subnsub-darwin-* subnsub-freebsd-* subnsub-windows-* subnsub-android-* subnsub-telegram-* > SHA256SUMS 2>/dev/null \
+  || shasum -a 256 subnsub-linux-* subnsub-darwin-* subnsub-freebsd-* subnsub-windows-* subnsub-android-* subnsub-telegram-* > SHA256SUMS )
 echo "wrote $out/SHA256SUMS"

@@ -6,7 +6,7 @@
 # Every SUM_<os>_<arch> line of install.sh takes the SHA-256 DIST/SHA256SUMS
 # gives subnsub-helper-<os>-<arch>, and RELEASE the version, which install.sh
 # fetches from GitHub first. install.ps1 is the same for Windows: its
-# $SUM_windows_<arch> lines take subnsub-helper-windows-<arch>.exe's, and
+# $SUM_windows_<arch> lines take subnsub-windows-<arch>.exe's, and
 # $Release the version. A target an installer names and SHA256SUMS does not
 # list, or a file SHA256SUMS lists and neither installer names, is an error:
 # a machine that would download a binary it cannot verify, or one it is never
@@ -38,7 +38,7 @@ targets=$(sed -n 's/^SUM_\([a-z0-9_]*\)=.*/\1/p' "$tmp")
 [ -n "$targets" ] || { echo "no SUM_ lines in $installer" >&2; exit 1; }
 n=0
 for t in $targets; do
-    name="subnsub-helper-$(echo "$t" | tr '_' '-')"
+    name="subnsub-$(echo "$t" | tr '_' '-')"
     s=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1; exit }' "$sums")
     case "$s" in
       *[!0-9a-f]*|'') echo "$sums lists no $name" >&2; exit 1 ;;
@@ -51,7 +51,7 @@ done
 pstargets=$(sed -n 's/^\$SUM_\(windows_[a-z0-9]*\) = .*$/\1/p' "$pst")
 [ -n "$pstargets" ] || { echo "no SUM_windows_ lines in $psinstaller" >&2; exit 1; }
 for t in $pstargets; do
-    name="subnsub-helper-$(echo "$t" | tr '_' '-').exe"
+    name="subnsub-$(echo "$t" | tr '_' '-').exe"
     s=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1; exit }' "$sums")
     case "$s" in
       *[!0-9a-f]*|'') echo "$sums lists no $name" >&2; exit 1 ;;
@@ -64,7 +64,9 @@ for t in $pstargets; do
 done
 # The helper's binaries; subnsub-telegram is fetched by a helper, never by an
 # installer (telegram.go).
-listed=$(awk 'NF >= 2 && $2 !~ /^\*?subnsub-telegram-/' "$sums" | wc -l | tr -d ' ')
+# Each binary once: not subnsub-telegram, and not the copies under the
+# earlier name (prior-names.sh).
+listed=$(awk 'NF >= 2 && $2 !~ /^\*?subnsub-(telegram|helper)-/' "$sums" | wc -l | tr -d ' ')
 [ "$listed" -eq "$n" ] || { echo "$sums lists $listed files; the installers carry $n checksums" >&2; exit 1; }
 awk -v v="$version" 'index($0, "$Release = \047") == 1 { sub(/^\$Release = \047[^\047]*\047/, "$Release = \047" v "\047") } { print }' "$pst" > "$pst.n" && mv "$pst.n" "$pst"
 grep -qF "\$Release = '$version' " "$pst" || { echo "$psinstaller has no Release line to stamp" >&2; exit 1; }

@@ -158,7 +158,7 @@ try {
     $sys = Field $one 'system'
     $line = 'reading: Windows {0} {1}, {2} processors, memory {3}% of {4} bytes, disk {5}%, up {6} s' -f (Field $sys 'os_version'), (Field $sys 'arch'), (Field $sys 'cpu_count'), (Field $sys 'mem_used_percent'), (Field $sys 'mem_total'), (Field $sys 'disk_used_percent'), (Field $sys 'uptime_sec')
     Say $line
-    $kept = Join-Path $HomeDir '.config\subnsub-helper'
+    $kept = Join-Path $HomeDir '.config\subnsub'
     if (-not (Test-Path -LiteralPath $kept)) { throw "the helper kept nothing in $kept" }
     Say ('kept in its home: ' + ((Get-ChildItem -LiteralPath $kept -Name) -join ', '))
 
@@ -191,7 +191,7 @@ try {
         $asked.Add("$($req.HttpMethod) $($req.Url.AbsolutePath)")
         if ($req.HttpMethod -eq 'POST' -and $req.Url.AbsolutePath -eq '/push') {
             if ($req.Headers['Authorization'] -ne "Bearer $token") { Send-Answer $ctx 401 '{}'; throw 'a push without the token it was given' }
-            if ($req.UserAgent -ne 'subnsub-helper') { Send-Answer $ctx 400 '{}'; throw "a push from '$($req.UserAgent)'" }
+            if ($req.UserAgent -ne 'subnsub') { Send-Answer $ctx 400 '{}'; throw "a push from '$($req.UserAgent)'" }
             $pushes.Add(($body | ConvertFrom-Json))
             Send-Answer $ctx 200 '{}'
             Say "push $($pushes.Count): $($body.Length) characters"

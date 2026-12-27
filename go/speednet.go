@@ -123,7 +123,7 @@ func speedNetTicket(ctx context.Context) (string, time.Time) {
 			return "", time.Time{}
 		}
 		req.Header.Set("Authorization", "Bearer "+ref.tok.get())
-		req.Header.Set("User-Agent", "subnsub-helper")
+		req.Header.Set("User-Agent", "subnsub")
 		relaySign(req, agent, nil)
 		resp, err := client.Do(req)
 		if err != nil {
@@ -275,7 +275,7 @@ func speedNetReq(ctx context.Context, method, path string, body io.Reader) (*htt
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "subnsub-helper/"+helperVersion)
+	req.Header.Set("User-Agent", "subnsub/"+helperVersion)
 	if ticket != "" {
 		req.Header.Set(speedNetTicketHeader, ticket)
 	}

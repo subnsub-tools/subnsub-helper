@@ -47,7 +47,7 @@ const (
 	roadsSampleBudget = 12 * time.Second
 	// The sample asset: the one target every release publishes. Which
 	// platform's bytes come back does not matter; their speed does.
-	roadsSampleAsset = "subnsub-helper-linux-amd64"
+	roadsSampleAsset = "subnsub-linux-amd64"
 	roadsEnvVar      = "MON_ROADS"
 	roadDialTimeout  = 5 * time.Second
 	// A download that moves nothing for this long is on a dead or crawling
@@ -190,7 +190,7 @@ func contains(list []string, s string) bool {
 func netnsSay() string {
 	ni := netnsInfo()
 	if ni == nil {
-		return "network namespaces are not something this platform shows; this helper runs in the only one"
+		return "network namespaces are not something this platform shows; subnsub runs in the only one"
 	}
 	all := append([]string(nil), ni.Names...)
 	if ni.Own == "init" || ni.Own == "unnamed" {
@@ -200,7 +200,7 @@ func netnsSay() string {
 	if ni.Count == 1 {
 		word = "network namespace"
 	}
-	return itoa(ni.Count) + " " + word + " (" + strings.Join(all, ", ") + "); this helper runs in " + ni.Own
+	return itoa(ni.Count) + " " + word + " (" + strings.Join(all, ", ") + "); subnsub runs in " + ni.Own
 }
 
 func roadLabel(name string) string {
@@ -298,7 +298,7 @@ func roadMeasureWithin(ctx context.Context, base, name string) *Road {
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	req.Header.Set("Range", "bytes=0-"+itoa(roadsSampleBytes-1))
 	out := &Road{Name: name, CheckedAt: now()}
 	started := time.Now()

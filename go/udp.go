@@ -325,17 +325,17 @@ func udpRunning() (off, ok bool) {
 }
 
 const (
-	udpSaysAuto = "automatic: this helper uses UDP, and takes the relay, over TCP, for as long as UDP is seen to be the slow road"
-	udpSaysOn   = "on: this helper looks for a way straight to your other computers and browsers over UDP, and goes through the relay where there is none"
-	udpSaysOff  = "off: this helper's connections use no UDP; everything they send to your other computers and browsers goes through the relay, over TCP. What goes through stays encrypted between the two ends"
+	udpSaysAuto = "automatic: subnsub uses UDP here, and takes the relay, over TCP, for as long as UDP is seen to be the slow road"
+	udpSaysOn   = "on: subnsub looks for a way straight to your other computers and browsers over UDP, and goes through the relay where there is none"
+	udpSaysOff  = "off: subnsub's connections from here use no UDP; everything they send to your other computers and browsers goes through the relay, over TCP. What goes through stays encrypted between the two ends"
 )
 
 // udpTakes says how the running helper takes a turned switch on this system.
 func udpTakes() string {
 	if runtime.GOOS == "windows" {
-		return "the running helper stops within a few seconds and its task starts it again, within about a minute"
+		return "the running subnsub stops within a few seconds and its task starts it again, within about a minute"
 	}
-	return "the running helper takes this within a few seconds: its connections end and are made again"
+	return "the running subnsub takes this within a few seconds: its connections end and are made again"
 }
 
 // udpAutoNow says in words where the automatic switch stands.
@@ -384,12 +384,12 @@ func runUDPCLI(args []string) int {
 		switch running, ok := udpRunning(); {
 		case !ok:
 			if !saved && udpOff() {
-				fmt.Println("(" + udpKnob + " is set in this environment: a helper started from it uses no UDP)")
+				fmt.Println("(" + udpKnob + " is set in this environment: subnsub started from it uses no UDP)")
 			}
 		case running && !saved:
-			fmt.Println("the running helper uses no UDP all the same: it has yet to take the switch, or " + udpEnvVar + "=off or " + udpKnob + " is in the environment it was started with")
+			fmt.Println("the running subnsub uses no UDP all the same: it has yet to take the switch, or " + udpEnvVar + "=off or " + udpKnob + " is in the environment it was started with")
 		case !running && saved:
-			fmt.Println("the running helper still uses UDP: it has yet to take the switch")
+			fmt.Println("the running subnsub still uses UDP: it has yet to take the switch")
 		}
 		return 0
 	case len(args) == 1 && (args[0] == "on" || args[0] == "off" || args[0] == "auto"):
@@ -398,18 +398,18 @@ func runUDPCLI(args []string) int {
 			return 1
 		}
 		if args[0] != "off" && udpEnvOff() {
-			defer fmt.Println("(" + udpEnvVar + "=off is in this environment; where the running helper has it too, it stays off)")
+			defer fmt.Println("(" + udpEnvVar + "=off is in this environment; where the running subnsub has it too, it stays off)")
 		}
 		switch args[0] {
 		case "on":
 			fmt.Println("on; " + udpTakes())
 		case "auto":
-			fmt.Println("automatic; the running helper takes this within a few seconds. It uses UDP, and where what it sends to another of your computers is held back to a crawl, it starts again to send through the relay once nothing is open, and tries UDP again later")
+			fmt.Println("automatic; the running subnsub takes this within a few seconds. It uses UDP, and where what it sends to another of your computers is held back to a crawl, it starts again to send through the relay once nothing is open, and tries UDP again later")
 		default:
 			fmt.Println("off; " + udpTakes() + ", through the relay. For a machine whose network holds its UDP back; elsewhere the way straight there is the faster one")
 		}
 		return 0
 	}
-	warnf("say: subnsub-helper udp [on|off|auto]")
+	warnf("say: subnsub udp [on|off|auto]")
 	return 2
 }

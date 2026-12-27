@@ -69,7 +69,7 @@ func macAppPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, "Library", "Application Support", "subnsub-helper", macAppFile), nil
+	return filepath.Join(home, "Library", "Application Support", macAppFolder, macAppFile), nil
 }
 
 // macAnswers is what was settled on this Mac, "" before anything was.
@@ -395,7 +395,7 @@ func startAppIcon() {
 		case err != nil:
 			warnf("app-icon: %v", err)
 		case changed:
-			warnf("app-icon: System Settings lists this helper as %s from now on", macAppName)
+			warnf("app-icon: System Settings lists subnsub as %s from now on", macAppName)
 		}
 	})
 }

@@ -438,7 +438,7 @@ func parseAdapters(raw []byte) (*adapterSet, error) {
 		return nil, errors.New("adapters: no version or no vendors")
 	}
 	if set.MinHelper != "" && (!validVersion(set.MinHelper) || !versionAtLeast(helperVersion, set.MinHelper)) {
-		return nil, errors.New("adapters: this table needs helper " + cleanText(set.MinHelper, 16) + " or newer")
+		return nil, errors.New("adapters: this table needs subnsub " + cleanText(set.MinHelper, 16) + " or newer")
 	}
 	for vendor, ad := range set.Vendors {
 		if ad == nil || ad.Provider == "" || len(ad.Requests) == 0 {
@@ -449,7 +449,7 @@ func parseAdapters(raw []byte) (*adapterSet, error) {
 				// A command and no URL, and only one this program may run
 				// as written (tabled.go).
 				if r.URL != "" || len(r.Fallback) > 0 || !r.Run.valid() {
-					return nil, errors.New("adapters: " + vendor + " names a command this helper does not run")
+					return nil, errors.New("adapters: " + vendor + " names a command subnsub does not run")
 				}
 				continue
 			}

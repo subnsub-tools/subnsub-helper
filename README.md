@@ -1,5 +1,7 @@
 # subnsub-helper
 
+> Since 2026-12-27 the program and its command are `subnsub`. This release is the first step: a machine that updates gains the `subnsub` command beside the one it has (`subnsub-helper …` goes on working), the program's own messages say `subnsub`, and every release carries each binary under both names, `subnsub-<os>-<arch>` and `subnsub-helper-<os>-<arch>`, the same bytes. The installers still install it as `subnsub-helper`, so the paths and service names on this page are as they are on a machine; they and this repository's name follow in a later release.
+>
 > Until 2026-11-06 this repository and the helper were called `subnsub-monitor`. A machine installed before then keeps its old binary, directory and service names until it is installed again (the installer moves it over), and runs the same code: it updates itself as before.
 
 The open-source host agent for [SUB&SUB Monitor](https://tools.subnsub.com/monitor) — a single static Go binary that runs on remote machines, collects AI coding tool quotas and system health metrics, and reports them outbound without opening any inbound ports.

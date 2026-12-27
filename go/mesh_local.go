@@ -307,9 +307,9 @@ func meshRefusal(code string) string {
 	case "not-allowed":
 		return "the other computer does not give this one that"
 	case "console-off":
-		return "the console is off on that computer; there: subnsub-helper console on"
+		return "the console is off on that computer; there: subnsub console on"
 	case "carry-off":
-		return "a computer on the way does not carry for others; there: subnsub-helper carry on"
+		return "a computer on the way does not carry for others; there: subnsub carry on"
 	case "refused":
 		return "nothing listens on that port there"
 	case "bad-identity":
@@ -395,14 +395,14 @@ func meshSvcArg(s string) (string, bool) {
 func meshOpenCLI(machine, svc string, via []string, direct bool) (net.Conn, *bufio.Reader, string, error) {
 	c, err := meshDialSock()
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("the helper is not running on this machine, so there is no tunnel to ask: %v", err)
+		return nil, nil, "", fmt.Errorf("subnsub is not running on this machine, so there is no tunnel to ask: %v", err)
 	}
 	io.WriteString(c, `{"op":"peers"}`+"\n")
 	var view meshPeersAnswer
 	err = json.NewDecoder(c).Decode(&view)
 	c.Close()
 	if err != nil || !view.OK {
-		return nil, nil, "", errors.New("the helper on this machine did not answer")
+		return nil, nil, "", errors.New("subnsub on this machine did not answer")
 	}
 	dst, err := meshFind(view.Peers, machine)
 	if err != nil {
@@ -421,18 +421,18 @@ func meshOpenCLI(machine, svc string, via []string, direct bool) (net.Conn, *buf
 	}
 	c, err = meshDialSock()
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("the helper on this machine stopped answering: %v", err)
+		return nil, nil, "", fmt.Errorf("subnsub on this machine stopped answering: %v", err)
 	}
 	b, _ := json.Marshal(ask)
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		c.Close()
-		return nil, nil, "", fmt.Errorf("the helper on this machine stopped answering: %v", err)
+		return nil, nil, "", fmt.Errorf("subnsub on this machine stopped answering: %v", err)
 	}
 	r := bufio.NewReader(c)
 	line, err := putReadLine(r)
 	if err != nil {
 		c.Close()
-		return nil, nil, "", fmt.Errorf("the helper on this machine stopped answering: %v", err)
+		return nil, nil, "", fmt.Errorf("subnsub on this machine stopped answering: %v", err)
 	}
 	name := dst.Name
 	if name == "" {
@@ -466,14 +466,14 @@ func runNcCLI(args []string) int {
 		case strings.HasPrefix(a, "--via="):
 			via = append(via, strings.Split(strings.TrimPrefix(a, "--via="), ",")...)
 		case strings.HasPrefix(a, "-"):
-			warnf("say: subnsub-helper nc MACHINE SERVICE [--via MACHINE,… | --direct]")
+			warnf("say: subnsub nc MACHINE SERVICE [--via MACHINE,… | --direct]")
 			return 2
 		default:
 			pos = append(pos, a)
 		}
 	}
 	if len(pos) != 2 || (direct && len(via) > 0) {
-		warnf("say: subnsub-helper nc MACHINE SERVICE [--via MACHINE,… | --direct] — SERVICE is ssh or a port number")
+		warnf("say: subnsub nc MACHINE SERVICE [--via MACHINE,… | --direct] — SERVICE is ssh or a port number")
 		return 2
 	}
 	svc, ok := meshSvcArg(pos[1])
@@ -538,7 +538,7 @@ func (m meshCountWriter) Write(p []byte) (int, error) {
 // them, read from its own files, so it answers with no helper running.
 func runPeersCLI(args []string) int {
 	if len(args) > 0 {
-		warnf("say: subnsub-helper peers")
+		warnf("say: subnsub peers")
 		return 2
 	}
 	if !meshSupported {
@@ -560,15 +560,15 @@ func runPeersCLI(args []string) int {
 		fmt.Println("reaching other computers: off (no dashboard key is pinned here)")
 	default:
 		fmt.Printf("ports here, for the computers below: %s (given while the console is on)\n", onOff(view.Serving))
-		fmt.Printf("carrying for other computers: %s ('subnsub-helper carry on' or 'off')\n", onOff(view.Carry))
+		fmt.Printf("carrying for other computers: %s ('subnsub carry on' or 'off')\n", onOff(view.Carry))
 	}
 	switch {
 	case view.UDPAuto != nil && view.UDPOff:
-		fmt.Println("UDP: automatic, and through the relay now: UDP was seen to be the slow road ('subnsub-helper udp')")
+		fmt.Println("UDP: automatic, and through the relay now: UDP was seen to be the slow road ('subnsub udp')")
 	case view.UDPAuto != nil:
-		fmt.Println("UDP: automatic, and in use now ('subnsub-helper udp')")
+		fmt.Println("UDP: automatic, and in use now ('subnsub udp')")
 	case view.UDPOff:
-		fmt.Println("UDP: off; everything this helper sends goes through the relay, over TCP ('subnsub-helper udp on')")
+		fmt.Println("UDP: off; everything subnsub sends from here goes through the relay, over TCP ('subnsub udp on')")
 	}
 	if view.On && view.Net.Print != "" {
 		switch {
@@ -628,7 +628,7 @@ func runCarryCLI(args []string) int {
 		if meshCarryOn() {
 			fmt.Println("on: this machine carries connections between your other computers, for those the Monitor page lets ask")
 		} else {
-			fmt.Println("off: this machine carries only as 'measure' has it: between your computers that measure, while it measures ('subnsub-helper measure')")
+			fmt.Println("off: this machine carries only as 'measure' has it: between your computers that measure, while it measures ('subnsub measure')")
 		}
 		return 0
 	case len(args) == 1 && (args[0] == "on" || args[0] == "off"):
@@ -639,10 +639,10 @@ func runCarryCLI(args []string) int {
 		if args[0] == "on" {
 			fmt.Println("on: the traffic carried is counted on this machine's connection; what goes through stays encrypted between the two ends")
 		} else {
-			fmt.Println("off; connections carried by this switch end within a few seconds. While this machine measures it still carries between your computers that measure: 'subnsub-helper measure off' ends that")
+			fmt.Println("off; connections carried by this switch end within a few seconds. While this machine measures it still carries between your computers that measure: 'subnsub measure off' ends that")
 		}
 		return 0
 	}
-	warnf("say: subnsub-helper carry [on|off]")
+	warnf("say: subnsub carry [on|off]")
 	return 2
 }

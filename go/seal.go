@@ -179,7 +179,7 @@ func runStoreCLI(args []string) int {
 	}
 	if n := len(loadAllowedClients()); n == 0 {
 		fmt.Println("no browser is allowed yet, so nothing can be sealed —")
-		fmt.Println("  subnsub-helper allow <nodekey:...>   (the key is on the Monitor page)")
+		fmt.Println("  subnsub allow <nodekey:...>   (the key is on the Monitor page)")
 	} else {
 		fmt.Printf("sealed to %d browser key(s)\n", n)
 	}

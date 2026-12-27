@@ -428,7 +428,7 @@ func meshMeasureSays(mode string, measuring bool) string {
 	case measuring:
 		return "auto, measuring now: on mains power"
 	case onAndroid():
-		return "auto, not measuring: a phone measures only when switched on ('subnsub-helper measure on')"
+		return "auto, not measuring: a phone measures only when switched on ('subnsub measure on')"
 	}
 	return "auto, not measuring now: on a battery, or nothing is pinned here yet"
 }
@@ -452,14 +452,14 @@ func runMeasureCLI(args []string) int {
 		fmt.Println("your other computers learn of it within a few minutes")
 		return 0
 	}
-	warnf("say: subnsub-helper measure [on|off|auto]")
+	warnf("say: subnsub measure [on|off|auto]")
 	return 2
 }
 
 // runLinksCLI is 'links': the score of the road to each other computer.
 func runLinksCLI(args []string) int {
 	if len(args) > 0 {
-		warnf("say: subnsub-helper links")
+		warnf("say: subnsub links")
 		return 2
 	}
 	if !meshSupported {
@@ -468,7 +468,7 @@ func runLinksCLI(args []string) int {
 	}
 	v, ok := meshCLIQuality()
 	if !ok {
-		fmt.Println("the helper is not running here, so nothing is being measured")
+		fmt.Println("subnsub is not running here, so nothing is being measured")
 		return 1
 	}
 	fmt.Println("measuring: " + meshMeasureSays(v.Mode, v.Measuring))

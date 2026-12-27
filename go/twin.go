@@ -61,6 +61,8 @@ import (
 // where the installer finds it (refusedFile), so the person installing is
 // told at once and not by a card that never appears.
 
+// Both are the relay's own words (monitor-worker/src/twin.js): compared, never
+// shown, so they stay as the relay says them.
 const (
 	twinSplitWords  = "machine id in use on another computer"
 	twinSecondWords = "another helper on this computer"
@@ -233,7 +235,7 @@ func twinSplit() bool {
 		return false
 	}
 	if !twinAlone() {
-		warnf("another helper process is reporting from %s on this computer; this one stops reporting", dir)
+		warnf("another subnsub process is reporting from %s on this computer; this one stops reporting", dir)
 		return false
 	}
 	warnf("another computer is reporting under this machine id (a copied disk or directory): this one becomes a computer of its own, with a new id and new keys")
@@ -326,7 +328,7 @@ func twinRefused(said bool) bool {
 	dir := configDir()
 	if dir == "" {
 		if !said {
-			warnf("another helper is already reporting from this computer")
+			warnf("another subnsub is already reporting from this computer")
 		}
 		return false
 	}
@@ -338,7 +340,7 @@ func twinRefused(said bool) bool {
 		}
 	}
 	if !said {
-		const words = "another helper is already reporting from this computer. Use that one, or uninstall it first; to run a second one here on purpose (another user, containers from one image), install with --second or set MON_SECOND=1."
+		const words = "another subnsub is already reporting from this computer. Use that one, or uninstall it first; to run a second one here on purpose (another user, containers from one image), install with --second or set MON_SECOND=1."
 		warnf("%s", words)
 		_ = os.WriteFile(filepath.Join(dir, refusedFile), []byte(words+"\n"), 0o600)
 	}

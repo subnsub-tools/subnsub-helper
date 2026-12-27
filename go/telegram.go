@@ -329,7 +329,7 @@ func tgFetchFrom(ctx context.Context, src updateSrc, road, asset, dest string) (
 	if err != nil {
 		return "failed", true
 	}
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "unreachable", false

@@ -151,11 +151,14 @@ func TestRemoveOwnFilesTakesAllOfItsOwnAndNothingElse(t *testing.T) {
 		filepath.Join(conf, "history-archive", "items", "a"), filepath.Join(conf, "telegram", "subnsub-telegram"),
 		filepath.Join(conf, "shelf-list", "blobs", "b"), filepath.Join(conf, "something-new-later"),
 		bin, bin + ".prev", bin + ".back", filepath.Join(home, ".local", "bin", ".subnsub-helper-123"),
+		filepath.Join(home, ".local", "bin", updateTmpPrefix+"456"),
 		filepath.Join(home, ".local", "share", "icons", "hicolor", "48x48", "apps", helperName+".png"),
 		filepath.Join(home, ".termux", "boot", helperName),
 	}
 	theirs := []string{
 		filepath.Join(home, ".config", "other", "x"), filepath.Join(home, ".local", "bin", "tool"),
+		// Begins like the name, and is not the updater's.
+		filepath.Join(home, ".local", "bin", ".subnsub-notes"),
 		filepath.Join(home, ".local", "share", "icons", "hicolor", "48x48", "apps", "other.png"),
 		filepath.Join(home, "notes.txt"),
 	}

@@ -164,7 +164,7 @@ func runSessionsRecentCLI(rest []string) int {
 			}
 			limit = n
 		default:
-			warnf("usage: subnsub-helper sessions recent [--limit N] [--project NAME] [--since WHEN] [--until WHEN] [--json]")
+			warnf("usage: subnsub sessions recent [--limit N] [--project NAME] [--since WHEN] [--until WHEN] [--json]")
 			return 2
 		}
 	}
@@ -271,7 +271,7 @@ func runSessionsOpenCLI(rest []string) int {
 				return 2
 			}
 		default:
-			warnf("usage: subnsub-helper sessions open --id ID [--around N | --before N | --after N] [--json]")
+			warnf("usage: subnsub sessions open --id ID [--around N | --before N | --after N] [--json]")
 			return 2
 		}
 	}

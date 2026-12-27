@@ -21,7 +21,7 @@ import (
 func TestInstalledEnvDoesNotBlockOnAFifo(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
-	dir := filepath.Join(home, ".config", "subnsub-helper")
+	dir := filepath.Join(home, ".config", helperName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -647,9 +647,9 @@ func approvalsListJSON(l approvalList) []byte {
 
 func runApprovalsCLI(rest []string) int {
 	usage := func() int {
-		warnf("usage: subnsub-helper approvals list [--json]              (the questions open now)")
-		warnf("       subnsub-helper approvals answer --id ID allow|always|deny|pass  (always: allow, and the rules it lists for the rest of the session; pass: leave it to the terminal)")
-		warnf("       subnsub-helper approvals hook                       (Claude Code's PermissionRequest hook; reads stdin)")
+		warnf("usage: subnsub approvals list [--json]              (the questions open now)")
+		warnf("       subnsub approvals answer --id ID allow|always|deny|pass  (always: allow, and the rules it lists for the rest of the session; pass: leave it to the terminal)")
+		warnf("       subnsub approvals hook                       (Claude Code's PermissionRequest hook; reads stdin)")
 		warnf("(answers a coding agent's permission questions for the sessions the Dashboard started)")
 		return 2
 	}

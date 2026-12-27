@@ -232,7 +232,7 @@ func linuxScreenStart() (net.Conn, error) {
 	// cannot enter.
 	conf := configDir()
 	if conf == "" {
-		return nil, errors.New("no directory of the helper's own")
+		return nil, errors.New("no directory of subnsub's own")
 	}
 	dir, err := os.MkdirTemp(conf, "screen-")
 	if err != nil {

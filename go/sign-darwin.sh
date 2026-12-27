@@ -41,7 +41,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 dist=${1:?usage: sign-darwin.sh DIST}
 cert="$here/macos-signing-cert.pem"
 identifier=com.subnsub.helper
-targets="subnsub-helper-darwin-amd64 subnsub-helper-darwin-arm64"
+targets="subnsub-darwin-amd64 subnsub-darwin-arm64"
 # subnsub-telegram (build.sh) under an identifier of its own, the same
 # certificate: it is a program of its own to macOS.
 tg_identifier=com.subnsub.telegram
@@ -138,5 +138,5 @@ for t in $targets $tg_targets; do
 done
 rm -f "$work/key.pem"
 
-( cd "$dist" && sha256 subnsub-helper-* subnsub-telegram-* > SHA256SUMS )
+( cd "$dist" && sha256 subnsub-linux-* subnsub-darwin-* subnsub-freebsd-* subnsub-windows-* subnsub-android-* subnsub-telegram-* > SHA256SUMS )
 echo "rewrote $dist/SHA256SUMS"

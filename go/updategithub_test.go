@@ -37,7 +37,7 @@ func newGitHub(t *testing.T, version, script string) *fakeGitHub {
 	t.Helper()
 	g := &fakeGitHub{version: version, binary: []byte(script), hits: map[string]int{}}
 	sum := sha256.Sum256(g.binary)
-	asset := "subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH
+	asset := "subnsub-" + runtime.GOOS + "-" + runtime.GOARCH
 	g.sums = hex.EncodeToString(sum[:]) + "  " + asset + "\n"
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		g.hits[req.URL.Path]++
@@ -204,7 +204,7 @@ func TestUpdateNeverAsksTheSiteAfterAnAnswer(t *testing.T) {
 	t.Run("checksum mismatch", func(t *testing.T) {
 		self := installed(t)
 		gh := newGitHub(t, "2999.12.31.9", versionScript("2999.12.31.9"))
-		gh.sums = strings.Repeat("0", 64) + "  subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH + "\n"
+		gh.sums = strings.Repeat("0", 64) + "  subnsub-" + runtime.GOOS + "-" + runtime.GOARCH + "\n"
 		site := newRelease(t, "2999.12.31.9", versionScript("2999.12.31.9"))
 		res, swap := updateFromSrcs("cmd", self, []updateSrc{githubSrc(gh.srv.URL), siteSrc(site.srv.URL)}, always)
 		if swap || siteHits(site) != 0 || !strings.Contains(res.Out, "checksum mismatch") {

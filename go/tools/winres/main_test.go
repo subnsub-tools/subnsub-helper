@@ -34,7 +34,7 @@ func TestALinkedProgramCarriesThem(t *testing.T) {
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {
-			obj, err := object(arch, "2026.12.14.8", "subnsub-helper.exe", pictures(t))
+			obj, err := object(arch, "2026.12.14.8", "subnsub.exe", pictures(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +91,7 @@ func TestALinkedProgramCarriesThem(t *testing.T) {
 			if int(binary.LittleEndian.Uint16(ver)) != len(ver) {
 				t.Errorf("the version says %d bytes and has %d", binary.LittleEndian.Uint16(ver), len(ver))
 			}
-			for _, want := range []string{company, product, "2026.12.14.8", "subnsub-helper.exe"} {
+			for _, want := range []string{company, product, "2026.12.14.8", "subnsub.exe"} {
 				if !bytes.Contains(ver, utf16z(want)) {
 					t.Errorf("the version does not say %q", want)
 				}

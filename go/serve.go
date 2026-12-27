@@ -795,7 +795,7 @@ func serveAnswersHTTP(ctx context.Context, hp string) (ok, open bool) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err := c.Write([]byte("HEAD / HTTP/1.0\r\nHost: " + hp + "\r\nUser-Agent: subnsub-helper\r\n\r\n")); err != nil {
+	if _, err := c.Write([]byte("HEAD / HTTP/1.0\r\nHost: " + hp + "\r\nUser-Agent: subnsub\r\n\r\n")); err != nil {
 		return false, true
 	}
 	buf := make([]byte, 5)

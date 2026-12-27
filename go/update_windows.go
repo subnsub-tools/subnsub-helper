@@ -80,7 +80,7 @@ func installOver(staged, self, prev string) error {
 		// no helper at all.
 		if back := os.Rename(prev, self); back != nil {
 			return fmt.Errorf("could not install the new binary: %w — and the previous one could not be "+
-				"put back either (%v). The helper is at %s; rename it to %s to recover", err, back, prev, self)
+				"put back either (%v). The program is at %s; rename it to %s to recover", err, back, prev, self)
 		}
 		return fmt.Errorf("could not install the new binary: %w — the previous one is back in place", err)
 	}

@@ -16,6 +16,6 @@ func runPhoneLinuxIn([]string) int           { return 2 }
 func phoneLinuxGone() error                  { return nil }
 
 func runPhoneLinux([]string) int {
-	fmt.Fprintln(os.Stderr, "This is for a 64-bit Android phone with the helper installed over USB.")
+	fmt.Fprintln(os.Stderr, "This is for a 64-bit Android phone with subnsub installed over USB.")
 	return 2
 }

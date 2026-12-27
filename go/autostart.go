@@ -45,19 +45,24 @@ const (
 )
 
 // The service's name: the install's (name.go), so a router installed before
-// the rename keeps its /etc/init.d/subnsub-monitor rather than gaining a
+// a rename keeps the /etc/init.d entry of the name it has rather than gaining a
 // second service beside it.
 func autostartName() string { return installName() }
 
 // The line that says a file is ours to rewrite — and, absent, that it is
 // somebody's own init script and not to be touched. A script written under
-// either name is ours.
+// any of the names is ours.
 func autostartMarker() string {
-	return "# " + autostartName() + "-autostart v1 — written by the helper (autostart.go); MON_AUTOSTART=off stops it"
+	return "# " + autostartName() + "-autostart v1 — written by subnsub (autostart.go); MON_AUTOSTART=off stops it"
 }
 
 func autostartOurs(b []byte) bool {
-	return bytes.Contains(b, []byte("# "+helperName+"-autostart ")) || bytes.Contains(b, []byte("# "+legacyName+"-autostart "))
+	for _, n := range installNames {
+		if bytes.Contains(b, []byte("# "+n+"-autostart ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Seams for the test: the root the /etc paths hang from, who we are, and the
@@ -100,14 +105,14 @@ func autostartScript(home, keeper string) []byte {
 	var b bytes.Buffer
 	b.WriteString("#!/bin/sh /etc/rc.common\n")
 	b.WriteString(autostartMarker() + "\n")
-	b.WriteString("# Starts the keep-alive loop install.sh generated; the loop starts the helper.\n")
+	b.WriteString("# Starts the keep-alive loop install.sh generated; the loop starts subnsub.\n")
 	b.WriteString("START=99\nSTOP=10\nUSE_PROCD=1\n\n")
-	fmt.Fprintf(&b, "KEEPER=%s\nHELPER_HOME=%s\n\n", shSingle(keeper), shSingle(home))
+	fmt.Fprintf(&b, "KEEPER=%s\nSUBNSUB_HOME=%s\n\n", shSingle(keeper), shSingle(home))
 	b.WriteString(`start_service() {
 	[ -x "$KEEPER" ] || return 1
 	procd_open_instance
 	procd_set_param command "$KEEPER"
-	procd_set_param env HOME="$HELPER_HOME"
+	procd_set_param env HOME="$SUBNSUB_HOME"
 	# The loop exits at once when another copy of it holds the lock; ask again
 	# in a minute, for ever, rather than give up after five.
 	procd_set_param respawn 3600 60 0
@@ -172,7 +177,7 @@ func ensureAutostart() (changed bool, note string) {
 	}
 	keeper := filepath.Join(dir, "keeper.sh")
 	if st, err := os.Lstat(keeper); err != nil || !st.Mode().IsRegular() {
-		return false, "no " + keeper + ": this helper was not started by install.sh's loop, so there is nothing known to start at boot"
+		return false, "no " + keeper + ": subnsub was not started by install.sh's loop, so there is nothing known to start at boot"
 	}
 	// What is registered here runs as root at every boot. "The file exists"
 	// is not "the installer put it there for root": a root shell that kept a
@@ -198,7 +203,7 @@ func ensureAutostart() (changed bool, note string) {
 			return false, "already arranged: " + script
 		}
 	case err == nil && !autostartOurs(have):
-		return false, script + " exists and is not this helper's: left alone"
+		return false, script + " exists and is not subnsub's: left alone"
 	case err != nil && !os.IsNotExist(err):
 		return false, "cannot read " + script
 	}
@@ -228,7 +233,7 @@ func ensureAutostart() (changed bool, note string) {
 	if err := autostartEnable(script); err != nil {
 		return true, "wrote " + script + " but `enable` failed: " + err.Error()
 	}
-	return true, "this helper now starts at boot: " + script + " (procd, enabled). MON_AUTOSTART=off, then `" + script + " disable`, undoes it."
+	return true, "subnsub now starts at boot: " + script + " (procd, enabled). MON_AUTOSTART=off, then `" + script + " disable`, undoes it."
 }
 
 // startAutostart is the daemon's call: quiet unless it did something, never

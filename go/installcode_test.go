@@ -215,7 +215,7 @@ func TestInstallCodeFetch(t *testing.T) {
 	if err != nil || box != vecBox {
 		t.Fatalf("fetch = %q, %v", box, err)
 	}
-	if got := askings(); len(got) != 1 || got[0] != "/api/install-code?id="+vecID+" subnsub-helper" {
+	if got := askings(); len(got) != 1 || got[0] != "/api/install-code?id="+vecID+" subnsub" {
 		t.Errorf("asked %q", got)
 	}
 

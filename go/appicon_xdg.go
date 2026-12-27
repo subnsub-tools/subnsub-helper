@@ -94,10 +94,10 @@ func appIconEnsure() error {
 		if real, err := filepath.EvalSymlinks(self); err == nil {
 			self = real
 		}
-		// The two names the helper has been installed under, and never
-		// another program's.
-		if filepath.Base(self) == legacyName {
-			name = legacyName
+		// A name it was installed under before, and never another
+		// program's.
+		if b := filepath.Base(self); oldInstallName(b) {
+			name = b
 		}
 	}
 	return appIconPut(data, name, "subnsub-telegram")

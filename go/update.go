@@ -590,7 +590,7 @@ func fetchText(ctx context.Context, c *http.Client, url string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	resp, err := c.Do(req)
 	if err != nil {
 		return "", err
@@ -945,7 +945,7 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 	noteUpdatePass("installing")
 	wakePush()
 
-	asset := "subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH + exeSuffix()
+	asset := "subnsub-" + runtime.GOOS + "-" + runtime.GOARCH + exeSuffix()
 
 	manifest, err := fetchText(ctx, client, src.manifest(target))
 	// A road that brought the version and then went (a computer in between
@@ -1006,7 +1006,7 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 	fetched := false
 	dlAway := true
 	for _, name := range dlRoads {
-		tmp, err := os.CreateTemp(filepath.Dir(self), ".subnsub-helper-*"+exeSuffix())
+		tmp, err := os.CreateTemp(filepath.Dir(self), updateTmpPrefix+"*"+exeSuffix())
 		if err != nil {
 			say("cannot write next to %s: %v", self, err)
 			// The overwhelmingly likely cause on Linux, and worth naming rather
@@ -1029,7 +1029,7 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 			say("cannot build the download request")
 			return fail()
 		}
-		req.Header.Set("User-Agent", "subnsub-helper")
+		req.Header.Set("User-Agent", "subnsub")
 		dl := src.client(name, 0)
 		started := time.Now()
 		resp, err := dl.Do(req)

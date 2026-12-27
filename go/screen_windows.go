@@ -87,7 +87,7 @@ func winScreenStart() (net.Conn, error) {
 	// may be one they share.
 	conf := configDir()
 	if conf == "" {
-		return nil, errors.New("no directory of the helper's own")
+		return nil, errors.New("no directory of subnsub's own")
 	}
 	dir, err := os.MkdirTemp(conf, "screen-")
 	if err != nil {
@@ -139,7 +139,7 @@ func winScreenStart() (net.Conn, error) {
 			if cmd != nil {
 				cmd.Process.Kill()
 			}
-			return nil, errors.New("the screen host did not connect (is the helper's user signed in?)")
+			return nil, errors.New("the screen host did not connect (is subnsub's user signed in?)")
 		}
 		return &winScreenConn{Conn: a.c, cmd: cmd, exited: exited}, nil
 	case <-exited:
@@ -172,7 +172,7 @@ func winScreenTask(self, sock, dir string) (string, error) {
 	doc := `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>subnsub-helper - shows this screen to the Dashboard while its viewer is open</Description>
+    <Description>subnsub - shows this screen to the Dashboard while its viewer is open</Description>
   </RegistrationInfo>
   <Principals>
     <Principal id="Author">

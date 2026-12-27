@@ -146,7 +146,7 @@ func loadCloneAccess() (cloneAccess, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return cloneAccess{}, errors.New("no portable copy here — on the Monitor page press Create and copy (Manage → Copies), then: subnsub-helper clone use")
+			return cloneAccess{}, errors.New("no portable copy here — on the Monitor page press Create and copy (Manage → Copies), then: subnsub clone use")
 		}
 		return cloneAccess{}, err
 	}
@@ -284,7 +284,7 @@ func runCloneCLI(args []string) int {
 			return 1
 		}
 		printCloneSummary(a)
-		fmt.Println("kept in " + path + " — try: subnsub-helper run <machine> -- uname -a")
+		fmt.Println("kept in " + path + " — try: subnsub run <machine> -- uname -a")
 		return 0
 	case "forget":
 		path := cloneAccessPath()
@@ -297,7 +297,7 @@ func runCloneCLI(args []string) int {
 		fmt.Println("forgotten")
 		return 0
 	}
-	warnf("usage: subnsub-helper clone [use <line>|-] | clone forget")
+	warnf("usage: subnsub clone [use <line>|-] | clone forget")
 	return 2
 }
 
@@ -420,7 +420,7 @@ func (c *cloneConn) command(ctx context.Context, kind, cmd, target string) (cons
 func cloneRefusal(code string) string {
 	switch code {
 	case "console-off":
-		return "the console is off on that machine (subnsub-helper console on, there)"
+		return "the console is off on that machine (subnsub console on, there)"
 	case "clone-not-allowed":
 		return "this copy may not do that"
 	case "clone-expired":
@@ -432,7 +432,7 @@ func cloneRefusal(code string) string {
 	case "busy":
 		return "that machine is busy with another command; try again"
 	case "pty-unsupported":
-		return "that machine has no terminals (Windows helper)"
+		return "that machine has no terminals (it runs Windows)"
 	}
 	return code
 }
@@ -471,7 +471,7 @@ func runRunCLI(args []string) int {
 	}
 	line := strings.Join(rest, " ")
 	if strings.TrimSpace(line) == "" {
-		warnf("usage: subnsub-helper run <machine> [--] <command…>")
+		warnf("usage: subnsub run <machine> [--] <command…>")
 		return 2
 	}
 	if len(line) > 2000 {
@@ -513,7 +513,7 @@ func runShellCLI(args []string) int {
 		return 2
 	}
 	if len(rest) > 0 {
-		warnf("shell takes no command — use: subnsub-helper run %s -- …", args[0])
+		warnf("shell takes no command — use: subnsub run %s -- …", args[0])
 		return 2
 	}
 	ctx, cancel := context.WithCancel(context.Background())

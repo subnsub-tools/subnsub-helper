@@ -81,7 +81,7 @@ func runSessionsWhereCLI(rest []string) int {
 		case strings.HasPrefix(a, "--id="):
 			id = a[len("--id="):]
 		default:
-			warnf("usage: subnsub-helper sessions where --id ID [--json]")
+			warnf("usage: subnsub sessions where --id ID [--json]")
 			return 2
 		}
 	}

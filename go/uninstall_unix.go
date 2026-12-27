@@ -136,7 +136,7 @@ func removeOwnFiles(p uninstallPlan) {
 			warnf("uninstall: %v", err)
 		}
 		for _, f := range []string{
-			"/data/adb/service.d/subnsub-helper.sh", "/data/adb/service.d/subnsub-monitor.sh",
+			"/data/adb/service.d/subnsub.sh", "/data/adb/service.d/subnsub-helper.sh", "/data/adb/service.d/subnsub-monitor.sh",
 			"/data/local/tmp/subnsub-monitor", "/data/local/tmp/subnsub-setup.sh",
 			// A root helper's phone probe, left where the shell user reads it (phone_linux.go).
 			"/data/local/tmp/subnsub-probe.dex",
@@ -149,8 +149,8 @@ func removeOwnFiles(p uninstallPlan) {
 	if err := removeAllOwn(p.conf); err != nil {
 		warnf("uninstall: %v", err)
 	}
-	// The old name's directory left as a link to the new one.
-	for _, n := range []string{helperName, legacyName} {
+	// An older name's directory left as a link to the new one.
+	for _, n := range installNames {
 		l := filepath.Join(p.home, ".config", n)
 		if fi, err := os.Lstat(l); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			os.Remove(l)
@@ -162,18 +162,17 @@ func removeOwnFiles(p uninstallPlan) {
 		os.Remove(p.bin + ".prev")
 		os.Remove(p.bin + ".back")
 		// What an update cut short left beside it (update.go).
-		for _, n := range []string{helperName, legacyName} {
-			tmp, _ := filepath.Glob(filepath.Join(dir, "."+n+"-*"))
+		for _, pre := range []string{updateTmpPrefix, "." + priorName + "-", "." + legacyName + "-"} {
+			tmp, _ := filepath.Glob(filepath.Join(dir, pre+"*"))
 			for _, f := range tmp {
 				if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() {
 					os.Remove(f)
 				}
 			}
 		}
-		// The links between the two names (name.go): links only.
-		for _, n := range []string{helperName, legacyName} {
-			l := filepath.Join(dir, n)
-			if fi, err := os.Lstat(l); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// The links between the names (name.go): links only.
+		for _, n := range installNames {
+			if l := filepath.Join(dir, n); ownLink(l) {
 				os.Remove(l)
 			}
 		}
@@ -184,16 +183,16 @@ func removeOwnFiles(p uninstallPlan) {
 		data = filepath.Join(p.home, ".local", "share")
 	}
 	for _, s := range []string{"32", "48", "256"} {
-		for _, n := range []string{helperName, legacyName, "subnsub-telegram"} {
+		for _, n := range append([]string{"subnsub-telegram"}, installNames...) {
 			os.Remove(filepath.Join(data, "icons", "hicolor", s+"x"+s, "apps", n+".png"))
 		}
 	}
 	// The app it is listed under in System Settings (appicon_darwin.go).
 	if runtime.GOOS == "darwin" {
-		os.RemoveAll(filepath.Join(p.home, "Library", "Application Support", helperName))
+		os.RemoveAll(filepath.Join(p.home, "Library", "Application Support", macAppFolder))
 	}
 	// Termux:Boot's entry, on a phone installed under Termux.
-	for _, n := range []string{helperName, legacyName} {
+	for _, n := range installNames {
 		os.Remove(filepath.Join(p.home, ".termux", "boot", n))
 	}
 	removeEmptyDirs(p, data)
@@ -240,7 +239,7 @@ func supervisorsDown(p uninstallPlan) {
 		run("launchctl", "remove", ours)
 	default:
 		// The OpenWrt boot entry the helper wrote for itself (autostart.go).
-		for _, n := range []string{helperName, legacyName} {
+		for _, n := range installNames {
 			init := "/etc/init.d/" + n
 			if b, err := os.ReadFile(init); err == nil && autostartOurs(b) {
 				run(init, "disable")
@@ -252,7 +251,7 @@ func supervisorsDown(p uninstallPlan) {
 			var keep [][]byte
 			changed := false
 			for _, l := range bytes.SplitAfter(out, []byte("\n")) {
-				if bytes.Contains(l, []byte("/.config/"+helperName+"/keeper.sh")) || bytes.Contains(l, []byte("/.config/"+legacyName+"/keeper.sh")) {
+				if keeperLine(l) {
 					changed = true
 					continue
 				}
@@ -267,7 +266,7 @@ func supervisorsDown(p uninstallPlan) {
 		// The systemd user unit: disabled and its file gone first, so the
 		// stop below is the last word and nothing starts it again.
 		unit := ""
-		for _, n := range []string{p.name, helperName, legacyName} {
+		for _, n := range append([]string{p.name}, installNames...) {
 			f := filepath.Join(p.home, ".config", "systemd", "user", n+".service")
 			if _, err := os.Stat(f); err == nil {
 				run("systemctl", "--user", "disable", n+".service")
@@ -328,12 +327,22 @@ func removeEmptyDirs(p uninstallPlan, data string) {
 	}
 }
 
+// keeperLine: a crontab line that starts the keeper, under any of the names.
+func keeperLine(l []byte) bool {
+	for _, n := range installNames {
+		if bytes.Contains(l, []byte("/.config/"+n+"/keeper.sh")) {
+			return true
+		}
+	}
+	return false
+}
+
 // keeperPids are the keep-alive loops install.sh started where there is no
 // systemd (keeper_start), by the pid each keeps in its lock directory, and
 // only where that pid is still a shell running the keeper script.
 func keeperPids(home string) []int {
 	var out []int
-	for _, n := range []string{helperName, legacyName} {
+	for _, n := range installNames {
 		dir := filepath.Join(home, ".config", n)
 		b, err := os.ReadFile(filepath.Join(dir, "keeper.lock", "pid"))
 		if err != nil {
@@ -371,7 +380,7 @@ func uninstallExtras(p uninstallPlan) {
 		// The app the service is listed under, out of Launch Services, and
 		// the permissions macOS recorded for it and for the programs
 		// (Full Disk Access, folders, Local Network).
-		app := filepath.Join(p.home, "Library", "Application Support", helperName, "subnsub-helper.app")
+		app := filepath.Join(p.home, "Library", "Application Support", macAppFolder, "subnsub-helper.app")
 		run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-u", app)
 		for _, id := range strings.Fields(uninstallTCCIDs) {
 			run("tccutil", "reset", "All", id)

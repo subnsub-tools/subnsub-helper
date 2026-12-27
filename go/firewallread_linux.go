@@ -41,8 +41,8 @@ const (
 )
 
 const fwJobScriptText = `#!/bin/sh
-# Written by "subnsub-helper firewall-read on", removed by "firewall-read off".
-# Reads this computer's firewall rules for one account's helper. It changes
+# Written by "subnsub firewall-read on", removed by "firewall-read off".
+# Reads this computer's firewall rules for one account's subnsub. It changes
 # nothing, and takes no input but the account's number.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -80,7 +80,7 @@ exit 1
 `
 
 const fwJobServiceText = `[Unit]
-Description=Read the firewall's rules for a helper (subnsub-helper firewall-read)
+Description=Read the firewall's rules for subnsub (subnsub firewall-read)
 
 [Service]
 Type=oneshot
@@ -126,18 +126,18 @@ func runFirewallReadCLI(args []string) int {
 	switch way {
 	case "status":
 		if uid == 0 {
-			fmt.Println("This helper runs as root and reads the firewall's rules itself.")
+			fmt.Println("subnsub runs as root here and reads the firewall's rules itself.")
 			return 0
 		}
 		if _, err := os.Stat(fwPathUnit(uid)); err == nil {
-			fmt.Printf("On: the firewall's rules are read for %s's helper when its Security page is open.\nTo undo: sudo %s firewall-read off\n", u.Username, self)
+			fmt.Printf("On: the firewall's rules are read for %s's subnsub when its Security page is open.\nTo undo: sudo %s firewall-read off\n", u.Username, self)
 			return 0
 		}
 		if _, err := os.Stat(fwDumpPath(uid)); err == nil {
-			fmt.Printf("Read once: the rules were read for %s's helper by hand.\nTo read them again: sudo %s firewall-read on\nTo remove them: sudo %s firewall-read off\n", u.Username, self, self)
+			fmt.Printf("Read once: the rules were read for %s's subnsub by hand.\nTo read them again: sudo %s firewall-read on\nTo remove them: sudo %s firewall-read off\n", u.Username, self, self)
 			return 0
 		}
-		fmt.Printf("Off. To let %s's helper show the firewall's rules: sudo %s firewall-read on\n", u.Username, self)
+		fmt.Printf("Off. To let %s's subnsub show the firewall's rules: sudo %s firewall-read on\n", u.Username, self)
 		return 0
 	case "on":
 		if os.Geteuid() != 0 {
@@ -145,7 +145,7 @@ func runFirewallReadCLI(args []string) int {
 			return 1
 		}
 		if uid == 0 {
-			fmt.Println("Nothing to do: a helper that runs as root reads the firewall's rules itself.")
+			fmt.Println("Nothing to do: subnsub runs as root here and reads the firewall's rules itself.")
 			return 0
 		}
 		return fwJobOn(u, uid, self)
@@ -159,11 +159,11 @@ func runFirewallReadCLI(args []string) int {
 }
 
 func fwReadUsage() {
-	fmt.Println(`Usage: sudo subnsub-helper firewall-read on|off [--user NAME]
-       subnsub-helper firewall-read [status]
+	fmt.Println(`Usage: sudo subnsub firewall-read on|off [--user NAME]
+       subnsub firewall-read [status]
 
-on    lets this computer's firewall rules be read for the account's helper:
-      a fixed read-only script run as root when the helper's Security page
+on    lets this computer's firewall rules be read for the account's subnsub:
+      a fixed read-only script run as root when the computer's Security page
       is open. It changes no rule.
 off   removes the script, its units and what it read.
 
@@ -191,7 +191,7 @@ func fwJobUser(name string) (*user.User, error) {
 func fwSelfCommand() string {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
-		return "~/.local/bin/subnsub-helper"
+		return "~/.local/bin/subnsub"
 	}
 	if u, err := fwJobUser(""); err == nil && u.HomeDir != "" && strings.HasPrefix(exe, u.HomeDir+"/") {
 		return "~/" + strings.TrimPrefix(exe, u.HomeDir+"/")
@@ -258,7 +258,7 @@ func fwJobOn(u *user.User, uid int, self string) int {
 	}
 	ask := filepath.Join(configDirIn(u.HomeDir), "firewall", "ask")
 	if strings.ContainsAny(ask, "\n\r\t%\\") || strings.Contains(ask, " ") {
-		return fail(errors.New("the helper's folder has a name a systemd unit cannot hold: " + ask))
+		return fail(errors.New("subnsub's folder has a name a systemd unit cannot hold: " + ask))
 	}
 	if err := fwRootDir(fwJobDir, 0o755); err != nil {
 		return fail(err)
@@ -279,7 +279,7 @@ func fwJobOn(u *user.User, uid int, self string) int {
 		fmt.Printf("Read once: this system has no systemd to read the rules again when the page asks.\nTo read them again: sudo %s firewall-read on\nTo remove them: sudo %s firewall-read off\n", self, self)
 		return 0
 	}
-	unit := fmt.Sprintf("[Unit]\nDescription=Read the firewall's rules for the helper of account %d (subnsub-helper firewall-read)\n\n[Path]\nPathModified=%s\nUnit=subnsub-helper-firewall@%d.service\n\n[Install]\nWantedBy=paths.target\n", uid, ask, uid)
+	unit := fmt.Sprintf("[Unit]\nDescription=Read the firewall's rules for subnsub of account %d (subnsub firewall-read)\n\n[Path]\nPathModified=%s\nUnit=subnsub-helper-firewall@%d.service\n\n[Install]\nWantedBy=paths.target\n", uid, ask, uid)
 	if err := fwWriteRoot(fwJobService, fwJobServiceText, 0o644); err != nil {
 		return fail(err)
 	}
@@ -292,7 +292,7 @@ func fwJobOn(u *user.User, uid int, self string) int {
 			return fail(fmt.Errorf("systemctl %s: %v %s", strings.Join(c, " "), err, strings.TrimSpace(string(out))))
 		}
 	}
-	fmt.Printf("On: the firewall's rules are read for %s's helper when its Security page is open. No rule changes.\nTo undo: sudo %s firewall-read off\n", u.Username, self)
+	fmt.Printf("On: the firewall's rules are read for %s's subnsub when its Security page is open. No rule changes.\nTo undo: sudo %s firewall-read off\n", u.Username, self)
 	return 0
 }
 
@@ -317,7 +317,7 @@ func fwJobOff(uid int) int {
 	if fwSystemd() {
 		exec.Command("systemctl", "daemon-reload").Run()
 	}
-	fmt.Println("Off: the firewall's rules are no longer read for this account's helper, and what was read is removed.")
+	fmt.Println("Off: the firewall's rules are no longer read for this account's subnsub, and what was read is removed.")
 	return 0
 }
 

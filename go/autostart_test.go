@@ -40,7 +40,7 @@ func TestEnsureAutostart(t *testing.T) {
 	autostartEnable = func(string) error { enables++; enabled = true; return nil }
 	autostartEnabled = func(string) bool { return enabled }
 	script := filepath.Join(root, "etc/init.d", autostartName())
-	keeper := filepath.Join(home, ".config/subnsub-helper/keeper.sh")
+	keeper := filepath.Join(home, ".config", helperName, "keeper.sh")
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -122,8 +122,8 @@ func TestEnsureAutostart(t *testing.T) {
 		t.Errorf("mode %v", st.Mode())
 	}
 	for _, want := range []string{"#!/bin/sh /etc/rc.common\n", autostartMarker(), "USE_PROCD=1", "START=99",
-		"KEEPER='" + keeper + "'", "HELPER_HOME='" + home + "'", `procd_set_param command "$KEEPER"`,
-		`procd_set_param env HOME="$HELPER_HOME"`, "procd_set_param respawn 3600 60 0"} {
+		"KEEPER='" + keeper + "'", "SUBNSUB_HOME='" + home + "'", `procd_set_param command "$KEEPER"`,
+		`procd_set_param env HOME="$SUBNSUB_HOME"`, "procd_set_param respawn 3600 60 0"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("script lacks %q:\n%s", want, b)
 		}
@@ -162,12 +162,12 @@ func TestEnsureAutostart(t *testing.T) {
 // A home directory with a quote in it lands in a script root runs at boot.
 func TestAutostartScriptQuoting(t *testing.T) {
 	b := autostartScript(`/root/it's $(reboot)`, `/root/it's $(reboot)/.config/subnsub-helper/keeper.sh`)
-	if !strings.Contains(string(b), `HELPER_HOME='/root/it'\''s $(reboot)'`) {
+	if !strings.Contains(string(b), `SUBNSUB_HOME='/root/it'\''s $(reboot)'`) {
 		t.Fatalf("quoting:\n%s", b)
 	}
 	dir := t.TempDir()
 	p := filepath.Join(dir, "s")
-	if err := os.WriteFile(p, append(b, []byte("\necho \"$HELPER_HOME\"\n")...), 0o755); err != nil {
+	if err := os.WriteFile(p, append(b, []byte("\necho \"$SUBNSUB_HOME\"\n")...), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	out, err := exec.Command("sh", p).CombinedOutput()

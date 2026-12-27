@@ -1142,7 +1142,7 @@ func runPasskey(c consoleCmd) consoleResult {
 			warnf("passkey: could not pin one: %v", err)
 			return fail("passkey-failed")
 		}
-		warnf("passkey: a vouched key added the passkey %s; it may now vouch for browsers, and approves the helper network once 'passkey add' is run here for it", p.fp)
+		warnf("passkey: a vouched key added the passkey %s; it may now vouch for browsers, and approves the SUB&SUB network once 'passkey add' is run here for it", p.fp)
 		r.Out = p.fp
 	case "drop":
 		fp, ok := passkeyName(c.Cmd)
@@ -1180,7 +1180,7 @@ func runPasskeyCLI(args []string) int {
 			keys, _ := keysVouchedBy(p.fp)
 			note := ""
 			if p.byKey {
-				note = "; added from the Dashboard: 'passkey add' here lets it approve the helper network"
+				note = "; added from the Dashboard: 'passkey add' here lets it approve the SUB&SUB network"
 			}
 			fmt.Printf("  %s  %s (%d key(s) vouched for%s)\n", p.fp, p.alg, len(keys), note)
 		}

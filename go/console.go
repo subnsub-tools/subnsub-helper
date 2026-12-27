@@ -66,7 +66,9 @@ const (
 	// environment wins over the file.
 	consoleEnvVar = "MON_CONSOLE"
 	// Set for what the console runs (runConsoleCommand), and for nothing else.
-	consoleChildEnv = "SUBNSUB_HELPER_CONSOLE"
+	consoleChildEnv = "SUBNSUB_CONSOLE"
+	// Its name until 2026-12-27, still set beside it for a script that reads it.
+	consoleChildEnvOld = "SUBNSUB_HELPER_CONSOLE"
 	// The file whose EXISTENCE is the switch. Content is ignored: a switch
 	// whose meaning depends on whether it says "0" or "false" or "off" is a
 	// switch someone will get wrong in the direction that leaves it on.
@@ -385,7 +387,7 @@ func consoleLoop(base string, tok *tokenBox, hints *hintBox) {
 		if update && !shell && !warnedUpdate {
 			// Only worth its own line when the console is off, because a
 			// console being on already says something strictly larger.
-			warnf("remote update is ENABLED: the dashboard can replace this helper's binary")
+			warnf("remote update is ENABLED: the dashboard can replace subnsub's binary here")
 			warnedUpdate = true
 		}
 		if diagnostics && !warnedDiagnostics {
@@ -883,7 +885,7 @@ func consoleAsk(client *http.Client, pollURL, id, token string) (consolePoll, er
 		return out, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	relaySign(req, id, nil)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -962,7 +964,7 @@ func consoleReport(client *http.Client, resultURL, id string, tok *tokenBox, r c
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+tok.get())
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	relaySign(req, id, body)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1028,7 +1030,7 @@ func runConsoleCommand(id, line string) consoleResult {
 	// Marked as the console's, for the one thing this helper's own commands
 	// do at the keyboard and not from here: bringing back a key that was
 	// removed on this machine (main.go, "trust").
-	cmd.Env = append(os.Environ(), consoleChildEnv+"=1")
+	cmd.Env = append(os.Environ(), consoleChildEnv+"=1", consoleChildEnvOld+"=1")
 	// The user's own home. Not the working directory the service manager
 	// happened to start us in, which is `/` under systemd and would make every
 	// relative path in a typed command mean something surprising.

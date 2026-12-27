@@ -36,7 +36,7 @@ const (
 	company = "SUB&SUB LLC"
 	// What Task Manager lists, for the helper and for the parts of it that
 	// run as programs of their own.
-	product = "SUB&SUB Helper"
+	product = "subnsub"
 
 	rtIcon      = 3
 	rtGroupIcon = 14

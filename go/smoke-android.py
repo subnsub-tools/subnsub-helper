@@ -225,7 +225,7 @@ def main():
                 if self.headers.get("Authorization") != "Bearer " + token:
                     bad.append("a push without the token it was given")
                     return self.answer(401)
-                if self.headers.get("User-Agent") != "subnsub-helper":
+                if self.headers.get("User-Agent") != "subnsub":
                     bad.append("a push from %r" % self.headers.get("User-Agent"))
                     return self.answer(400)
                 pushes.append(json.loads(body))

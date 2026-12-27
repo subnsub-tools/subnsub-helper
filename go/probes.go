@@ -501,7 +501,7 @@ func probeHTTP(ctx context.Context, p probeSpec) probeResult {
 		res.err = err.Error()
 		return res
 	}
-	req.Header.Set("User-Agent", "subnsub-helper/"+helperVersion)
+	req.Header.Set("User-Agent", "subnsub/"+helperVersion)
 	req.Header.Set("Accept", "*/*")
 	r, err := client.Do(req)
 	if err != nil {
@@ -1010,7 +1010,7 @@ func runProbesCLI(args []string) int {
 		case "--json":
 			asJSON = true
 		default:
-			warnf("usage: subnsub-helper probes [--json]")
+			warnf("usage: subnsub probes [--json]")
 			return 2
 		}
 	}
@@ -1021,7 +1021,7 @@ func runProbesCLI(args []string) int {
 		return 2
 	}
 	if !present {
-		warnf("no probes configured: write %s (see the helper README for the format)", path)
+		warnf("no probes configured: write %s (see the README for the format)", path)
 		return 2
 	}
 	runs := probeRound(cfg)

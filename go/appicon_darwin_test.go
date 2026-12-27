@@ -140,7 +140,7 @@ func TestMacAppLive(t *testing.T) {
 	}
 	var self string
 	for _, a := range macJobArgs(job) {
-		if filepath.Base(a) == helperName {
+		if ownBinaryName(filepath.Base(a)) {
 			self = a
 		}
 	}

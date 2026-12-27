@@ -42,7 +42,7 @@ func newRelease(t *testing.T, version, script string) *fakeRelease {
 	t.Helper()
 	r := &fakeRelease{version: version, binary: []byte(script), hits: map[string]int{}}
 	sum := sha256.Sum256(r.binary)
-	asset := "subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH
+	asset := "subnsub-" + runtime.GOOS + "-" + runtime.GOARCH
 	r.sums = hex.EncodeToString(sum[:]) + "  " + asset + "\n"
 	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.hits[req.URL.Path]++
@@ -112,7 +112,7 @@ func TestUpdateInstallsAVerifiedRelease(t *testing.T) {
 	// Nothing staged is left lying around next to the binary.
 	ents, _ := os.ReadDir(filepath.Dir(self))
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), ".subnsub-helper-") {
+		if strings.HasPrefix(e.Name(), updateTmpPrefix) {
 			t.Fatalf("left a staged file behind: %s", e.Name())
 		}
 	}
@@ -208,7 +208,7 @@ func TestUpdateRefusesAChecksumMismatch(t *testing.T) {
 	rel := newRelease(t, "2999.12.31.9", versionScript("2999.12.31.9"))
 	// The manifest now describes something else — the shape of a swapped
 	// binary, or of a bucket where one object was replaced and one was not.
-	rel.sums = strings.Repeat("a", 64) + "  subnsub-helper-" +
+	rel.sums = strings.Repeat("a", 64) + "  subnsub-" +
 		runtime.GOOS + "-" + runtime.GOARCH + "\n"
 
 	res, swap := updateFrom("cmd1", self, rel.srv.URL)
@@ -232,7 +232,7 @@ func TestUpdateRefusesAChecksumMismatch(t *testing.T) {
 // Only forward. A bucket serving an older version is a rollback nobody asked
 // this button for, and it must not cost a download either.
 func TestUpdateWillNotGoBackwardsOrSideways(t *testing.T) {
-	asset := "subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH
+	asset := "subnsub-" + runtime.GOOS + "-" + runtime.GOARCH
 	for _, v := range []string{"0000.01.01.1", helperVersion} {
 		self := installed(t)
 		rel := newRelease(t, v, versionScript(v))
@@ -299,7 +299,7 @@ func TestUpdateRefusesABinaryThatWillNotRunOrLies(t *testing.T) {
 // is held to. Anything that is not digits and dots stops the whole thing here,
 // before a single byte of payload has been requested.
 func TestUpdateRefusesAnUnusablePublishedVersion(t *testing.T) {
-	asset := "subnsub-helper-" + runtime.GOOS + "-" + runtime.GOARCH
+	asset := "subnsub-" + runtime.GOOS + "-" + runtime.GOARCH
 	self := installed(t)
 	rel := newRelease(t, "../../../etc/passwd", versionScript("2999.12.31.9"))
 	res, swap := updateFrom("cmd1", self, rel.srv.URL)

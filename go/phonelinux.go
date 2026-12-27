@@ -163,14 +163,14 @@ func (p *phoneLinux) lock(how int, create bool) (*os.File, error) {
 
 /* ── the command ─────────────────────────────────────────────────────── */
 
-const plUsage = `subnsub-helper linux install    put Linux, Claude Code and Codex on this phone
-subnsub-helper linux shell      open a shell in it (new Terminal shells open there by themselves)
-subnsub-helper linux remove     take it off again; the files in ~ stay`
+const plUsage = `subnsub linux install    put Linux, Claude Code and Codex on this phone
+subnsub linux shell      open a shell in it (new Terminal shells open there by themselves)
+subnsub linux remove     take it off again; the files in ~ stay`
 
 func runPhoneLinux(args []string) int {
 	p := phoneLinuxHere()
 	if p == nil {
-		fmt.Fprintln(os.Stderr, "This is for a 64-bit Android phone with the helper installed over USB.")
+		fmt.Fprintln(os.Stderr, "This is for a 64-bit Android phone with subnsub installed over USB.")
 		return 2
 	}
 	if os.Getenv(plInside) != "" {
@@ -189,7 +189,7 @@ func runPhoneLinux(args []string) int {
 		}
 	case "shell":
 		if !p.ready() {
-			err = errors.New("Linux is not installed on this phone. Run: subnsub-helper linux install")
+			err = errors.New("Linux is not installed on this phone. Run: subnsub linux install")
 			break
 		}
 		err = p.enter()
@@ -333,8 +333,16 @@ func sameBytes(a, b string) bool {
 	return ok && ok2 && x == y
 }
 
+// plSelf is how this program is run again on the phone: where it is.
+func plSelf() string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	return helperName
+}
+
 func plAgain(what string, err error) error {
-	return fmt.Errorf("%s: %v.\nRun it again to go on from here: ~/subnsub-helper linux install", what, err)
+	return fmt.Errorf("%s: %v.\nRun it again to go on from here: %s linux install", what, err, plSelf())
 }
 
 func gb(n uint64) float64 { return float64(n) / 1e9 }
@@ -361,7 +369,7 @@ func (p *phoneLinux) placeTree() error {
 			return plAgain("Alpine Linux could not be downloaded", err)
 		}
 		if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != plRootSum {
-			return errors.New("What was downloaded is not the Alpine Linux this helper knows. Nothing was installed.")
+			return errors.New("What was downloaded is not the Alpine Linux subnsub knows. Nothing was installed.")
 		}
 		part := p.at("root.part")
 		if err := os.RemoveAll(part); err != nil {
@@ -440,7 +448,7 @@ func (p *phoneLinux) ownFiles() error {
 	return nil
 }
 
-const plProfile = `# Written by subnsub-helper linux install.
+const plProfile = `# Written by subnsub linux install.
 export PATH="$HOME/.local/bin:$PATH"
 # The first part is the tab's name in the Dashboard.
 PS1='\[\e]0;Linux \w\a\]${SUBNSUB_NAME:-phone}:\w\$ '
@@ -500,7 +508,7 @@ func plFetch(ctx context.Context, url string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "subnsub-helper")
+		req.Header.Set("User-Agent", "subnsub")
 		resp, err := plClient.Do(req)
 		if err != nil {
 			last = err

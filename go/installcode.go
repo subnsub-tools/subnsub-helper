@@ -177,7 +177,7 @@ func installCodeValueOK(s string) bool {
 // shape those rules expect to be handed.
 func checkInstallLine(l *installCodeLine) error {
 	if l.V != 1 {
-		return fmt.Errorf("this install code was made for a newer helper (format %d)", l.V)
+		return fmt.Errorf("this install code was made for a newer subnsub (format %d)", l.V)
 	}
 	if len(l.Args) == 0 {
 		return errors.New("the install code holds no install line")
@@ -232,7 +232,7 @@ func fetchInstallBoxOnce(site, id string) (box string, gone, again bool, err err
 	if err != nil {
 		return "", false, false, err
 	}
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	req.Header.Set("Accept", "application/json")
 	resp, err := installCodeClient.Do(req)
 	if err != nil {
@@ -324,7 +324,7 @@ func runInstallCode(args []string) int {
 		args = args[1:]
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: subnsub-helper install-code [--json] CODE")
+		fmt.Fprintln(os.Stderr, "usage: subnsub install-code [--json] CODE")
 		return installCodeExitUsage
 	}
 	code, err := normalizeInstallCode(args[0])

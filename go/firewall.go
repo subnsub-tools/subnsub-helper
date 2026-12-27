@@ -694,7 +694,7 @@ func fwProbe(ctx context.Context, ref *fwRelayRef, network string, ports []int) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+ref.tok.get())
-	req.Header.Set("User-Agent", "subnsub-helper")
+	req.Header.Set("User-Agent", "subnsub")
 	relaySign(req, agent, body)
 	tr := relayTransport()
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
@@ -882,11 +882,11 @@ func fwAnyAddr(s string) netip.Addr {
 // runFirewallCLI prints what a page would read: the body, as JSON.
 func runFirewallCLI(args []string) int {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
-		os.Stdout.WriteString("Usage: subnsub-helper firewall\nPrints what the Security page reads of this computer's firewall and listening ports, as JSON.\n")
+		os.Stdout.WriteString("Usage: subnsub firewall\nPrints what the Security page reads of this computer's firewall and listening ports, as JSON.\n")
 		return 0
 	}
 	if !firewallSupported() {
-		os.Stderr.WriteString("The helper does not read this system's firewall.\n")
+		os.Stderr.WriteString("subnsub does not read this system's firewall.\n")
 		return 1
 	}
 	b := firewallNow(context.Background(), true)

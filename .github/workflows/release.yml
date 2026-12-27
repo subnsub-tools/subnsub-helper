@@ -18,7 +18,7 @@
 #
 # Anyone can check that a binary came from here, built from the tag:
 #
-#   gh attestation verify subnsub-helper-linux-amd64 --repo subnsub-tools/subnsub-helper
+#   gh attestation verify subnsub-linux-amd64 --repo subnsub-tools/subnsub-helper
 #
 # Run by hand (workflow_dispatch), it builds and tests the branch and prints
 # the checksums, and publishes nothing. Where the secret is not set (a fork),
@@ -77,7 +77,7 @@ jobs:
         run: |
           sh go/build.sh "$PWD/dist"
           printf '%s\n' "$VERSION" > dist/VERSION
-          said=$(dist/subnsub-helper-linux-amd64 version)
+          said=$(dist/subnsub-linux-amd64 version)
           [ "$said" = "$VERSION" ] || { echo "the build calls itself '$said', not $VERSION"; exit 1; }
 
       # The only step that holds the key. The checksums of the two binaries
@@ -88,11 +88,16 @@ jobs:
         env:
           MACOS_SIGNING_KEY: ${{ secrets.MACOS_SIGNING_KEY }}
         run: |
-          ( cd dist && sha256sum subnsub-helper-darwin-* subnsub-telegram-darwin-* ) > as-built-darwin.txt
+          ( cd dist && sha256sum subnsub-darwin-* subnsub-telegram-darwin-* ) > as-built-darwin.txt
           if [ "$GITHUB_REF_TYPE" = tag ]; then export SIGN_REQUIRED=1; fi
           SIGNING_TIME=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
           export SIGNING_TIME
           sh go/sign-darwin.sh "$PWD/dist"
+
+      # Each binary once more under the name it had until 2026-12-27, which
+      # an install from before asks for when it updates itself.
+      - name: Earlier names
+        run: sh go/prior-names.sh "$PWD/dist"
 
       - name: Stamp
         run: |
@@ -114,7 +119,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<NOTES
-          subnsub-helper $VERSION, built from this tag by the release workflow.
+          subnsub $VERSION, built from this tag by the release workflow.
 
           Install (the token is on the Monitor page):
 
@@ -124,9 +129,9 @@ jobs:
 
               & ([scriptblock]::Create((irm https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/install.ps1))) -Token <TOKEN>
 
-          install.sh and install.ps1 carry every helper binary's SHA-256 between them; SHA256SUMS lists them too, and subnsub-telegram's, the Telegram client a primary helper downloads only when saving the Shelf to Telegram is turned on. Check where a binary was built:
+          install.sh and install.ps1 carry every binary's SHA-256 between them; SHA256SUMS lists them too, and subnsub-telegram's, the Telegram client the main computer downloads only when saving the Shelf to Telegram is turned on. Each binary is here twice, the same bytes: subnsub-<os>-<arch>, and subnsub-helper-<os>-<arch>, the name an install from before 2026-12-27 asks for when it updates itself. Check where a binary was built:
 
-              gh attestation verify subnsub-helper-linux-amd64 --repo $GITHUB_REPOSITORY
+              gh attestation verify subnsub-linux-amd64 --repo $GITHUB_REPOSITORY
 
           The macOS binaries are code-signed (go/sign-darwin.sh), so that macOS keeps the access it was given across updates. As built, before signing:
 
@@ -134,4 +139,4 @@ jobs:
           sed 's/^/    /' as-built-darwin.txt >> notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "$VERSION" --notes-file notes.md \
-            dist/VERSION dist/SHA256SUMS dist/install.sh dist/install.ps1 dist/subnsub-helper-* dist/subnsub-telegram-*
+            dist/VERSION dist/SHA256SUMS dist/install.sh dist/install.ps1 dist/subnsub-*

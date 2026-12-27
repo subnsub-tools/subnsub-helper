@@ -486,7 +486,7 @@ var namesRelayDo = func(ctx context.Context, sets []namesSet) (*namesRoom, int) 
 			return nil, 0
 		}
 		req.Header.Set("Authorization", "Bearer "+ref.tok.get())
-		req.Header.Set("User-Agent", "subnsub-helper")
+		req.Header.Set("User-Agent", "subnsub")
 		req.Header.Set("Content-Type", "application/json")
 		relaySign(req, agent, body)
 		resp, err := client.Do(req)

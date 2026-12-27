@@ -32,7 +32,7 @@ import (
 // The handover is not this platform's to make — the supervisor that starts
 // this program is a real one and owns the restart. Not a failure: a platform
 // answering that its own arrangement already works.
-var errSupervisorOwnsRestart = errors.New("the service manager restarts this helper")
+var errSupervisorOwnsRestart = errors.New("the service manager restarts subnsub")
 
 // Where the updater put the new binary, remembered from BEFORE the swap.
 //

@@ -316,6 +316,12 @@ func TestAKeyPutDownKeepsItsTerminals(t *testing.T) {
 		t.Errorf("from the console: removed key refused %v, another refused %v", trustFromConsoleRefused(b64(oldPub)), trustFromConsoleRefused(b64(mgrPub)))
 	}
 	t.Setenv(consoleChildEnv, "")
+	// A console from before the variable was renamed sets only the old one.
+	t.Setenv(consoleChildEnvOld, "1")
+	if !trustFromConsoleRefused(b64(oldPub)) {
+		t.Error("from a console that sets the variable's earlier name the removed key came back")
+	}
+	t.Setenv(consoleChildEnvOld, "")
 	if trustFromConsoleRefused(b64(oldPub)) {
 		t.Error("at the keyboard the removed key is refused")
 	}

@@ -16,7 +16,7 @@ func TestAppIconOnADesktop(t *testing.T) {
 	appIconDesktops = []string{sessions}
 	t.Cleanup(func() { appIconDesktops = old })
 
-	p := filepath.Join(home, ".local/share/icons/hicolor/48x48/apps/subnsub-helper.png")
+	p := filepath.Join(home, ".local/share/icons/hicolor/48x48/apps", helperName+".png")
 	if err := appIconEnsure(); err != nil {
 		t.Fatal(err)
 	}

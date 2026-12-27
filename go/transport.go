@@ -110,7 +110,7 @@ func serve(port int) {
 
 	// 127.0.0.1, never 0.0.0.0 — this must not be reachable from the network.
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	warnf("subnsub-helper serving on http://%s  (/quota, /events)", addr)
+	warnf("subnsub serving on http://%s  (/quota, /events)", addr)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
@@ -349,7 +349,7 @@ func connect(base, token string) {
 		// Bearer, not a query parameter: a token in the URL ends up in the
 		// relay's request logs and every proxy in between.
 		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("User-Agent", "subnsub-helper")
+		req.Header.Set("User-Agent", "subnsub")
 		// And this computer's own signature (machine.go): the token is the
 		// account's, the same on each of its computers.
 		relaySign(req, agentID(), body)
@@ -452,7 +452,7 @@ func connect(base, token string) {
 					warnf("push rejected: %d (%s)", code, said)
 				}
 				if gone && !removed {
-					warnf("this computer was removed from the Dashboard; install the helper again to bring it back")
+					warnf("this computer was removed from the Dashboard; install subnsub again to bring it back")
 				}
 				if split && !apart {
 					// Starts the helper over where it can; where it
