@@ -13,6 +13,12 @@ package main
 // and type the uninstall line. This saves walking to the machine, and on a
 // phone there is nowhere to type it.
 //
+// NOT THE MAIN HELPER. The machine that is the primary keeps what the others
+// do not (the History, the Shelf list, the cloud keys), and one press in a
+// panel is not how that goes: it is uninstalled at the machine itself, by
+// the installer's uninstall line. Asked from the panel it answers
+// "uninstall-primary" and removes nothing.
+//
 // WHAT IT TAKES. Everything the helper put on the machine, and nothing that
 // was there before it or that the person made: what starts it, its directory
 // (~/.config/subnsub-helper: every key, token, list, cache and log), the
@@ -79,6 +85,11 @@ func runUninstall(c consoleCmd) consoleResult {
 	// pinned dashboard key's and nobody else's.
 	if commandSigner(c, agentID(), t) == nil {
 		res.Error = "not-delegated"
+		return res
+	}
+	// The main helper is taken off at the machine itself, never from here.
+	if primaryIsPrimary() {
+		res.Error = "uninstall-primary"
 		return res
 	}
 	plan, why := uninstallPlanHere()
@@ -223,19 +234,7 @@ func selfUninstall(p uninstallPlan) {
 			warnf("uninstall: the relay was not told (%v); removing this helper anyway", err)
 		}
 	}
-	// What the helper set up away from its own files, while what it needs
-	// for that is still here: the folders it serves through Tailscale
-	// (serve.go), which would point at nothing once it is gone, and the
-	// Telegram sign-ins (telegram.go), which Telegram would go on listing.
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	for port, it := range serveOwned() {
-		serveStop(ctx, port, "/", "", serveLocalURL(it.Local))
-	}
-	tgStopForGood()
-	if dir := tgDir(); dir != "" {
-		tgEndAll(ctx, dir, true)
-	}
-	cancel()
+	uninstallAway()
 	endOwnProcesses(p)
 	uninstallExtras(p)
 	removeOwnFiles(p)
@@ -243,6 +242,25 @@ func selfUninstall(p uninstallPlan) {
 	supervisorsDown(p)
 	warnf("uninstall: done")
 	os.Exit(0)
+}
+
+// uninstallAway takes back what the helper set up away from its own files,
+// while what it needs for that is still here: the folders it serves through
+// Tailscale (serve.go), which would point at nothing once it is gone, and
+// the Telegram sign-ins (telegram.go), which Telegram would go on listing.
+// The uninstall from the panel does it before its files go; the installer's
+// uninstall, which deletes the same directory, does it through `unregister`
+// (main.go), its one call into the helper.
+func uninstallAway() {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for port, it := range serveOwned() {
+		serveStop(ctx, port, "/", "", serveLocalURL(it.Local))
+	}
+	tgStopForGood()
+	if dir := tgDir(); dir != "" {
+		tgEndAll(ctx, dir, true)
+	}
 }
 
 // removeAllOwn deletes a tree that is the helper's own, and refuses one with

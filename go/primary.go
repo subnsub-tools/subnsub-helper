@@ -377,6 +377,13 @@ func runPrimaryOn(c consoleCmd) consoleResult {
 		res.Error = "bad-args"
 		return res
 	}
+	// Not a machine that is on its way out: an uninstall taken a moment ago
+	// (uninstall.go answers before it removes) would take the new primary
+	// with it.
+	if uninstalling.Load() {
+		res.Error = "busy"
+		return res
+	}
 	pub, err := ensurePrimarySeeds()
 	if err != nil {
 		warnf("primary: could not make the signing key: %v", err)
@@ -442,6 +449,9 @@ func runPrimaryOff(c consoleCmd) consoleResult {
 	if keep {
 		hostKeysClear()
 		hostMoveKick()
+		// The Shelf's list stays to be moved; whoever waits on it here
+		// hears now that this is not the primary (shelfWait).
+		shelfNewsNow()
 	} else {
 		hostClear()
 		harchWipe()

@@ -345,7 +345,13 @@ func main() {
 			warnf("usage: subnsub-helper unregister URL")
 			os.Exit(2)
 		}
-		if err := unregisterMachine(args[1], nil); err != nil {
+		// The installer's uninstall, its one call into the helper, with the
+		// service stopped and the files still here. The directory that says
+		// what the helper serves and where it is signed in goes next, so
+		// those are taken back now (uninstall.go), told or not.
+		err := unregisterMachine(args[1], nil)
+		uninstallAway()
+		if err != nil {
 			warnf("relay was not notified: %v", err)
 			os.Exit(1)
 		}

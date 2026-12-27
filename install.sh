@@ -368,6 +368,20 @@ supervisors_down() {
     esac
 }
 
+# Whether anything is mounted inside a directory, by the kernel's own table
+# where there is one (Linux, Android): field 5 of each line is the mount
+# point, with a space, a tab and a backslash written as octal escapes.
+# Elsewhere the helper mounts nothing under its own directories.
+mounted_under() {
+    [ -r /proc/self/mountinfo ] || return 1
+    _mu=$(cd "$1" 2>/dev/null && pwd -P) || _mu=$1
+    _mu=$(printf '%s' "$_mu" | sed -e 's/\\/\\134/g' -e 's/ /\\040/g' -e 's/	/\\011/g')
+    while read -r _m1 _m2 _m3 _m4 _mp _mrest; do
+        case "$_mp" in "$_mu"|"$_mu"/*) return 0 ;; esac
+    done < /proc/self/mountinfo
+    return 1
+}
+
 # ---------------------------------------------------------------- uninstall
 # Under both names: a machine installed before the rename and never since has
 # only the old one's, and one moved by an install may still have the link.
@@ -480,7 +494,20 @@ uninstall_one() {
     for _n in subnsub-helper "$OLD_NAME"; do
         [ -L "$_bd/$_n" ] && rm -f "$_bd/$_n"
     done
-    rmdir "$HOME/.config/$NAME" 2>/dev/null || true
+    # Then the directory itself, with whatever else the helper kept in it: an
+    # uninstall leaves nothing of the helper's behind, as the uninstall from
+    # the panel leaves nothing (go/uninstall.go). The files above went first,
+    # by name, so the keys and tokens are gone even where the directory has
+    # to stay: with something mounted inside it rm would walk into what is
+    # mounted there, and that is somebody else's.
+    _conf="$HOME/.config/$NAME"
+    if [ -d "$_conf" ] && [ ! -L "$_conf" ]; then
+        if mounted_under "$_conf"; then
+            say "warning: something is mounted inside $_conf, so that folder stays. Restart this computer and run the uninstall again."
+        else
+            rm -rf "$_conf" || say "warning: some of $_conf could not be removed"
+        fi
+    fi
     say "removed $NAME"
 }
 [ "${1:-}" = "--uninstall" ] && uninstall

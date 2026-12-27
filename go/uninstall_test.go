@@ -73,6 +73,21 @@ func TestUninstallOnlyUnderAPinnedKeyOverTheTunnel(t *testing.T) {
 	if len(started) != 0 {
 		t.Fatal("a refused command started the removal")
 	}
+	// The main helper is not taken off from the panel, whoever signs: that
+	// is done at the machine itself.
+	sign := filepath.Join(home, ".config", helperName, primarySignFile)
+	if err := os.WriteFile(sign, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := post(signedCmd(t, priv, agentID(), consoleCmd{ID: "u2p", Kind: "uninstall"})); res.Error != "uninstall-primary" {
+		t.Fatalf("the main helper taken off from the panel: %+v", res)
+	}
+	if len(started) != 0 {
+		t.Fatal("the main helper's removal was started")
+	}
+	if err := os.Remove(sign); err != nil {
+		t.Fatal(err)
+	}
 	good := signedCmd(t, priv, agentID(), consoleCmd{ID: "u3", Kind: "uninstall"})
 	if res := post(good); res.Code != 0 || res.Error != "" {
 		t.Fatalf("refused under the pinned key: %+v", res)
@@ -89,6 +104,10 @@ func TestUninstallOnlyUnderAPinnedKeyOverTheTunnel(t *testing.T) {
 	}
 	if res := post(signedCmd(t, priv, agentID(), consoleCmd{ID: "u4", Kind: "uninstall"})); res.Error != "busy" {
 		t.Fatalf("a second press while the first runs: %+v", res)
+	}
+	// A machine on its way out is not made the main helper.
+	if res := runPrimaryOn(consoleCmd{ID: "p1", Kind: "primary-on"}); res.Error != "busy" || primaryIsPrimary() {
+		t.Fatalf("made the main helper while being uninstalled: %+v", res)
 	}
 
 	// Never through the relay's mailbox, and never under a primary's key.

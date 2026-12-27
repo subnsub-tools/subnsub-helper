@@ -4,9 +4,12 @@ package main
 // its removals, and what is past its time.
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -119,6 +122,204 @@ func TestShelfListKeepsItemsAndRemovals(t *testing.T) {
 	shelfForget()
 	if l := shelfListNow(t); len(l.Items) != 0 || len(l.Gone) != 1 || l.Gone[0] != shelfA {
 		t.Fatalf("after the removal: %v %v", l.Items, l.Gone)
+	}
+}
+
+// The wait a Mac keeps held: answered when the list is another, a removal at
+// once, what a Mac puts once its puts have stopped coming; over when its
+// asker goes away, and when the role ends here.
+func TestShelfListWaitIsAnsweredWhenTheListChanges(t *testing.T) {
+	f := newPrimaryFixture(t)
+	hostReset(t)
+	shelfForget()
+	wasMost, wasQuiet, wasLate := shelfWaitMost, shelfNewsQuiet, shelfNewsLate
+	shelfWaitMost, shelfNewsQuiet, shelfNewsLate = time.Second, 80*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { shelfWaitMost, shelfNewsQuiet, shelfNewsLate = wasMost, wasQuiet, wasLate })
+	type waited struct {
+		code, rev string
+		took      time.Duration
+	}
+	wait := func(have string) waited {
+		began := time.Now()
+		a := shelfWait(context.Background(), have)
+		w := waited{code: a.code, took: time.Since(began)}
+		if a.code == "" {
+			defer a.body.Close()
+			var v struct {
+				Rev string `json:"rev"`
+			}
+			if out, err := io.ReadAll(a.body); err != nil || json.Unmarshal(out, &v) != nil || v.Rev == "" {
+				w.code = "unreadable"
+			}
+			w.rev = v.Rev
+		}
+		return w
+	}
+	hold := func(have string) <-chan waited {
+		ch := make(chan waited, 1)
+		go func() { ch <- wait(have) }()
+		time.Sleep(60 * time.Millisecond)
+		return ch
+	}
+	within := func(ch <-chan waited, what string) waited {
+		t.Helper()
+		select {
+		case w := <-ch:
+			return w
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: the wait is still held", what)
+			return waited{}
+		}
+	}
+	if w := wait(""); w.code != "not-primary" {
+		t.Fatalf("a wait where there is no primary: %+v", w)
+	}
+	f.primaryOn(t)
+	w := wait("")
+	if w.code != "" || w.took > 500*time.Millisecond {
+		t.Fatalf("the first wait, with no state to compare: %+v", w)
+	}
+	r0 := w.rev
+	if w := wait("not-this-one"); w.rev != r0 || w.took > 500*time.Millisecond {
+		t.Fatalf("a wait with another state: %+v", w)
+	}
+	// Nothing new: held its time, then the same state.
+	if w := wait(r0); w.rev != r0 || w.took < 900*time.Millisecond {
+		t.Fatalf("a wait with nothing new: %+v (was %q)", w, r0)
+	}
+	// A card a Mac puts: said once its puts have stopped coming, not at once.
+	later := float64(time.Now().Add(time.Hour).Unix())
+	if code := shelfPutCard(t, shelfA, later, "a"); code != "" {
+		t.Fatal(code)
+	}
+	if r, _ := shelfRev(); r != r0 {
+		t.Fatalf("a card just put is news at once: %q", r)
+	}
+	if w = wait(r0); w.rev == r0 {
+		t.Fatalf("a wait across a put: %+v", w)
+	}
+	r1 := w.rev
+	// Puts that keep coming are said by shelfNewsLate at the latest.
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(30 * time.Millisecond):
+				shelfPutBlob(shelfA, "body", []byte("x"))
+			}
+		}
+	}()
+	w = wait(r1)
+	close(stop)
+	if w.rev == r1 {
+		t.Fatalf("puts that keep coming: %+v", w)
+	}
+	time.Sleep(2 * shelfNewsLate)
+	r2, _ := shelfRev()
+	// A removal: at once, to a wait that is held.
+	ch := hold(r2)
+	shelfRemove([]string{shelfA})
+	if w = within(ch, "a removal"); w.rev == r2 || w.code != "" {
+		t.Fatalf("a wait across a removal: %+v", w)
+	}
+	r3 := w.rev
+	// Removed again, as every Mac that had it says: nothing new.
+	ids, _ := json.Marshal(map[string]any{"ids": []string{shelfA}})
+	if code, _ := shelfDo(t, http.MethodPost, shelfRemovePath, url.Values{}, ids); code != "" {
+		t.Fatal(code)
+	}
+	if w := wait(r3); w.rev != r3 {
+		t.Fatalf("a removal of what is gone: %+v (was %q)", w, r3)
+	}
+	// What a browser adds is whole when it is there: at once.
+	card, _ := json.Marshal(map[string]any{"id": strings.ToUpper(shelfB), "kind": "text", "name": "Text.txt"})
+	if code := shelfAdd(shelfB, later, card, "body", []byte("b"), "page"); code != "" {
+		t.Fatal(code)
+	}
+	r4, _ := shelfRev()
+	if r4 == r3 {
+		t.Fatal("an item added whole is not news at once")
+	}
+	// From here on a wait that is not answered is held long.
+	shelfWaitMost = 20 * time.Second
+	// The request of a member that went away ends its wait.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	began := time.Now()
+	if a := shelfWait(ctx, r4); a.code != "failed" || time.Since(began) > 3*time.Second {
+		t.Fatalf("a wait whose asker went away: %q after %v", a.code, time.Since(began))
+	}
+	// out on this machine asks through put.sock: answered there, and over
+	// when out goes away.
+	local := func(have string) (net.Conn, <-chan struct{}) {
+		mine, theirs := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			shelfLocal(theirs, bufio.NewReader(theirs), putAsk{Op: "shelf-list", Do: "wait", What: have})
+			close(done)
+		}()
+		return mine, done
+	}
+	mine, done := local("")
+	rd := bufio.NewReader(mine)
+	line, err := rd.ReadBytes('\n')
+	var said struct {
+		OK   bool `json:"ok"`
+		Size int  `json:"size"`
+	}
+	if err != nil || json.Unmarshal(line, &said) != nil || !said.OK || said.Size <= 0 {
+		t.Fatalf("out's wait: %q %v", line, err)
+	}
+	body := make([]byte, said.Size)
+	var got struct {
+		Rev string `json:"rev"`
+	}
+	if _, err := io.ReadFull(rd, body); err != nil || json.Unmarshal(body, &got) != nil || got.Rev != r4 {
+		t.Fatalf("out's wait: %q %v (the state is %q)", body, err, r4)
+	}
+	mine.Close()
+	<-done
+	mine, done = local(r4)
+	time.Sleep(60 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("out's wait with nothing new was answered at once")
+	default:
+	}
+	mine.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("out's wait is still held after out went away")
+	}
+	// The role ends here, the list with it: a held wait hears it, the next is refused.
+	ch = hold(r4)
+	if res := f.command(t, "primary-off", "", `{}`); res.Code != 0 {
+		t.Fatalf("primary-off: %+v", res)
+	}
+	if w = within(ch, "the role ended"); w.code != "not-primary" {
+		t.Fatalf("a wait across the end of the role: %+v", w)
+	}
+	if w := wait(""); w.code != "not-primary" {
+		t.Fatalf("a wait after the role ended: %+v", w)
+	}
+	// The role given to another machine: the list stays to be moved, and a
+	// held wait hears it all the same.
+	f.primaryOn(t)
+	if w = wait(""); w.code != "" {
+		t.Fatalf("a wait with the role back: %+v", w)
+	}
+	ch = hold(w.rev)
+	if res := f.command(t, "primary-off", "", `{"keep":true}`); res.Code != 0 {
+		t.Fatalf("primary-off keep: %+v", res)
+	}
+	if w = within(ch, "the role moved"); w.code != "not-primary" {
+		t.Fatalf("a wait across the role's move: %+v", w)
 	}
 }
 

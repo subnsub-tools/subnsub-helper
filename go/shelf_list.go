@@ -32,9 +32,14 @@ package main
 //	GET  /v1/host/shelf/blob?id=&what=         the picture or the text
 //	POST /v1/host/shelf/blob?id=&what=&size=   the same, exactly size bytes of it
 //	POST /v1/host/shelf/remove                 {"ids":[…]}
+//	GET  /v1/host/shelf/wait?rev=              held until the list is another than rev says, shelfWaitMost at the longest: {"rev":…}
 //
 // and out on a Mac reaches it through the helper there, on put.sock
 // (shelfLocal): {"op":"shelf-list","do":…}.
+//
+// The wait is how a removal, or an item put there by a browser, is on every
+// Mac at once and not at a Mac's next pass (user 2026-12-27): out on each
+// Mac keeps one question held, and goes over the list when it is answered.
 //
 // The primary role ending: with another machine taking it, the list goes
 // there (shelfMoveRound, beside the files' and History's move); with none
@@ -77,7 +82,124 @@ const (
 	shelfItemPath         = shelfPrefix + "item"
 	shelfBlobPath         = shelfPrefix + "blob"
 	shelfRemovePath       = shelfPrefix + "remove"
+	shelfWaitPath         = shelfPrefix + "wait"
 )
+
+// How long a wait is held with nothing new: with the time it may take to
+// reach the primary first (hostDialWait), under the minute out waits for a
+// first answer. A member's helper waits shelfWaitSlack longer for the answer
+// before it takes the road for lost.
+var shelfWaitMost = 30 * time.Second
+
+const shelfWaitSlack = 15 * time.Second
+
+// What a Mac puts comes as a card, then its picture, then its text, each its
+// own request: the list is said to be another once they have stopped coming
+// for shelfNewsQuiet, so that a Mac woken by the card does not take the item
+// without its picture. Not later than shelfNewsLate after the first of them.
+var (
+	shelfNewsQuiet = 2 * time.Second
+	shelfNewsLate  = 8 * time.Second
+)
+
+// shelfNews is what the waits wait on: a number that is another after every
+// change of the list, said with when this helper began (a helper that began
+// again cannot say what changed meanwhile, so that is a change too).
+var shelfNews struct {
+	sync.Mutex
+	n uint64
+	// Closed at the next change.
+	ch chan struct{}
+	// A change that is said a little later (shelfNewsSoon), and since when one waits.
+	soon  *time.Timer
+	since time.Time
+}
+
+var shelfNewsBegan = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// shelfNewsNow says the list is another, to every wait.
+func shelfNewsNow() {
+	shelfNews.Lock()
+	defer shelfNews.Unlock()
+	shelfNewsLocked()
+}
+
+func shelfNewsLocked() {
+	if shelfNews.soon != nil {
+		shelfNews.soon.Stop()
+		shelfNews.soon = nil
+	}
+	shelfNews.n++
+	if shelfNews.ch != nil {
+		close(shelfNews.ch)
+		shelfNews.ch = nil
+	}
+}
+
+// shelfNewsSoon says it once the puts have stopped coming (shelfNewsQuiet).
+func shelfNewsSoon() {
+	shelfNews.Lock()
+	defer shelfNews.Unlock()
+	now := time.Now()
+	if shelfNews.soon == nil {
+		shelfNews.since = now
+	} else {
+		shelfNews.soon.Stop()
+	}
+	wait := shelfNewsQuiet
+	if left := shelfNewsLate - now.Sub(shelfNews.since); left < wait {
+		wait = max(left, 0)
+	}
+	var t *time.Timer
+	t = time.AfterFunc(wait, func() {
+		shelfNews.Lock()
+		defer shelfNews.Unlock()
+		// Another put, or a change said at once, took this one's place.
+		if shelfNews.soon == t {
+			shelfNews.soon = nil
+			shelfNewsLocked()
+		}
+	})
+	shelfNews.soon = t
+}
+
+// shelfRev is the list's state as a word, and what is closed when it is another.
+func shelfRev() (string, <-chan struct{}) {
+	shelfNews.Lock()
+	defer shelfNews.Unlock()
+	if shelfNews.ch == nil {
+		shelfNews.ch = make(chan struct{})
+	}
+	return shelfNewsBegan + "." + strconv.FormatUint(shelfNews.n, 36), shelfNews.ch
+}
+
+// shelfWait answers the list's state: at once when it is not the one the
+// asker has, else when it changes, or after shelfWaitMost with the same one.
+// It says nothing of what changed; the asker reads the list.
+func shelfWait(ctx context.Context, have string) harchAnswer {
+	if hostOff() {
+		return harchAnswer{code: "off"}
+	}
+	if !primaryIsPrimary() {
+		return harchAnswer{code: "not-primary"}
+	}
+	rev, changed := shelfRev()
+	if have == rev {
+		t := time.NewTimer(shelfWaitMost)
+		defer t.Stop()
+		select {
+		case <-changed:
+		case <-t.C:
+		case <-ctx.Done():
+			return harchAnswer{code: "failed"}
+		}
+		if !primaryIsPrimary() {
+			return harchAnswer{code: "not-primary"}
+		}
+		rev, _ = shelfRev()
+	}
+	return harchJSON(map[string]string{"rev": rev})
+}
 
 // shelfRec is an item as kept. Item is out's own, read back as it was put.
 type shelfRec struct {
@@ -262,6 +384,9 @@ func shelfGoneLocked(ids []string) error {
 	}
 	for _, id := range fresh {
 		shelfState.gone[id] = now
+	}
+	if len(fresh) > 0 {
+		shelfNewsNow()
 	}
 	return nil
 }
@@ -480,6 +605,7 @@ func shelfPutItemLocked(id string, expires float64, raw []byte, from string) str
 		return "failed"
 	}
 	shelfState.items[id] = m
+	shelfNewsSoon()
 	return ""
 }
 
@@ -532,6 +658,7 @@ func shelfPutBlobLocked(id, what string, b []byte) string {
 		warnf("shelf list: could not save an item: %v", err)
 		return "failed"
 	}
+	shelfNewsSoon()
 	return ""
 }
 
@@ -568,6 +695,8 @@ func shelfAdd(id string, expires float64, card []byte, what string, blob []byte,
 			return code
 		}
 	}
+	// Whole as it stands: said at once, not after the wait a Mac's puts get.
+	shelfNewsNow()
 	return ""
 }
 
@@ -673,6 +802,8 @@ func shelfWipe() {
 	shelfState.loaded = false
 	// The pieces a device was sending waited in that folder (shelf_put.go).
 	shelfPartsForget()
+	// Whoever waits on the list hears that it is not kept here anymore.
+	shelfNewsNow()
 }
 
 // shelfHolding: a list is kept here, and this machine is no primary.
@@ -701,9 +832,15 @@ func (h *directHandler) shelfServe(w http.ResponseWriter, r *http.Request, agent
 		body, size = r.Body, r.ContentLength
 	}
 	rc := http.NewResponseController(w)
-	a := shelfServeAsk(r.Method, r.URL.Path, r.URL.Query(), body, size, agent, func() {
-		rc.SetReadDeadline(time.Now().Add(hostIdle))
-	})
+	var a harchAnswer
+	if r.Method == http.MethodGet && r.URL.Path == shelfWaitPath {
+		// Held, and over when the member that asks goes away.
+		a = shelfWait(r.Context(), r.URL.Query().Get("rev"))
+	} else {
+		a = shelfServeAsk(r.Method, r.URL.Path, r.URL.Query(), body, size, agent, func() {
+			rc.SetReadDeadline(time.Now().Add(hostIdle))
+		})
+	}
 	if a.code != "" {
 		status := harchStatus(a.code)
 		if a.code == "not-allowed" {
@@ -735,6 +872,9 @@ func (h *directHandler) shelfServe(w http.ResponseWriter, r *http.Request, agent
 //	blob      id what          → the picture's or the text's bytes
 //	blob-put  id what size     → send, the bytes, then the answer
 //	remove    size             → send, {"ids":[…]}, then the answer
+//	wait      what             → {"rev":…}, once the list is another than
+//	                             what says (the rev of the last answer), or
+//	                             after shelfWaitMost with the same one
 //
 // Refusals: no-primary, unreachable, off, bad-args, not-primary, gone,
 // missing, full, failed; and from a primary older than the list, bad-args
@@ -767,6 +907,13 @@ func shelfLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		}
 	case "remove":
 		path, method, upload, most = shelfRemovePath, http.MethodPost, true, 64*shelfRemoveMax
+	case "wait":
+		if len(ask.What) > 64 {
+			fail("bad-args")
+			return
+		}
+		shelfWaitLocal(c, r, ask.What)
+		return
 	default:
 		fail("bad-args")
 		return
@@ -919,4 +1066,91 @@ func shelfMoveRound(ctx context.Context) bool {
 	}
 	shelfState.loaded = false
 	return false
+}
+
+// shelfWaitLocal is out's held question (shelfLocal's "wait"): answered here
+// where this machine is the primary, else carried to it. The other asks are
+// over in the time their bytes take; this one is held, so it ends when out
+// goes away, and when the road it is on is given up (this Mac slept, another
+// request on it got no answer): the next road has the same key, and a held
+// wait is not to keep the old one beside it (hostShared). The caller closes c.
+func shelfWaitLocal(c net.Conn, r *bufio.Reader, have string) {
+	fail := func(code string) { putAnswer(c, map[string]any{"ok": false, "error": code}) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// out says nothing more on this connection: a read that ends is out gone
+	// (or the caller, closing c once this has returned).
+	c.SetReadDeadline(time.Time{})
+	go func() {
+		var b [1]byte
+		r.Read(b[:])
+		cancel()
+	}()
+	var a harchAnswer
+	if primaryIsPrimary() {
+		a = shelfWait(ctx, have)
+	} else {
+		addr := hostAtRead()
+		if addr == "" {
+			fail("no-primary")
+			return
+		}
+		road, err := hostRoadFor(addr)
+		if err != nil {
+			fail("unavailable")
+			return
+		}
+		defer road.Close()
+		// The primary holds it shelfWaitMost: silent past that, it is not there.
+		late, stop := context.WithTimeout(ctx, shelfWaitMost+shelfWaitSlack)
+		defer stop()
+		q := url.Values{"rev": {have}}
+		var resp *http.Response
+		if t, ok := road.(*hostTunnel); ok {
+			go func() {
+				select {
+				case <-t.lost:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			var req *http.Request
+			if req, err = http.NewRequestWithContext(late, http.MethodGet, "http://tailcat"+shelfWaitPath+"?"+q.Encode(), nil); err == nil {
+				resp, err = t.hc.Do(req)
+				// Ended from here (out gone, the road given up by another
+				// request) is not the primary's silence.
+				if err != nil && ctx.Err() == nil {
+					t.silent()
+				}
+			}
+		} else {
+			resp, err = road.history(late, http.MethodGet, shelfWaitPath, q, nil, 0)
+		}
+		if err != nil {
+			fail("unreachable")
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			code := harchRefusal(resp)
+			resp.Body.Close()
+			fail(code)
+			return
+		}
+		a = harchAnswer{size: resp.ContentLength, body: resp.Body}
+	}
+	if a.code != "" {
+		fail(a.code)
+		return
+	}
+	defer a.body.Close()
+	b, err := io.ReadAll(io.LimitReader(a.body, 4<<10))
+	if err != nil || int64(len(b)) != a.size {
+		fail("failed")
+		return
+	}
+	if putAnswer(c, map[string]any{"ok": true, "size": len(b)}) != nil {
+		return
+	}
+	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	c.Write(b)
 }

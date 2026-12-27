@@ -280,8 +280,8 @@ if ($Uninstall) {
     }
     # And what the helper keeps for the tunnel and the helper network: the
     # keys it pinned, its own, and what your other computers were told of it.
-    # Named one by one, as in install.sh: a file this script does not know is
-    # not this script's to delete.
+    # Named one by one, as in install.sh, so that they are gone even where
+    # the directory itself cannot be removed below.
     foreach ($n in @('autoupdate', 'trusted-keys', 'trusted-passkeys', 'join-seed', 'join-seed.new',
                      'direct', 'allowed-clients', 'allowed-clients.new', 'derpmap',
                      'tailcat.key', 'tailcat.region', 'tailcat.region.new', 'tailcat.psk', 'tailcat.psk.new',
@@ -296,11 +296,15 @@ if ($Uninstall) {
                      'run.lock', 'twin-split', 'twin-note', 'second', 'refused', 'first-report')) {
         Remove-Item -LiteralPath (Join-Path $ConfDir $n) -Force -ErrorAction SilentlyContinue
     }
-    # The directory goes when nothing is left in it. With something left,
-    # Remove-Item would ask before going on, and where nobody can be asked
-    # Windows PowerShell fails on the question itself.
-    if ((Test-Path -LiteralPath $ConfDir) -and -not (Get-ChildItem -LiteralPath $ConfDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
-        Remove-Item -LiteralPath $ConfDir -Force -ErrorAction SilentlyContinue
+    # Then the directory itself, with whatever else the helper kept in it: an
+    # uninstall leaves nothing of the helper's behind, as the uninstall from
+    # the panel leaves nothing (go/uninstall.go). Through .NET: it never asks
+    # (Remove-Item would, and where nobody can be asked Windows PowerShell
+    # fails on the question itself), and a link to another directory is
+    # removed as a link, not walked into.
+    if (Test-Path -LiteralPath $ConfDir) {
+        try { [System.IO.Directory]::Delete($ConfDir, $true) }
+        catch { Say "warning: some of $ConfDir could not be removed: $($_.Exception.Message)" }
     }
     Say "removed $AppName"
     if ($script:AsFile) { exit 0 }
