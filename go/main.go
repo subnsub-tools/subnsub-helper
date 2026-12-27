@@ -70,8 +70,9 @@ const usage = `subnsub-helper — AI coding quota for machines you can't reach
                                          reads and searches the files on another of your computers
                                          (--root DIR: the folder its paths start from; --via and --direct as for nc)
   subnsub-helper carry [on|off]         show or set whether this machine carries connections between your other computers
-  subnsub-helper udp [on|off]           show or set whether this helper uses UDP; off sends everything through the relay,
-                                         over TCP (for a machine whose network holds its UDP back)
+  subnsub-helper udp [on|off|auto]      show or set whether this helper uses UDP; off sends everything through the relay,
+                                         over TCP (for a machine whose network holds its UDP back); auto does that
+                                         only for as long as UDP is seen to be the slow road
   subnsub-helper measure [on|off|auto]  show or set whether this machine measures the roads to your other computers
   subnsub-helper links                  the score of the road to each of your other computers, from what was measured
   subnsub-helper firewall               print what the Security page reads of this computer's firewall and listening ports
@@ -357,6 +358,9 @@ func main() {
 		// The switch for UDP is taken at start: turned, this starts again
 		// (udp.go).
 		go udpWatch()
+		// Automatic, the switch is turned by what this helper sees of its
+		// own sending (udp_auto.go).
+		go udpAutoLoop()
 		// A router with no service manager learns to start this at boot
 		// (autostart.go). Every daemon start, so an auto-update carries it.
 		startAutostart()

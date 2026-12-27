@@ -285,6 +285,10 @@ const (
 	// switch for whether its connections use UDP, and says how that switch
 	// stands in its answer to mesh-key (main package, udp.go).
 	CapMeshUDP = "mesh-udp"
+	// CapMeshUDPAuto: "mesh-udp" takes "auto" here as well: UDP for as long
+	// as it is not seen to be the slow road, the relay while it is. The
+	// answer to mesh-key says where that stands (main package, udp_auto.go).
+	CapMeshUDPAuto = "mesh-udp-auto"
 	// CapPrimary: this machine coordinates the owner's helpers — it holds
 	// the primary signing key and signs the limited set of kinds members
 	// accept from it (main package, primary.go).

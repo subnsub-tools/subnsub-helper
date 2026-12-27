@@ -85,16 +85,39 @@ var meshStreams struct {
 	n        int
 	all      map[*meshTracked]struct{}
 	sweeping bool
+	// No stream is taken: this helper is about to start again, with none in
+	// hand (meshStreamsHold).
+	held bool
 }
 
 func meshStreamStart() bool {
 	meshStreams.Lock()
 	defer meshStreams.Unlock()
-	if meshStreams.n >= meshMaxStreams {
+	if meshStreams.held || meshStreams.n >= meshMaxStreams {
 		return false
 	}
 	meshStreams.n++
 	return true
+}
+
+// meshStreamsHold: with no stream in hand, none is taken from here on, until
+// meshStreamsFree. For a helper that starts again by its own choice
+// (udp_auto.go): a stream opened in the moment before would be cut. Whether
+// it holds: not with a stream in hand.
+func meshStreamsHold() bool {
+	meshStreams.Lock()
+	defer meshStreams.Unlock()
+	if meshStreams.n != 0 {
+		return false
+	}
+	meshStreams.held = true
+	return true
+}
+
+func meshStreamsFree() {
+	meshStreams.Lock()
+	meshStreams.held = false
+	meshStreams.Unlock()
 }
 
 func meshStreamEnd() {
@@ -504,10 +527,25 @@ func (h *directHandler) meshServe(w http.ResponseWriter, r *http.Request, p mesh
 		h.refuse(w, http.StatusInternalServerError, "unavailable")
 		return
 	}
+	// What this machine sends the peer is timed where its switch for UDP is
+	// automatic (udp_auto.go).
+	conn = udpMetered(conn, p.Agent, false, h.meshStraight(p))
 	go func() {
 		defer meshStreamEnd()
 		meshAnswer(&meshBuf{Conn: conn, r: io.MultiReader(bytes.NewReader(early), conn)}, p)
 	}()
+}
+
+// meshStraight says how to ask whether this machine's tunnel sends straight
+// to the peer at the door now, and not through the relay (udp_auto.go).
+func (h *directHandler) meshStraight(p meshPeer) func() bool {
+	return func() bool {
+		if h == nil || h.carrier == nil {
+			return false
+		}
+		straight, ok := h.carrier.PeerDirect(p.node)
+		return ok && straight
+	}
 }
 
 // meshHijack takes the connection, answers the upgrade, and returns it with
@@ -575,6 +613,9 @@ func (h *directHandler) meshCarry(w http.ResponseWriter, p meshPeer, route []str
 		fail(http.StatusInternalServerError, "unavailable")
 		return
 	}
+	// What is carried back to the peer at the door is this machine's
+	// sending too (udp_auto.go); the way on was timed by meshConnect.
+	conn = udpMetered(conn, p.Agent, false, h.meshStraight(p))
 	still := func() bool {
 		d, has := meshPeerForNode(p.node)
 		n, there := meshPeerByAgent(next.Agent)
@@ -854,7 +895,9 @@ func meshConnect(p meshPeer, rest []string, deadline time.Time) (net.Conn, *bufi
 		pc.release()
 		return nil, nil, nil, code, nil
 	}
-	return nc, nr, pc.release, "", nil
+	// Timed, as a stream taken at the door is (udp_auto.go); this one goes
+	// by the client's own tunnel, whose road its pings found (learnRoute).
+	return udpMetered(nc, p.Agent, true, func() bool { return pc.route() == "direct" }), nr, pc.release, "", nil
 }
 
 // meshOpened is a port on another computer, opened from this one.

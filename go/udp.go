@@ -35,7 +35,13 @@ package main
 // inside that (mesh_stream.go). A relay passes on ciphertext addressed by a
 // public key, whoever runs it.
 //
-// THE PAGE MAY TURN IT TOO. "mesh-udp" with "on" or "off" is the owner's press
+// AUTOMATIC is the third word, 'subnsub-helper udp auto': UDP for as long as
+// it is not seen to be the slow road, and the relay while it is. What is seen
+// and what is done about it is in udp_auto.go; here it is one more thing the
+// switch can say, in a file of its own (`udp-auto`), and this process takes
+// what that file says at start as it takes the other.
+//
+// THE PAGE MAY TURN IT TOO. "mesh-udp" with "on", "off" or "auto" is the owner's press
 // on the Security page: a command under a pinned key, from the tunnel alone
 // and never under a delegated key (console.go), that writes the same file
 // the command line does. The console's switch and carrying's are a machine's
@@ -117,11 +123,22 @@ const (
 	udpAnswerTime = 3 * time.Second
 )
 
-// udpSwitch reads the file: whether it says no UDP, and whether there was an
+// udpSwitch reads the files: whether they say no UDP, and whether there was
+// an answer to read at all. `udp-off` says it always; `udp-auto` says it for
+// as long as its road is the relay (udp_auto.go).
+func udpSwitch() (off, known bool) {
+	if off, known = udpFileOff(); off || !known {
+		return off, known
+	}
+	st, auto, known := udpAutoRead()
+	return auto && st.relay(), known
+}
+
+// udpFileOff reads `udp-off`: whether it is there, and whether there was an
 // answer to read at all. No file in a config directory that is there is an
 // answer; a directory that is not there, or a file that cannot be looked at,
 // is none.
-func udpSwitch() (off, known bool) {
+func udpFileOff() (off, known bool) {
 	path := meshPath(udpOffFile)
 	if path == "" {
 		return false, false
@@ -183,21 +200,12 @@ func udpApply() {
 	udpTheirs.Store(set && !ours)
 }
 
+// setUDP writes the switch as always on or always off (setUDPMode).
 func setUDP(on bool) error {
-	path := meshPath(udpOffFile)
-	if path == "" {
-		return errors.New("no config directory")
-	}
 	if on {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		return setUDPMode("on")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(path, nil, 0o600)
+	return setUDPMode("off")
 }
 
 // udpTurned: the switch no longer says what this process started with. A
@@ -238,50 +246,62 @@ func udpWatchLoop(stop <-chan struct{}, every, retry time.Duration, restart func
 				continue
 			}
 		}
+		// Turned by this helper itself (udp_auto.go): only with nothing
+		// open, and with no stream taken from here until it has started
+		// again.
+		held := false
+		if udpAutoTook.Load() {
+			if !udpAutoHold() {
+				continue
+			}
+			held = true
+		}
 		if udpWanted() {
 			warnf("udp: turned off here; starting again to send everything through the relay, over TCP")
 		} else {
 			warnf("udp: turned on here; starting again to look for the way straight to each computer")
 		}
 		restart()
+		if held {
+			udpAutoFree()
+		}
 		if !wait(retry) {
 			return
 		}
 	}
 }
 
-// runMeshUDP is the page's press of the switch: Cmd is "on" or "off". It
-// writes the file and answers {"udp_off": what the file now says}; the
-// helper starts again a few seconds later (udpWatch), and not before the
+// runMeshUDP is the page's press of the switch: Cmd is "on", "off" or "auto".
+// It writes the files and answers {"udp_off": whether they now say no UDP,
+// "udp_auto": whether the switch is automatic}. Where that turned the road,
+// the helper starts again a few seconds later (udpWatch), and not before the
 // answer has had udpAnswerTime to get back: the tunnel it travels on ends
-// with this process. "held": asked on while this process's environment keeps
-// UDP off whatever the file says (MON_UDP, or the library's variable as
+// with this process. From on to automatic and back nothing starts again.
+// "held": asked for on or automatic while this process's environment keeps
+// UDP off whatever the files say (MON_UDP, or the library's variable as
 // somebody else set it), which no file changes.
 func runMeshUDP(c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
 	if !meshCommandGate(&res) {
 		return res
 	}
-	var on bool
 	switch c.Cmd {
-	case "on":
-		on = true
-	case "off":
+	case "on", "off", "auto":
 	default:
 		res.Error = "bad-args"
 		return res
 	}
-	if on && (udpEnvOff() || udpTheirs.Load()) {
+	if c.Cmd != "off" && udpHeld() {
 		res.Error = "held"
 		return res
 	}
 	udpAnswering.Store(time.Now().Add(udpAnswerTime).UnixNano())
-	if err := setUDP(on); err != nil {
+	if err := setUDPMode(c.Cmd); err != nil {
 		udpAnswering.Store(0)
 		res.Error = "unavailable"
 		return res
 	}
-	b, _ := json.Marshal(map[string]any{"udp_off": !on})
+	b, _ := json.Marshal(map[string]any{"udp_off": udpSwitchOff(), "udp_auto": udpAutoIs()})
 	res.Code, res.Out = 0, string(b)
 	return res
 }
@@ -305,8 +325,9 @@ func udpRunning() (off, ok bool) {
 }
 
 const (
-	udpSaysOn  = "on: this helper looks for a way straight to your other computers and browsers over UDP, and goes through the relay where there is none"
-	udpSaysOff = "off: this helper's connections use no UDP; everything they send to your other computers and browsers goes through the relay, over TCP. What goes through stays encrypted between the two ends"
+	udpSaysAuto = "automatic: this helper uses UDP, and takes the relay, over TCP, for as long as UDP is seen to be the slow road"
+	udpSaysOn   = "on: this helper looks for a way straight to your other computers and browsers over UDP, and goes through the relay where there is none"
+	udpSaysOff  = "off: this helper's connections use no UDP; everything they send to your other computers and browsers goes through the relay, over TCP. What goes through stays encrypted between the two ends"
 )
 
 // udpTakes says how the running helper takes a turned switch on this system.
@@ -317,7 +338,31 @@ func udpTakes() string {
 	return "the running helper takes this within a few seconds: its connections end and are made again"
 }
 
-// runUDPCLI is 'udp [on|off]': whether this helper uses UDP.
+// udpAutoNow says in words where the automatic switch stands.
+func udpAutoNow() string {
+	st, _, _ := udpAutoRead()
+	day := func(u int64) string { return time.Unix(u, 0).Format("2006-01-02 15:04") }
+	now := time.Now().Unix()
+	switch {
+	case st.relay():
+		s := "through the relay now"
+		if st.Until > now {
+			s += ", until " + day(st.Until)
+		}
+		if st.Direct > 0 {
+			s += ": sending ran at " + udpRate(st.Direct) + " over UDP"
+			if st.Relay > 0 {
+				s += ", and at " + udpRate(st.Relay) + " through the relay"
+			}
+		}
+		return s
+	case st.Until > now:
+		return "over UDP now: the relay was no faster (" + udpRate(st.Relay) + ", to " + udpRate(st.Direct) + " over UDP), and is not tried again before " + day(st.Until)
+	}
+	return "over UDP now"
+}
+
+// runUDPCLI is 'udp [on|off|auto]': whether this helper uses UDP.
 func runUDPCLI(args []string) int {
 	switch {
 	case len(args) == 0:
@@ -328,6 +373,9 @@ func runUDPCLI(args []string) int {
 		switch {
 		case udpEnvOff():
 			fmt.Println(udpSaysOff + " (" + udpEnvVar + "=off in this environment)")
+		case udpAutoIs():
+			fmt.Println(udpSaysAuto)
+			fmt.Println(udpAutoNow())
 		case saved:
 			fmt.Println(udpSaysOff)
 		default:
@@ -344,21 +392,24 @@ func runUDPCLI(args []string) int {
 			fmt.Println("the running helper still uses UDP: it has yet to take the switch")
 		}
 		return 0
-	case len(args) == 1 && (args[0] == "on" || args[0] == "off"):
-		if err := setUDP(args[0] == "on"); err != nil {
+	case len(args) == 1 && (args[0] == "on" || args[0] == "off" || args[0] == "auto"):
+		if err := setUDPMode(args[0]); err != nil {
 			warnf("could not write the switch: %v", err)
 			return 1
 		}
-		if args[0] == "on" {
+		if args[0] != "off" && udpEnvOff() {
+			defer fmt.Println("(" + udpEnvVar + "=off is in this environment; where the running helper has it too, it stays off)")
+		}
+		switch args[0] {
+		case "on":
 			fmt.Println("on; " + udpTakes())
-			if udpEnvOff() {
-				fmt.Println("(" + udpEnvVar + "=off is in this environment; where the running helper has it too, it stays off)")
-			}
-		} else {
+		case "auto":
+			fmt.Println("automatic; the running helper takes this within a few seconds. It uses UDP, and where what it sends to another of your computers is held back to a crawl, it starts again to send through the relay once nothing is open, and tries UDP again later")
+		default:
 			fmt.Println("off; " + udpTakes() + ", through the relay. For a machine whose network holds its UDP back; elsewhere the way straight there is the faster one")
 		}
 		return 0
 	}
-	warnf("say: subnsub-helper udp [on|off]")
+	warnf("say: subnsub-helper udp [on|off|auto]")
 	return 2
 }

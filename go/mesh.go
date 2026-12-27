@@ -648,6 +648,13 @@ func runMeshKey(c consoleCmd) consoleResult {
 		// This helper uses no UDP: what it sends goes through the relay
 		// (udp.go).
 		"udp_off": udpOff(),
+		// The switch for UDP is automatic, and where it stands; null where
+		// it is not (udp_auto.go).
+		"udp_auto": udpAutoView(udpOff()),
+		// The environment holds UDP off here whatever the switch says; and
+		// the switch says another road than this process is on, so that it
+		// is about to start again.
+		"udp_held": udpHeld(), "udp_turning": udpTurned(),
 		// The owner's signed network as held here (net.go): the number of the
 		// policy in force, 0 for none, and whether it counts this computer in.
 		"net": netViewNow(),

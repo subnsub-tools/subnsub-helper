@@ -244,14 +244,14 @@ func TestMeshUDPCommand(t *testing.T) {
 		t.Fatalf("a word that is neither: %d %q", res.Code, res.Error)
 	}
 	res := f.command(t, "mesh-udp", "", "off")
-	if res.Code != 0 || res.Out != `{"udp_off":true}` || !udpSwitchOff() {
+	if res.Code != 0 || res.Out != `{"udp_auto":false,"udp_off":true}` || !udpSwitchOff() {
 		t.Fatalf("off: %d %q %q, file %v", res.Code, res.Error, res.Out, udpSwitchOff())
 	}
 	if !udpTurned() {
 		t.Fatal("the running helper has nothing to start again for")
 	}
 	res = f.command(t, "mesh-udp", "", "on")
-	if res.Code != 0 || res.Out != `{"udp_off":false}` || udpSwitchOff() {
+	if res.Code != 0 || res.Out != `{"udp_auto":false,"udp_off":false}` || udpSwitchOff() {
 		t.Fatalf("on: %d %q %q, file %v", res.Code, res.Error, res.Out, udpSwitchOff())
 	}
 	// Held off by the environment this process started with: no file turns

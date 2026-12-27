@@ -416,6 +416,24 @@ func (t *Tailcat) PeerRx(k key.NodePublic) (int64, bool) {
 	return p.RxBytes, true
 }
 
+// PeerDirect is whether what this machine sends the peer over the tunnel
+// goes straight to it now, over UDP, and not through the relay; and whether
+// the tunnel knows the peer.
+func (t *Tailcat) PeerDirect(k key.NodePublic) (direct, ok bool) {
+	if t == nil || t.srv == nil {
+		return false, false
+	}
+	st := t.srv.Status()
+	if st == nil {
+		return false, false
+	}
+	p, ok := st.Peer[k]
+	if !ok || p == nil {
+		return false, false
+	}
+	return p.CurAddr != "", true
+}
+
 // ConnBlob is this machine's address on the tunnel: what a watcher pastes to
 // reach it. It is a bearer capability for REACHING the node — not for
 // reading anything, which the allowlist gates — and the plan says to treat
