@@ -227,6 +227,9 @@ the message text travels: no transcript file, no paths, no tool plumbing.
 `
 
 func main() {
+	// On a machine with little memory, this process keeps to a part of it
+	// (memlimit_linux.go).
+	memLimitSmall()
 	// Whether this process uses UDP is settled before anything in it could
 	// start a tunnel (udp.go).
 	udpApply()
