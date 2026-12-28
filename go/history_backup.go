@@ -21,8 +21,10 @@ package main
 // the Keychain of the owner's Macs, which hand them to a new primary; no page
 // gets them. A change is for the files after it.
 //
-// BACKED UP means: whole in a file that Telegram took, still there, of an
-// account still set up here. Clearing "what is backed up" goes by that alone.
+// BACKED UP means: whole in a file that is in Telegram now, in the account in
+// use, and that a key kept here opens. Telegram is asked each time (hbackSaw):
+// what was sent once may have been deleted there since. Clearing "what is
+// backed up" goes by that alone, so what cannot be asked about is not said to be.
 //
 // PUTTING BACK: the day's files are fetched and opened, and the records that
 // History no longer has are put into it as new ones, under other identifiers —
@@ -32,9 +34,11 @@ package main
 // page):
 //
 //	GET  /v1/host/history/backup                 how it stands (hbackSays)
-//	GET  /v1/host/history/backup?what=records    {"ids":[…]}: the records that are backed up
+//	GET  /v1/host/history/backup?what=records    {"ids":[…],"unsure":"…"}: the records that are backed up;
+//	                                             unsure: why Telegram could not be asked, "" when it was
 //	GET  /v1/host/history/backup?what=copy       all of it, the keys included, for a Mac to keep
-//	POST /v1/host/history/backup?do=set          {"on","mode","password","zone"}, each optional
+//	POST /v1/host/history/backup?do=set          {"on","mode","password","zone"}, each optional; the zone
+//	                                             counts when it is turned on
 //	POST /v1/host/history/backup?do=restore      {"day","password"}: put back
 //	POST /v1/host/history/backup?do=delete       {"day"}: its files deleted from Telegram
 //	POST /v1/host/history/backup?do=take         what=copy of another machine, joined to what is here
@@ -54,6 +58,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,6 +126,8 @@ type hbackItem struct {
 	Changed float64 `json:"c"`
 	Sum     string  `json:"s"`
 	Short   bool    `json:"short,omitempty"`
+	// The message of the same chat that has its file, sent from the Shelf.
+	Message int `json:"m,omitempty"`
 }
 
 // hbackPack is one file in Telegram.
@@ -135,10 +142,23 @@ type hbackPack struct {
 	Key     string               `json:"key,omitempty"`
 	At      int64                `json:"at"`
 	Items   map[string]hbackItem `json:"items"`
+	// 1 since its items say which message has their file.
+	V int `json:"v,omitempty"`
 	// Deleted by the owner: its records are not sent again, and are no longer
-	// backed up. Lost: no longer in the chat; its records are sent again.
+	// backed up. Going: Telegram was asked to delete it, and has not said that
+	// it did. Lost: no longer in the chat; its records are sent again.
 	Deleted bool `json:"deleted,omitempty"`
+	Going   bool `json:"going,omitempty"`
 	Lost    bool `json:"lost,omitempty"`
+}
+
+// lost notes that the file is not in its chat: deleted, where that was asked.
+func (p *hbackPack) lost() {
+	if p.Going {
+		p.Going, p.Deleted = false, true
+		return
+	}
+	p.Lost = true
 }
 
 // hbackCopy is all of it, as another machine takes it.
@@ -300,7 +320,7 @@ func hbackServe(method string, q url.Values, body io.Reader, size int64) harchAn
 		case "":
 			return hbackSays()
 		case "records":
-			return hbackRecords()
+			return hbackRecords(context.Background())
 		case "copy":
 			hbackState.Lock()
 			defer hbackState.Unlock()
@@ -379,11 +399,15 @@ func hbackChoose(ask hbackAsk) string {
 		hbackState.hbackSaved = was
 		return code
 	}
-	if ask.Zone != nil && *ask.Zone != next.Zone {
+	// The day and its hour stay by the clock of the Mac it was turned on from:
+	// a password changed on another, or on a journey, does not move them.
+	if ask.Zone != nil {
 		if _, err := time.LoadLocation(*ask.Zone); err != nil || *ask.Zone == "" || *ask.Zone == "Local" {
 			return refuse("bad-args")
 		}
-		next.Zone = *ask.Zone
+		if next.Zone == "" || (ask.On != nil && *ask.On) {
+			next.Zone = *ask.Zone
+		}
 	}
 	if ask.Mode != nil {
 		if !slices.Contains([]string{"out", "password", "none"}, *ask.Mode) {
@@ -437,8 +461,8 @@ type hbackDay struct {
 	Size    int64  `json:"size"`
 	Records int    `json:"records"`
 	Mode    string `json:"mode"`
-	// Open: the keys here open it, with no password asked for. Here: it is in
-	// the account in use.
+	// Open: the keys here open it, with no password asked for. Here: it, or a
+	// part of it, is in the account in use.
 	Open bool `json:"open"`
 	Here bool `json:"here"`
 }
@@ -462,7 +486,7 @@ func hbackSays() harchAnswer {
 		}
 		d := days[p.Day]
 		if d == nil {
-			d = &hbackDay{Day: p.Day, Mode: p.Mode, Open: true, Here: true}
+			d = &hbackDay{Day: p.Day, Mode: p.Mode, Open: true}
 			days[p.Day] = d
 		}
 		if p.At >= d.At {
@@ -471,8 +495,10 @@ func hbackSays() harchAnswer {
 		d.Files++
 		d.Size += p.Size
 		d.Records += len(p.Items)
-		d.Open = d.Open && (p.Mode == "none" || keys[p.Key])
-		d.Here = d.Here && p.Account == active
+		if p.Account == active {
+			d.Here = true
+			d.Open = d.Open && (p.Mode == "none" || keys[p.Key])
+		}
 	}
 	list := make([]*hbackDay, 0, len(days))
 	var last *hbackDay
@@ -514,6 +540,9 @@ func hbackRevLocked() string {
 		if p.Deleted {
 			off++
 		}
+		if p.Going {
+			off += 1 << 40
+		}
 		if p.Lost {
 			off += 1 << 20
 		}
@@ -524,24 +553,187 @@ func hbackRevLocked() string {
 	return fmt.Sprintf("%d.%d.%d.%d.%d", hbackState.Set, len(hbackState.Keys), len(hbackState.packs), off, items)
 }
 
-// hbackRecords names the records that are backed up as they are now.
-func hbackRecords() harchAnswer {
-	known, _ := tgPackAccounts()
-	done, ok := hbackDone(func(p *hbackPack) bool { return !p.Deleted && known[p.Account] })
+// hbackRecords names the records that are backed up as they are now, as
+// Telegram itself says: nothing is, while it cannot be asked.
+func hbackRecords(ctx context.Context) harchAnswer {
+	ids := []string{}
+	answer := func(unsure string) harchAnswer {
+		return harchJSON(map[string]any{"ids": ids, "unsure": unsure})
+	}
+	_, active := tgPackAccounts()
+	packs, ok := hbackOpen(active)
 	if !ok {
 		return harchAnswer{code: "failed"}
+	}
+	if len(packs) == 0 {
+		return answer("")
 	}
 	all, ok := hbackAll()
 	if !ok {
 		return harchAnswer{code: "failed"}
 	}
-	ids := []string{}
+	sent, ok := tgPackSent(active)
+	if !ok {
+		return harchAnswer{code: "failed"}
+	}
+	// The copies of files are read: what they are is in their entries.
+	files := map[string]harchItem{}
 	for _, r := range all {
-		if had, ok := done[r.id]; ok && !had.Short && (r.changed <= had.Changed || hbackSumOf(r.id) == had.Sum) {
-			ids = append(ids, r.id)
+		if r.files {
+			if it, ok := hbackRead(r.id); ok {
+				files[r.id] = it
+			}
 		}
 	}
-	return harchJSON(map[string]any{"ids": ids})
+	asks := map[tgPlace][]int{}
+	for _, p := range packs {
+		asks[p.tgPlace] = append(asks[p.tgPlace], p.Message)
+		for id, had := range p.Items {
+			if m := p.elsewhere(had, files[id], sent); m > 0 {
+				asks[p.tgPlace] = append(asks[p.tgPlace], m)
+			}
+		}
+	}
+	found := map[tgPlace]map[int]int64{}
+	for at, messages := range asks {
+		there, code := hbackSaw(ctx, at, messages)
+		if code == "telegram-off" {
+			// Turned off: none of it can be put back as things are.
+			return answer("")
+		}
+		if code != "" {
+			return answer(code)
+		}
+		found[at] = there
+	}
+	type held struct {
+		hbackItem
+		in *hbackPack
+	}
+	done := map[string]held{}
+	for _, p := range packs {
+		if size, ok := found[p.tgPlace][p.Message]; !ok || size != p.Size {
+			hbackMark(p.ID, (*hbackPack).lost)
+			continue
+		}
+		for id, it := range p.Items {
+			if had, ok := done[id]; !ok || it.after(had.hbackItem) {
+				done[id] = held{it, p}
+			}
+		}
+	}
+	for _, r := range all {
+		had, ok := done[r.id]
+		if !ok || had.Short || (r.changed > had.Changed && hbackSumOf(r.id) != had.Sum) {
+			continue
+		}
+		if r.files {
+			it, ok := files[r.id]
+			if !ok || hbackLeftOut(it) {
+				continue
+			}
+			if m := had.in.elsewhere(had.hbackItem, it, sent); m > 0 {
+				if size, ok := found[had.in.tgPlace][m]; !ok || len(it.Parts) != 1 || size != it.Parts[0].Size {
+					continue
+				}
+			}
+		}
+		ids = append(ids, r.id)
+	}
+	return answer("")
+}
+
+// hbackOpen is the files of the account that a key here opens, and that the
+// owner did not have deleted.
+func hbackOpen(account string) ([]*hbackPack, bool) {
+	hbackState.Lock()
+	defer hbackState.Unlock()
+	if !hbackLoadLocked() {
+		return nil, false
+	}
+	var out []*hbackPack
+	for _, p := range hbackState.packs {
+		if p.Account != account || p.Deleted || p.Going || p.Lost {
+			continue
+		}
+		if p.Mode != "none" && !slices.ContainsFunc(hbackState.Keys, func(k hbackKey) bool { return k.ID == p.Key }) {
+			continue
+		}
+		// (One is never changed in place: hbackKeepLocked puts another there.)
+		out = append(out, p)
+	}
+	return out, true
+}
+
+// elsewhere is the message that has the file of one of its records, 0 where
+// this file has it. One from before that was noted is asked of the receipts.
+func (p *hbackPack) elsewhere(had hbackItem, it harchItem, sent map[string]int) int {
+	if p.V > 0 || had.Message > 0 {
+		return had.Message
+	}
+	var e hbackEntry
+	json.Unmarshal(it.Entry, &e)
+	if len(it.Parts) != 1 || it.Parts[0].Kind != "file" || e.Shelf == "" {
+		return 0
+	}
+	return max(sent[tgKey(p.Chat, strings.ToLower(e.Shelf))], 0)
+}
+
+// after says whether this is the later of two of the same record; of the same
+// moment, the one that has all of it.
+func (it hbackItem) after(had hbackItem) bool {
+	return it.Changed > had.Changed || (it.Changed == had.Changed && had.Short && !it.Short)
+}
+
+// hbackSight is what Telegram said of a chat's messages, and of which.
+type hbackSight struct {
+	at    time.Time
+	asked map[int]bool
+	found map[int]int64
+}
+
+// How long that holds: a clear asks twice in a row, for the count and as it is
+// carried out.
+const hbackSightFor = 2 * time.Minute
+
+var hbackSeen struct {
+	sync.Mutex
+	at map[tgPlace]hbackSight
+}
+
+// hbackSaw is which of these messages are in the chat now (tgPackLook).
+func hbackSaw(ctx context.Context, at tgPlace, messages []int) (map[int]int64, string) {
+	slices.Sort(messages)
+	messages = slices.Compact(messages)
+	hbackSeen.Lock()
+	s, ok := hbackSeen.at[at]
+	hbackSeen.Unlock()
+	if ok && time.Since(s.at) < hbackSightFor && !slices.ContainsFunc(messages, func(m int) bool { return !s.asked[m] }) {
+		return s.found, ""
+	}
+	s = hbackSight{at: time.Now(), asked: map[int]bool{}}
+	found, code := tgPackLook(ctx, at, messages)
+	if code != "" {
+		return nil, code
+	}
+	for _, m := range messages {
+		s.asked[m] = true
+	}
+	s.found = found
+	hbackSeen.Lock()
+	defer hbackSeen.Unlock()
+	if hbackSeen.at == nil {
+		hbackSeen.at = map[tgPlace]hbackSight{}
+	}
+	hbackSeen.at[at] = s
+	return found, ""
+}
+
+// hbackUnsee has Telegram asked again: something there was just changed.
+func hbackUnsee() {
+	hbackSeen.Lock()
+	defer hbackSeen.Unlock()
+	hbackSeen.at = nil
 }
 
 // hbackDone is what the files that count hold, the latest of each record.
@@ -557,7 +749,7 @@ func hbackDone(counts func(*hbackPack) bool) (map[string]hbackItem, bool) {
 			continue
 		}
 		for id, it := range p.Items {
-			if had, ok := out[id]; !ok || it.Changed > had.Changed || (it.Changed == had.Changed && had.Short) {
+			if had, ok := out[id]; !ok || it.after(had) {
 				out[id] = it
 			}
 		}
@@ -568,6 +760,8 @@ func hbackDone(counts func(*hbackPack) bool) (map[string]hbackItem, bool) {
 type hbackRec struct {
 	id            string
 	changed, date float64
+	// A copy of files, or one that may be: said to have no parts.
+	files bool
 }
 
 // hbackAll is every record of the archive.
@@ -579,7 +773,8 @@ func hbackAll() ([]hbackRec, bool) {
 	}
 	out := make([]hbackRec, 0, len(harchState.items))
 	for id, m := range harchState.items {
-		out = append(out, hbackRec{id, m.Changed, m.Date})
+		files := m.Kind == "copy" && ((m.Listed && len(m.Parts) == 0) || slices.ContainsFunc(m.Parts, harchPart.isFile))
+		out = append(out, hbackRec{id, m.Changed, m.Date, files})
 	}
 	return out, true
 }
@@ -611,10 +806,29 @@ type hbackEntry struct {
 	Digest  string `json:"digest"`
 	App     string `json:"app"`
 	Shelf   string `json:"shelf"`
+	// Of a copy of files, how many there were.
+	Count int `json:"count"`
+}
+
+func (p harchPart) isFile() bool { return p.Kind == "file" || p.Kind == "folder" }
+
+// hbackLeftOut says whether a copy named more files than it has parts: Out!
+// sends none for one that is too large.
+func hbackLeftOut(it harchItem) bool {
+	var e hbackEntry
+	json.Unmarshal(it.Entry, &e)
+	n := 0
+	for _, p := range it.Parts {
+		if p.isFile() {
+			n++
+		}
+	}
+	return it.Listed && e.Kind == "files" && n < e.Count
 }
 
 // hbackSum is a sum of what a record is: not of when it was used last, nor of
-// whether it is pinned.
+// whether it is pinned. Of a file, with when it last changed: one changed in
+// place to the same length is another.
 func hbackSum(it harchItem) string {
 	var e hbackEntry
 	json.Unmarshal(it.Entry, &e)
@@ -623,8 +837,12 @@ func hbackSum(it harchItem) string {
 		fmt.Fprintf(h, "%d:%s\n", len(s), s)
 	}
 	for _, p := range it.Parts {
-		if p.Kind != "levels" {
-			fmt.Fprintf(h, "%s %d %t %s\n", p.Kind, p.Size, p.Have, p.Name)
+		if p.Kind == "levels" {
+			continue
+		}
+		fmt.Fprintf(h, "%s %d %t %s\n", p.Kind, p.Size, p.Have, p.Name)
+		if p.isFile() && p.Stamp > 0 {
+			fmt.Fprintf(h, "%.0f\n", p.Stamp)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
@@ -642,6 +860,7 @@ func hbackSumOf(id string) string {
 // will be missing.
 func hbackWhole(it harchItem) (ready, short bool) {
 	waits := false
+	short = hbackLeftOut(it)
 	for _, p := range it.Parts {
 		switch {
 		case p.Kind == "levels":
@@ -784,7 +1003,7 @@ func hbackRound(ctx context.Context, today string, zone *time.Location) string {
 	}
 	days := map[string][]hbackRec{}
 	for _, r := range all {
-		day := time.Unix(int64(r.date), 0).In(zone).Format(time.DateOnly)
+		day := hbackDayOf(r.date, zone)
 		if day >= today || !hbackDayRE.MatchString(day) {
 			continue
 		}
@@ -811,6 +1030,10 @@ func hbackRound(ctx context.Context, today string, zone *time.Location) string {
 	return ""
 }
 
+func hbackDayOf(date float64, zone *time.Location) string {
+	return time.Unix(int64(date), 0).In(zone).Format(time.DateOnly)
+}
+
 // hbackSendDay makes the day's files and sends them, one after another.
 func hbackSendDay(ctx context.Context, day string, zone *time.Location, recs []hbackRec, done map[string]hbackItem) string {
 	for len(recs) > 0 {
@@ -821,37 +1044,38 @@ func hbackSendDay(ctx context.Context, day string, zone *time.Location, recs []h
 		if code != "" {
 			return code
 		}
-		pack := &hbackPack{ID: hbackRandom(16), Day: day, tgPlace: place, Items: map[string]hbackItem{}}
+		pack := &hbackPack{ID: hbackRandom(16), Day: day, tgPlace: place, Items: map[string]hbackItem{}, V: 1}
 		w, code := hbackCreate(pack, zone)
 		if code != "" {
 			return code
 		}
 		for len(recs) > 0 && ctx.Err() == nil {
 			it, ok := hbackRead(recs[0].id)
-			if !ok {
-				// Removed meanwhile.
+			if !ok || hbackDayOf(it.Date, zone) != day {
+				// Removed meanwhile, or copied again: it is of that day now.
 				recs = recs[1:]
 				continue
 			}
 			ready, short := hbackWhole(it)
-			if hbackSent(it, shelf) != 0 {
-				ready, short = true, false
+			sent, same := hbackSent(it, shelf)
+			if sent != 0 {
+				ready, short = true, !same
 			}
 			sum := hbackSum(it)
 			if had, ok := done[it.ID]; !ready || (ok && had.Sum == sum) {
 				recs = recs[1:]
 				continue
 			}
-			if w.count > 0 && w.size+hbackSize(it, shelf) > hbackSplit {
+			if w.count > 0 && w.size+hbackSize(it, sent) > hbackSplit {
 				break
 			}
-			missed, err := w.add(it, shelf)
+			missed, err := w.add(it, sent)
 			if err != nil {
 				w.drop()
 				warnf("history backup: could not make a file: %v", err)
 				return "failed"
 			}
-			pack.Items[it.ID] = hbackItem{Changed: it.Changed, Sum: sum, Short: short || missed}
+			pack.Items[it.ID] = hbackItem{Changed: it.Changed, Sum: sum, Short: short || missed, Message: sent}
 			recs = recs[1:]
 		}
 		if ctx.Err() != nil || w.count == 0 {
@@ -980,20 +1204,31 @@ func (w *hbackFile) drop() {
 }
 
 // hbackSent is the message that has a record's one file already, sent from the
-// Shelf.
-func hbackSent(it harchItem, shelf map[string]int) int {
+// Shelf. A file changed and copied again can keep the item it was, whose bytes
+// are the old ones: it counts only while the Shelf's card says that it is the
+// same file, and otherwise the file goes with the record. same is false where
+// that cannot be told and there is no file here to go.
+func hbackSent(it harchItem, shelf map[string]int) (message int, same bool) {
 	var e hbackEntry
 	json.Unmarshal(it.Entry, &e)
-	if len(it.Parts) != 1 || it.Parts[0].Kind != "file" || e.Shelf == "" {
-		return 0
+	if len(it.Parts) != 1 || it.Parts[0].Kind != "file" || e.Shelf == "" || hbackLeftOut(it) {
+		return 0, false
 	}
-	return shelf[strings.ToLower(e.Shelf)]
+	id, p := strings.ToLower(e.Shelf), it.Parts[0]
+	if message = shelf[id]; message == 0 {
+		return 0, false
+	}
+	size, changed, ok := shelfFile(id)
+	if same = ok && size == p.Size && p.Stamp > 0 && math.Abs(changed-p.Stamp) < 10; !same && p.Have {
+		return 0, false
+	}
+	return message, same
 }
 
 // hbackSize is what a record adds to a file, at most.
-func hbackSize(it harchItem, shelf map[string]int) int64 {
+func hbackSize(it harchItem, sent int) int64 {
 	n := int64(len(it.Entry))
-	if hbackSent(it, shelf) != 0 {
+	if sent != 0 {
 		return n
 	}
 	for _, p := range it.Parts {
@@ -1041,8 +1276,9 @@ func (w *hbackFile) put(path string, at time.Time, squeeze bool, head []byte, fr
 	return n, err
 }
 
-// add puts a record in, and says whether a part of it could not be read.
-func (w *hbackFile) add(it harchItem, shelf map[string]int) (missed bool, err error) {
+// add puts a record in, and says whether a part of it could not be read. sent:
+// the message that has its file (hbackSent).
+func (w *hbackFile) add(it harchItem, sent int) (missed bool, err error) {
 	var e hbackEntry
 	json.Unmarshal(it.Entry, &e)
 	at := time.Unix(int64(it.Date), 0).In(w.zone)
@@ -1052,7 +1288,6 @@ func (w *hbackFile) add(it harchItem, shelf map[string]int) (missed bool, err er
 		text = e.Preview
 	}
 	var beside []string
-	sent := hbackSent(it, shelf)
 	for n, p := range it.Parts {
 		k := hbackPart{Name: p.Name, Kind: p.Kind, Size: p.Size, Message: sent}
 		why := ""

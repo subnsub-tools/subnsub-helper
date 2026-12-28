@@ -524,15 +524,17 @@ func (h *directHandler) shelfPutRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(ids) > 0 {
-		// The bytes first: an item whose bytes could not be taken down stays
-		// on the list, so the same request asked again finds it and tries again.
-		for _, id := range ids {
-			if !hostDrop(id) {
-				h.refuse(w, http.StatusInternalServerError, "failed")
-				return
-			}
+		// An item whose bytes could not be taken down stays on the list, so the
+		// same request asked again finds it and tries again.
+		kept, left, code := shelfTakeOff(ids)
+		switch {
+		case code == "" && len(kept) > 0:
+			// Locked just now.
+			code = "locked"
+		case code == "" && len(left) > 0:
+			code = "failed"
 		}
-		if _, code := shelfRemove(ids); code != "" {
+		if code != "" {
 			h.refuse(w, shelfPutStatus(code), code)
 			return
 		}

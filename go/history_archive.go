@@ -66,6 +66,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -438,19 +439,22 @@ func harchServeAsk(method, path string, q url.Values, body io.Reader, size int64
 		}
 		return harchJSON(map[string]bool{"ok": true})
 	case method == http.MethodPost && path == harchRemovePth:
-		if size <= 0 || size > 64*harchRemoveMax {
+		if size <= 0 || size > 128*harchRemoveMax {
 			return harchAnswer{code: "bad-args"}
 		}
 		var ask struct {
 			IDs []string `json:"ids"`
+			// Of a clear: when each had last changed, by its id.
+			Changed map[string]float64 `json:"changed"`
 		}
 		if json.NewDecoder(io.LimitReader(body, size)).Decode(&ask) != nil || len(ask.IDs) > harchRemoveMax {
 			return harchAnswer{code: "bad-args"}
 		}
-		if code := harchRemove(ask.IDs); code != "" {
+		kept, code := harchRemoveAsOf(ask.IDs, ask.Changed)
+		if code != "" {
 			return harchAnswer{code: code}
 		}
-		return harchJSON(map[string]bool{"ok": true})
+		return harchJSON(map[string]any{"ok": true, "kept": kept})
 	case method == http.MethodPost && path == harchClearPath:
 		at, err := strconv.ParseFloat(q.Get("at"), 64)
 		if err != nil {
@@ -845,6 +849,21 @@ func harchPutPart(id string, n int, size int64, body io.Reader, tick func()) str
 	return ""
 }
 
+// harchLetGo notes that a part will not come: no Mac is asked for it.
+func harchLetGo(id string, n int) {
+	harchState.Lock()
+	defer harchState.Unlock()
+	if !harchLoadLocked() {
+		return
+	}
+	if m := harchState.items[id]; m != nil && n < len(m.Parts) && !m.Parts[n].Have {
+		m.Parts[n].Dropped = true
+		if err := harchSaveLocked(m, nil); err != nil {
+			warnf("history archive: could not save a record: %v", err)
+		}
+	}
+}
+
 // harchOpenPart opens a part kept here, for reading.
 func harchOpenPart(id string, n int) (*os.File, int64, string) {
 	if !harchIDRE.MatchString(id) || n < 0 {
@@ -872,27 +891,45 @@ func harchOpenPart(id string, n int) (*os.File, int64, string) {
 
 // harchRemove takes records down for good, remembered so that none comes back.
 func harchRemove(ids []string) string {
+	_, code := harchRemoveAsOf(ids, nil)
+	return code
+}
+
+// harchRemoveAsOf does it for a clear, which chose the records as they were:
+// by says when each had last changed then. One changed or pinned since, on
+// another Mac, stays, and is named.
+func harchRemoveAsOf(ids []string, by map[string]float64) (kept []string, code string) {
+	kept = []string{}
 	clean := make([]string, 0, len(ids))
 	for _, id := range ids {
 		id = strings.ToLower(id)
 		if !harchIDRE.MatchString(id) {
-			return "bad-args"
+			return kept, "bad-args"
 		}
 		clean = append(clean, id)
 	}
 	harchState.Lock()
 	defer harchState.Unlock()
 	if !harchLoadLocked() {
-		return "failed"
+		return kept, "failed"
 	}
-	if err := harchGoneLocked(clean); err != nil {
-		warnf("history archive: could not note a removal: %v", err)
-		return "failed"
-	}
+	off := clean[:0]
 	for _, id := range clean {
+		at, asked := by[id]
+		if m := harchState.items[id]; asked && m != nil && (m.Pinned || m.Changed > at+0.0005) {
+			kept = append(kept, id)
+			continue
+		}
+		off = append(off, id)
+	}
+	if err := harchGoneLocked(off); err != nil {
+		warnf("history archive: could not note a removal: %v", err)
+		return kept, "failed"
+	}
+	for _, id := range off {
 		harchDeleteLocked(id)
 	}
-	return ""
+	return kept, ""
 }
 
 // harchClear: the voice records or the copies, up to then, as out clears them.
@@ -1465,7 +1502,9 @@ const harchPageRemove = 200
 
 // harchFilesRemove is the files command history-remove ({"ids":[…]}): records
 // removed for good, on every machine, and each one's item taken off the Shelf
-// as out does it. One that is locked there stays on the Shelf: {"kept":N}.
+// as out does it. One that is locked there stays on the Shelf: {"kept":N}. The
+// Shelf comes first: a record whose item could not be taken off stays in
+// History as well, so that the same press again finds both ("failed").
 func harchFilesRemove(ids []string) (any, string) {
 	if hostOff() {
 		return nil, "off"
@@ -1477,33 +1516,34 @@ func harchFilesRemove(ids []string) (any, string) {
 		return nil, "bad-args"
 	}
 	var items []string
-	for _, id := range ids {
+	on := map[string]string{}
+	for n, id := range ids {
 		id = strings.ToLower(id)
+		ids[n] = id
 		if !harchIDRE.MatchString(id) {
 			return nil, "bad-args"
 		}
 		if it, ok := hbackRead(id); ok {
 			var e hbackEntry
 			if json.Unmarshal(it.Entry, &e); e.Shelf != "" {
-				items = append(items, strings.ToLower(e.Shelf))
+				on[id] = strings.ToLower(e.Shelf)
+				items = append(items, on[id])
 			}
 		}
 	}
-	if code := harchRemove(ids); code != "" {
+	kept, left, code := shelfTakeOff(shelfOnList(items))
+	if code != "" {
 		return nil, code
 	}
-	defer harchNews()
-	items = shelfOnList(items)
-	kept := shelfLockedOf(items)
-	var off []string
-	for _, id := range items {
-		// Its bytes first: one whose bytes stay up stays on the Shelf.
-		if !kept[id] && hostDrop(id) {
-			off = append(off, id)
-		}
-	}
+	off := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return on[id] != "" && slices.Contains(left, on[id]) })
 	if len(off) > 0 {
-		shelfRemove(off)
+		if code := harchRemove(off); code != "" {
+			return nil, code
+		}
+		harchNews()
+	}
+	if len(left) > 0 {
+		return nil, "failed"
 	}
 	return map[string]any{"removed": len(ids), "kept": len(kept)}, ""
 }

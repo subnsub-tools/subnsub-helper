@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,34 +112,68 @@ func (r tgReceipt) append(account string) error {
 	return err
 }
 
-func tgLookup(a tgAsk) (map[string]int, string) {
+// tgLookup is which of these items were sent, by the receipts here; with
+// Check, which of them Telegram still has.
+func tgLookup(ctx context.Context, a tgAsk) (map[string]int, string) {
+	sent, at, code := tgReceipts(a)
+	if code != "" || !a.Check || len(sent) == 0 {
+		return sent, code
+	}
+	var messages []int
+	for _, mid := range sent {
+		if mid > 0 {
+			messages = append(messages, mid)
+		}
+	}
+	found := map[int]int64{}
+	if len(messages) > 0 {
+		if found, code = tgPackLook(ctx, at, messages); code != "" {
+			return nil, code
+		}
+	}
+	// One whose message has no number here cannot be looked for: it is not
+	// said to be there.
+	maps.DeleteFunc(sent, func(_ string, mid int) bool {
+		_, there := found[mid]
+		return !there
+	})
+	return sent, ""
+}
+
+func tgReceipts(a tgAsk) (map[string]int, tgPlace, string) {
+	var at tgPlace
 	if a.Items == nil || len(a.Items) > 100 {
-		return nil, "bad-args"
+		return nil, at, "bad-args"
 	}
 	tgRun.Lock()
 	defer tgRun.Unlock()
 	app := tgReadApp()
 	if tgRun.stopping || app == nil || a.Account == "" || a.Account != app.Active {
-		return nil, "stale"
+		return nil, at, "stale"
 	}
-	chat := app.profile(a.Account).chat().ID
+	profile := app.profile(a.Account)
+	chat := profile.chat().ID
 	if a.Chat != "" && a.Chat != chat {
-		return nil, "stale"
+		return nil, at, "stale"
+	}
+	at.Account = a.Account
+	if chat != tgSelf {
+		at.Chat, at.Hash = chat, profile.Chat.Hash
 	}
 	sent, err := tgSentLocked(a.Account)
 	if err != nil {
-		return nil, "failed"
+		return nil, at, "failed"
 	}
 	result := map[string]int{}
 	for _, id := range a.Items {
 		if !sessLooksUUID(id) {
-			return nil, "bad-args"
+			return nil, at, "bad-args"
 		}
 		if mid, ok := sent[tgKey(chat, strings.ToLower(id))]; ok {
 			result[id] = mid
 		}
 	}
-	return result, ""
+	return result, at, ""
 }
 
 type tgFlight struct {

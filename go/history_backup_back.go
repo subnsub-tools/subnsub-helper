@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,20 +28,26 @@ import (
 // A file's index at most, unpacked.
 const hbackIndexMax = 512 << 20
 
-// hbackBegin starts putting a day back, or deleting its files.
+// hbackBegin starts putting a day back, or deleting its files: those in the
+// account in use. Where others of the day are in another account, that is said
+// once these are done.
 func hbackBegin(do, day, password string) string {
 	if _, _, code := tgPackPlace(); code != "" && code != "paused" {
 		return code
 	}
-	packs := hbackOf(day)
-	if len(packs) == 0 {
+	all := hbackOf(day)
+	if len(all) == 0 {
 		return "missing"
 	}
 	_, active := tgPackAccounts()
-	for _, p := range packs {
-		if p.Account != active {
-			return "other-account"
+	var packs []hbackPack
+	for _, p := range all {
+		if p.Account == active {
+			packs = append(packs, p)
 		}
+	}
+	if len(packs) == 0 {
+		return "other-account"
 	}
 	if do == "restore" && !hbackOpens(packs, password) {
 		return "password"
@@ -55,6 +62,10 @@ func hbackBegin(do, day, password string) string {
 			count, code = hbackRestore(ctx, day, packs, password)
 		} else {
 			code = hbackDelete(ctx, day, packs)
+		}
+		hbackUnsee()
+		if code == "" && len(packs) < len(all) {
+			code = "other-account"
 		}
 		hbackState.Lock()
 		n := 1
@@ -130,12 +141,24 @@ func hbackMark(id string, change func(*hbackPack)) bool {
 func hbackDelete(ctx context.Context, day string, packs []hbackPack) string {
 	for n, p := range packs {
 		hbackStep(day, n+1, len(packs), "")
+		// Not backed up from here on: the file may be gone although no answer
+		// says so, or this machine may stop before it has noted that it is.
+		if !hbackMark(p.ID, func(p *hbackPack) { p.Going = true }) {
+			return "failed"
+		}
 		req := p.request("unsend")
-		req["messages"] = []int{p.Message}
-		if _, code := tgPackAsk(ctx, p.Account, p.ID, req, tgSendWait); code != "" && code != "missing" {
+		req["messages"], req["size"] = []int{p.Message}, p.Size
+		_, code := tgPackAsk(ctx, p.Account, p.ID, req, tgSendWait)
+		switch code {
+		case "", "missing":
+		case "unreachable", "cancelled":
+			return code
+		default:
+			// Turned down: it is there as before.
+			hbackMark(p.ID, func(p *hbackPack) { p.Going = false })
 			return code
 		}
-		if !hbackMark(p.ID, func(p *hbackPack) { p.Deleted = true }) {
+		if !hbackMark(p.ID, func(p *hbackPack) { p.Going, p.Deleted = false, true }) {
 			return "failed"
 		}
 	}
@@ -174,8 +197,25 @@ func hbackFetch(ctx context.Context, p hbackPack, message int, size int64) (*os.
 	return f, ""
 }
 
+// hbackPick says which file each of the day's records is put back from: the
+// latest that has all of it, else the latest. packs: in the order sent.
+func hbackPick(packs []hbackPack) map[string]string {
+	from, best := map[string]string{}, map[string]hbackItem{}
+	for _, p := range packs {
+		for id, it := range p.Items {
+			had, ok := best[id]
+			if !ok || (had.Short && !it.Short) || (had.Short == it.Short && it.Changed >= had.Changed) {
+				from[id], best[id] = p.ID, it
+			}
+		}
+	}
+	return from
+}
+
+// hbackRestore puts the day back. A record goes without a file there is no
+// room for, and "full" says so at the end: the next try brings the file.
 func hbackRestore(ctx context.Context, day string, packs []hbackPack, password string) (int, string) {
-	count := 0
+	count, full, from := 0, "", hbackPick(packs)
 	defer func() {
 		if count > 0 {
 			harchNews()
@@ -183,22 +223,28 @@ func hbackRestore(ctx context.Context, day string, packs []hbackPack, password s
 	}()
 	for n, p := range packs {
 		hbackStep(day, n+1, len(packs), "")
+		if len(p.Items) > 0 && !slices.ContainsFunc(slices.Collect(maps.Keys(p.Items)), func(id string) bool { return from[id] == p.ID }) {
+			// All it has is later in another file.
+			continue
+		}
 		f, code := hbackFetch(ctx, p, p.Message, p.Size)
 		if code == "missing" {
-			hbackMark(p.ID, func(p *hbackPack) { p.Lost = true })
+			hbackMark(p.ID, (*hbackPack).lost)
 		}
 		if code != "" {
 			return count, code
 		}
-		got, code := hbackPutBack(ctx, p, f, password)
+		got, code := hbackPutBack(ctx, p, f, password, from)
 		f.Close()
 		os.Remove(f.Name())
 		count += got
-		if code != "" {
+		if code == "full" {
+			full = code
+		} else if code != "" {
 			return count, code
 		}
 	}
-	return count, ""
+	return count, full
 }
 
 // hbackUnzip opens a file with whatever opens it.
@@ -226,7 +272,7 @@ func hbackUnzip(p hbackPack, f *os.File, password string) (*zip.Reader, string) 
 	return nil, code
 }
 
-func hbackPutBack(ctx context.Context, p hbackPack, f *os.File, password string) (int, string) {
+func hbackPutBack(ctx context.Context, p hbackPack, f *os.File, password string, from map[string]string) (int, string) {
 	z, code := hbackUnzip(p, f, password)
 	if code != "" {
 		return 0, code
@@ -245,7 +291,7 @@ func hbackPutBack(ctx context.Context, p hbackPack, f *os.File, password string)
 	}
 	// What is put back is in this file as it is now: noted, so that it is not
 	// sent once more as something new.
-	count, back := 0, map[string]hbackItem{}
+	count, full, back := 0, "", map[string]hbackItem{}
 	defer func() {
 		if len(back) > 0 {
 			hbackMark(p.ID, func(p *hbackPack) {
@@ -260,7 +306,10 @@ func hbackPutBack(ctx context.Context, p hbackPack, f *os.File, password string)
 		if ctx.Err() != nil {
 			return count, "cancelled"
 		}
-		id, code := hbackPutRecord(ctx, p, files, k)
+		if other, ok := from[k.ID]; ok && other != p.ID {
+			continue
+		}
+		id, lacks, code := hbackPutRecord(ctx, p, files, k)
 		if code != "" {
 			return count, code
 		}
@@ -268,11 +317,19 @@ func hbackPutBack(ctx context.Context, p hbackPack, f *os.File, password string)
 			continue
 		}
 		count++
+		if lacks == "full" {
+			full = lacks
+		}
 		if it, ok := hbackRead(id); ok {
-			back[id] = hbackItem{Changed: it.Changed, Sum: hbackSum(it), Short: p.Items[k.ID].Short}
+			had := p.Items[k.ID]
+			next := hbackItem{Changed: it.Changed, Sum: hbackSum(it), Short: had.Short || lacks != "", Message: had.Message}
+			if len(k.Parts) == 1 && k.Parts[0].Message > 0 {
+				next.Message = k.Parts[0].Message
+			}
+			back[id] = next
 		}
 	}
-	return count, ""
+	return count, full
 }
 
 func hbackInside(e *zip.File, most int64) ([]byte, error) {
@@ -287,9 +344,25 @@ func hbackInside(e *zip.File, most int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, most))
 }
 
+// hbackHalf says whether a record put back before lacks something the file
+// has: this machine stopped in between, or had no room for it. One changed
+// since, or pinned, is the owner's as it is.
+func hbackHalf(m *harchMeta, parts []hbackPart) bool {
+	if math.Abs(m.Changed-m.Back) > 0.01 {
+		return false
+	}
+	for n, p := range m.Parts {
+		if n < len(parts) && !p.Have && (parts[n].File != "" || (parts[n].Message > 0 && !p.Dropped)) {
+			return true
+		}
+	}
+	return false
+}
+
 // hbackNewID is the identifier a record is put back under, the same each time
-// until that one is removed too; "" while the record is in History.
-func hbackNewID(id string) (string, string) {
+// until that one is removed too; "" while the record is in History. One that
+// came back in part is taken off, to come back whole.
+func hbackNewID(id string, parts []hbackPart) (string, string) {
 	harchState.Lock()
 	defer harchState.Unlock()
 	if !harchLoadLocked() {
@@ -303,8 +376,11 @@ func hbackNewID(id string) (string, string) {
 		sum[6], sum[8] = sum[6]&0x0f|0x80, sum[8]&0x3f|0x80
 		h := hex.EncodeToString(sum[:16])
 		id = h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-		if harchState.items[id] != nil {
-			return "", ""
+		if m := harchState.items[id]; m != nil {
+			if !hbackHalf(m, parts) {
+				return "", ""
+			}
+			harchDeleteLocked(id)
 		}
 		if _, gone := harchState.gone[id]; !gone {
 			return id, ""
@@ -313,27 +389,27 @@ func hbackNewID(id string) (string, string) {
 }
 
 // hbackPutRecord puts one record into the archive as a new one, changed now,
-// so that no clear before now covers it.
-func hbackPutRecord(ctx context.Context, p hbackPack, files map[string]*zip.File, k hbackKept) (string, string) {
+// so that no clear before now covers it. lacks: why something of it did not
+// come back with it, "full" or "missing"; code: why it was not put back.
+func hbackPutRecord(ctx context.Context, p hbackPack, files map[string]*zip.File, k hbackKept) (id, lacks, code string) {
 	if !harchIDRE.MatchString(k.ID) {
-		return "", "damaged"
+		return "", "", "damaged"
 	}
-	id, code := hbackNewID(k.ID)
-	if id == "" {
-		return "", code
+	if id, code = hbackNewID(k.ID, k.Parts); id == "" {
+		return "", "", code
 	}
 	var entry map[string]any
 	d := json.NewDecoder(bytes.NewReader(k.Entry))
 	d.UseNumber()
 	if d.Decode(&entry) != nil || entry == nil {
-		return "", "damaged"
+		return "", "", "damaged"
 	}
 	now := float64(time.Now().UnixMilli()) / 1000
 	entry["id"], entry["updated"], entry["restored"] = strings.ToUpper(id), now-hbackApple, now-hbackApple
 	delete(entry, "shelf")
 	raw, err := json.Marshal(entry)
 	if err != nil {
-		return "", "failed"
+		return "", "", "failed"
 	}
 	// The parts first, each as it was: the archive takes their sizes.
 	type part struct {
@@ -347,7 +423,7 @@ func hbackPutRecord(ctx context.Context, p hbackPack, files map[string]*zip.File
 		case c.Kind == "formats" && c.File != "":
 			b, err := hbackFormats(c, files)
 			if err != nil {
-				return "", "damaged"
+				return "", "", "damaged"
 			}
 			one.Size = int64(len(b))
 			one.open = func() (io.ReadCloser, string) { return io.NopCloser(bytes.NewReader(b)), "" }
@@ -358,7 +434,7 @@ func hbackPutRecord(ctx context.Context, p hbackPack, files map[string]*zip.File
 				head = waveHead
 			}
 			if e == nil || int64(e.UncompressedSize64) != c.Size+head {
-				return "", "damaged"
+				return "", "", "damaged"
 			}
 			one.open = func() (io.ReadCloser, string) {
 				r, err := e.Open()
@@ -394,32 +470,44 @@ func hbackPutRecord(ctx context.Context, p hbackPack, files map[string]*zip.File
 	}
 	b, err := json.Marshal(put)
 	if err != nil {
-		return "", "failed"
+		return "", "", "failed"
 	}
 	want, code := harchPutEntry(id, b, "", true)
 	if code != "" {
-		return "", code
+		return "", "", code
 	}
-	for _, n := range want {
-		if parts[n].open == nil {
+	for n := range parts {
+		if parts[n].open == nil || parts[n].Size == 0 {
+			continue
+		}
+		if !slices.Contains(want, n) {
+			// There is no room for it: harchPutEntry does not ask for it.
+			lacks = "full"
 			continue
 		}
 		r, code := parts[n].open()
 		if code == "missing" {
-			// The Shelf's message is gone: the record goes on without the file.
+			// The Shelf's message is gone: the record goes on without the
+			// file, which no Mac is asked for either.
+			harchLetGo(id, n)
+			if lacks == "" {
+				lacks = code
+			}
 			continue
 		}
 		if code == "" {
 			code = harchPutPart(id, n, parts[n].Size, r, nil)
 			r.Close()
 		}
-		if code != "" && code != "full" {
+		if code == "full" {
+			lacks = code
+		} else if code != "" {
 			// Not half a record: the next try puts it back whole.
 			hbackTakeOff(id)
-			return "", code
+			return "", "", code
 		}
 	}
-	return id, ""
+	return id, lacks, ""
 }
 
 // hbackTakeOff removes a record that did not come whole, not remembered as
@@ -500,6 +588,8 @@ func hbackTake(in hbackCopy) string {
 		next := *p
 		if had := hbackState.packs[p.ID]; had != nil {
 			next.Deleted, next.Lost = p.Deleted || had.Deleted, p.Lost || had.Lost
+			next.Going = (p.Going || had.Going) && !next.Deleted
+			next.V = max(p.V, had.V)
 			items := map[string]hbackItem{}
 			maps.Copy(items, p.Items)
 			for id, it := range had.Items {
@@ -583,4 +673,5 @@ func hbackWipeLocked() {
 	hbackState.loaded = false
 	hbackState.hbackSaved, hbackState.packs = hbackSaved{}, nil
 	hbackState.problem = ""
+	hbackUnsee()
 }

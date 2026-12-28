@@ -48,7 +48,21 @@ while IFS= read -r line; do
       else
         printf '{"id":%s,"ok":false,"error":"missing"}\n' "$id"
       fi ;;
-    unsend) rm -f "$TG_FAKE_KEEP/$message"; printf '{"id":%s,"ok":true}\n' "$id" ;;
+    unsend)
+      size=$(printf '%s' "$line" | sed -n 's/.*"size":\([0-9]*\).*/\1/p')
+      if test -n "$size" && test "$size" != "$(cat "$TG_FAKE_KEEP/$message" 2>/dev/null | wc -c | tr -d ' ')"; then
+        printf '{"id":%s,"ok":false,"error":"missing"}\n' "$id"
+      else
+        rm -f "$TG_FAKE_KEEP/$message"; printf '{"id":%s,"ok":true}\n' "$id"
+      fi ;;
+    look)
+      found=
+      for m in $(printf '%s' "$line" | sed -n 's/.*"messages":\[\([0-9,]*\)\].*/\1/p' | tr ',' ' '); do
+        if test -f "$TG_FAKE_KEEP/$m"; then
+          found="$found${found:+,}{\"message\":$m,\"size\":$(wc -c < "$TG_FAKE_KEEP/$m" | tr -d ' ')}"
+        fi
+      done
+      printf '{"id":%s,"ok":true,"found":[%s]}\n' "$id" "$found" ;;
     status)
       if test -s "$session"; then
         printf '{"id":%s,"ok":true,"state":"signed-in","name":"Test","account":"%s","username":"@test","phone":"+1 *** 22"}\n' "$id" "$(cat "$session")"
@@ -711,7 +725,7 @@ func TestTelegramV2BothHops(t *testing.T) {
 	if m := socket(string(line)); m["ok"] != true || m["sent"] == nil {
 		t.Fatalf("lookup: %v", m)
 	}
-	if _, code := tgLookup(tgAsk{Account: "123", Items: append(items, tgItemA)}); code != "bad-args" {
+	if _, code := tgLookup(context.Background(), tgAsk{Account: "123", Items: append(items, tgItemA)}); code != "bad-args" {
 		t.Fatal("oversize lookup accepted")
 	}
 	h := newDirectHandler()

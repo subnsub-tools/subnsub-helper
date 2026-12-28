@@ -192,6 +192,10 @@ func TestHistoryArchiveSharesLinkedFile(t *testing.T) {
 	if a, got := harchDo(t, http.MethodGet, harchPartPath, url.Values{"id": {harchB}, "n": {"0"}}, nil); a.code != "" || !bytes.Equal(got, data) {
 		t.Fatal("dropping the link lost History's file")
 	}
+	// A clear chose it as it was before: as it is now, it stays.
+	if kept, code := harchRemoveAsOf([]string{harchB}, map[string]float64{harchB: -1}); code != "" || len(kept) != 1 || kept[0] != harchB {
+		t.Fatalf("a clear from before the last change: %v %q", kept, code)
+	}
 	if code := harchRemove([]string{harchB}); code != "" {
 		t.Fatal(code)
 	}

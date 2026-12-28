@@ -618,6 +618,19 @@ func hostCopy(w io.Writer, body io.Reader, size int64, tick func()) (int64, stri
 	}
 }
 
+// hostUnhost is what a Mac asks for: an item taken down as it leaves the
+// Shelf, which one that is locked there does not ("locked"), or, by hand, a
+// link the owner takes back, locked or not.
+func hostUnhost(id string, hand bool) string {
+	if !hand {
+		return shelfDrop(id)
+	}
+	if !hostDrop(id) {
+		return "failed"
+	}
+	return ""
+}
+
 // hostDrop takes an item down, and says whether it is: one that is not here
 // is down already, and one that could not be taken off the index still
 // opens, which whoever asked has to hear.
@@ -1058,7 +1071,12 @@ func (h *directHandler) hostServe(w http.ResponseWriter, r *http.Request, agent 
 		}
 		answer(map[string]string{"url": link})
 	case r.Method == http.MethodPost && r.URL.Path == hostDropPath:
-		if !hostDrop(id) {
+		switch hostUnhost(id, q.Get("hand") == "1") {
+		case "":
+		case "locked":
+			h.refuse(w, http.StatusConflict, "locked")
+			return
+		default:
 			h.refuse(w, http.StatusInternalServerError, "failed")
 			return
 		}
@@ -1270,7 +1288,8 @@ type hostRoad interface {
 	put(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
 	// move is put for an item this machine hosted as the primary (host_move.go).
 	move(ctx context.Context, id, name string, size int64, body io.Reader) (link, code string, err error)
-	drop(ctx context.Context, id string) (code string, err error)
+	// drop takes an item down; hand: asked for by the owner, locked or not.
+	drop(ctx context.Context, id string, hand bool) (code string, err error)
 	sync(ctx context.Context) (code string, err error)
 	// history is one request to the primary's copy of out's History
 	// (history_archive.go), its answer the caller's to read and close.
@@ -1457,10 +1476,14 @@ func (t *hostTunnel) move(ctx context.Context, id, name string, size int64, body
 	return t.do(ctx, http.MethodPost, hostPutPath, q, body, size)
 }
 
-func (t *hostTunnel) drop(ctx context.Context, id string) (string, error) {
+func (t *hostTunnel) drop(ctx context.Context, id string, hand bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, hostDialWait)
 	defer cancel()
-	_, code, err := t.do(ctx, http.MethodPost, hostDropPath, url.Values{"id": {id}}, nil, 0)
+	q := url.Values{"id": {id}}
+	if hand {
+		q.Set("hand", "1")
+	}
+	_, code, err := t.do(ctx, http.MethodPost, hostDropPath, q, nil, 0)
 	return code, err
 }
 
@@ -1494,7 +1517,8 @@ func (f *hostFeed) Read(p []byte) (int, error) {
 //	    item is hosted already; else, where out has its bytes ("have"),
 //	    {"ok":true,"send":true}, then exactly size bytes from out, then
 //	    {"ok":true,"url"}. Without the bytes: {"ok":false,"error":"not-hosted"}.
-//	{"op":"unhost","id"}                     → {"ok":true}
+//	{"op":"unhost","id","hand"}              → {"ok":true}; hand: the owner takes the link back. Without
+//	    it, an item locked on the Shelf stays: {"ok":false,"error":"locked"}
 //
 // Refusals: no-primary (this Mac knows of none), unreachable, no-tailnet (the
 // primary is on no tailnet, so there is no address to give), full, off,
@@ -1516,8 +1540,8 @@ func hostLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 	if primaryIsPrimary() {
 		// This Mac is the primary: nothing to dial.
 		if ask.Op == "unhost" {
-			if !hostDrop(id) {
-				fail("failed")
+			if code := hostUnhost(id, ask.Hand); code != "" {
+				fail(code)
 				return
 			}
 			putAnswer(c, map[string]any{"ok": true})
@@ -1572,7 +1596,7 @@ func hostLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if ask.Op == "unhost" {
-		code, err := road.drop(ctx, id)
+		code, err := road.drop(ctx, id, ask.Hand)
 		switch {
 		case err != nil:
 			fail("unreachable")

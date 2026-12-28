@@ -220,7 +220,7 @@ func TestShelfListWaitIsAnsweredWhenTheListChanges(t *testing.T) {
 	r2, _ := shelfRev()
 	// A removal: at once, to a wait that is held.
 	ch := hold(r2)
-	shelfRemove([]string{shelfA})
+	shelfRemove([]string{shelfA}, nil)
 	if w = within(ch, "a removal"); w.rev == r2 || w.code != "" {
 		t.Fatalf("a wait across a removal: %+v", w)
 	}
@@ -425,13 +425,32 @@ func TestShelfListKeepsWhatIsLocked(t *testing.T) {
 	if code := shelfPutCard(t, shelfB, later, "b"); code != "gone" {
 		t.Fatalf("a removed item put again: %q", code)
 	}
-	put := url.Values{"id": {shelfB}, "at": {strconv.FormatFloat(later, 'f', -1, 64)}, "lockAt": {strconv.FormatInt(time.Now().UnixMilli(), 10)}, "lock": {"1"}}
+	put := url.Values{"id": {shelfB}, "at": {strconv.FormatFloat(later, 'f', -1, 64)}, "lockAt": {strconv.FormatInt(now-500, 10)}, "lock": {"1"}}
+	// Not with a lock from before it was unlocked: that Mac was off meanwhile.
+	for range 2 {
+		if code, _ := shelfDo(t, http.MethodPost, shelfItemPath, put, []byte(`{"id":"b"}`)); code != "gone" {
+			t.Fatalf("a removed item with an old lock: %q", code)
+		}
+		shelfForget()
+	}
+	put.Set("lockAt", strconv.FormatInt(time.Now().UnixMilli()+1, 10))
 	if code, _ := shelfDo(t, http.MethodPost, shelfItemPath, put, []byte(`{"id":"b"}`)); code != "" {
 		t.Fatalf("a removed item that is locked: %q", code)
 	}
 	shelfForget()
 	if l := shelfListNow(t); len(l.Items) != 2 || len(l.Gone) != 0 {
 		t.Fatalf("after it came back: %v %v", l.Items, l.Gone)
+	}
+	// What is locked keeps its bytes too: only the owner's own hand takes them
+	// down.
+	if code := shelfDrop(shelfB); code != "locked" {
+		t.Fatalf("a locked item's bytes: %q", code)
+	}
+	if kept, left, code := shelfTakeOff([]string{shelfA, shelfB}); code != "" || len(left) != 0 || len(kept) != 1 || kept[0] != shelfB {
+		t.Fatalf("taken off: %v %v %q", kept, left, code)
+	}
+	if code := hostUnhost(shelfB, true); code != "" {
+		t.Fatalf("a link taken back by hand: %q", code)
 	}
 	bad, _ := json.Marshal(map[string]any{"locks": []shelfLockAsk{{ID: shelfA, On: true, Why: "<b>"}}})
 	if code, _ := shelfDo(t, http.MethodPost, shelfLockPath, url.Values{}, bad); code != "bad-args" {

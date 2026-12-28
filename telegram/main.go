@@ -36,12 +36,15 @@
 //	    {"event":"progress","item":"…","progress":0..100} during file upload
 //	{"id":13,"op":"take","message":N,"path":"…","item":"…"} → the file in that message written to path: {"id":13,"ok":true,"size":…},
 //	    with progress events as above; "missing" when the message or its file is not there
-//	{"id":14,"op":"unsend","messages":[N,…],"item":"…"}     → those messages deleted for everyone in the chat
+//	{"id":14,"op":"unsend","messages":[N,…],"item":"…"}     → those messages deleted for everyone in the chat; with
+//	    "size":S, the one message named, and only while it holds a file of S bytes: "missing" otherwise
+//	{"id":15,"op":"look","messages":[N,…],"item":"…"}       → {"id":15,"ok":true,"found":[{"message":N,"size":S}]}: those of
+//	    at most 100 that are still there, with the length of the file in each, -1 for none
 //	{"id":12,"op":"chats","query":"…"}        → {"id":12,"ok":true,"chats":[{"id","name","username","kind","hash"}]}
 //	    the chats this account can send to whose name matches, the latest first
 //
-// "text", "file", "take" and "unsend" take "chat":{"id":"…","hash":"…"}, as listed, and go to
-// Saved Messages without it. "stop" ends a "take" or an "unsend" too.
+// "text", "file", "take", "unsend" and "look" take "chat":{"id":"…","hash":"…"}, as listed, and go to
+// Saved Messages without it. "stop" ends a "take", an "unsend" or a "look" too.
 //
 // Both signed-in responses carry account (decimal string), name, username,
 // masked phone and, with a profile photo, photo (its ID) and avatar (base64
@@ -128,6 +131,7 @@ type request struct {
 	Item     string `json:"item,omitempty"`
 	Chat     *chat  `json:"chat,omitempty"`
 	Query    string `json:"query,omitempty"`
+	Size     int64  `json:"size,omitempty"`
 	talkAsk
 }
 
@@ -330,9 +334,10 @@ func (s *shelf) handle(ctx context.Context, r request) {
 			return
 		}
 		s.enqueue(ctx, r)
-	case "take", "unsend":
+	case "take", "unsend", "look":
 		_, ok := r.Chat.peer()
-		if !ok || r.Item == "" || s.packs[r.Item] != nil || (r.Op == "take" && (r.Message <= 0 || r.Path == "")) || (r.Op == "unsend" && len(r.Messages) == 0) {
+		if !ok || r.Item == "" || s.packs[r.Item] != nil || (r.Op == "take" && (r.Message <= 0 || r.Path == "")) ||
+			(r.Op != "take" && len(r.Messages) == 0) || (r.Op == "look" && len(r.Messages) > packLookMax) {
 			s.out.reply(r.ID, "bad-args")
 			return
 		}

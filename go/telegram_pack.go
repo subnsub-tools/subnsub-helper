@@ -1,15 +1,24 @@
 package main
 
 // telegram_pack.go — what the backup of History (history_backup.go) asks of
-// the Telegram program: where a backup goes now, a file sent there, one
-// brought back by its message, and a message deleted.
+// the Telegram program: where a backup goes now, a file sent there, which
+// messages are still there, one brought back by its message, and a message
+// deleted.
 
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
+
+// Messages asked about at once (helper/telegram/pack.go), and how long the
+// answer about all of them may take: out waits a minute for it.
+const tgLookMax = 100
+
+var tgLookWait = 30 * time.Second
 
 // tgPlace is an account and one of its chats.
 type tgPlace struct {
@@ -94,6 +103,18 @@ func tgPackAsk(ctx context.Context, account, id string, req map[string]any, limi
 		code = "busy"
 	case ctx.Err() != nil:
 		code = "cancelled"
+	case req["op"] == "file":
+		// Making the file takes a while: what is sent goes where backups go
+		// now, and nowhere while they are paused.
+		profile, chat := app.profile(account), tgSelf
+		if c, ok := req["chat"].(map[string]any); ok {
+			chat, _ = c["id"].(string)
+		}
+		if profile == nil || profile.chat().ID != chat {
+			code = "busy"
+		} else if profile.Settings.Paused {
+			code = "paused"
+		}
 	}
 	if code != "" {
 		tgRun.Unlock()
@@ -145,6 +166,53 @@ func tgPackAsk(ctx context.Context, account, id string, req map[string]any, limi
 		return nil, code
 	}
 	return m, ""
+}
+
+// tgPackLook asks Telegram which of these messages of the chat are still
+// there, and how long the file in each is, -1 for one with none.
+func tgPackLook(ctx context.Context, at tgPlace, messages []int) (map[int]int64, string) {
+	// Ended by a stop, not by the limit of the ask: that ends the program,
+	// and whatever it is sending meanwhile.
+	ctx, cancel := context.WithTimeout(ctx, tgLookWait)
+	defer cancel()
+	out := map[int]int64{}
+	for some := range slices.Chunk(messages, tgLookMax) {
+		req := at.request("look")
+		req["messages"] = some
+		m, code := tgPackAsk(ctx, at.Account, hbackRandom(16), req, tgSendWait)
+		if code == "cancelled" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			code = "not-ready"
+		}
+		if code != "" {
+			return nil, code
+		}
+		found, ok := m["found"].([]any)
+		if !ok {
+			return nil, "failed"
+		}
+		for _, f := range found {
+			f, _ := f.(map[string]any)
+			n, _ := f["message"].(float64)
+			size, ok := f["size"].(float64)
+			if n <= 0 || !ok {
+				return nil, "failed"
+			}
+			out[int(n)] = int64(size)
+		}
+	}
+	return out, ""
+}
+
+// tgPackSent is what the Shelf sent from the account: the message of each
+// item, by the chat it is in (tgKey).
+func tgPackSent(account string) (map[string]int, bool) {
+	tgRun.Lock()
+	defer tgRun.Unlock()
+	sent, err := tgSentLocked(account)
+	if err != nil {
+		return nil, false
+	}
+	return maps.Clone(sent), true
 }
 
 // tgPackProgress is how far what goes by id is, in percent.

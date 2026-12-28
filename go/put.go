@@ -1149,6 +1149,8 @@ type putAsk struct {
 	Name string `json:"name,omitempty"`
 	Size int64  `json:"size,omitempty"`
 	Have bool   `json:"have,omitempty"`
+	// unhost: asked for by the owner, not because the item left the Shelf.
+	Hand bool `json:"hand,omitempty"`
 	// telegram-v2 and telegram-send-v2. Size is a text's bytes.
 	tgAsk
 	// history-archive (history_archive.go): a record's part, and what a

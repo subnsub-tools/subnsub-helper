@@ -28,6 +28,7 @@ func hbackForget() {
 	hbackState.loaded = false
 	hbackState.job, hbackState.said, hbackState.problem = nil, nil, ""
 	hbackState.Unlock()
+	hbackUnsee()
 }
 
 func TestSealOpensWithItsPasswordAlone(t *testing.T) {
@@ -373,6 +374,156 @@ func TestHistoryBackupDay(t *testing.T) {
 	}
 }
 
+// Backed up is what Telegram has now, not what was sent once; and a record
+// comes back as it was last sent.
+func TestHistoryBackupGoesByWhatIsThere(t *testing.T) {
+	keep := t.TempDir()
+	t.Setenv("TG_FAKE_KEEP", keep)
+	tgTestPrimary(t)
+	harchForget()
+	shelfForget()
+	hbackForget()
+	zone := time.FixedZone("Test", 8*3600)
+	yesterday := float64(time.Now().In(zone).AddDate(0, 0, -1).Unix())
+	day, today := hbackDayOf(yesterday, zone), time.Now().In(zone).Format(time.DateOnly)
+	put := func(id, text string, changed float64) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"kind": "voice", "changed": changed, "date": yesterday, "entry": map[string]any{"id": id, "text": text}})
+		if _, code := harchPutRecord(t, id, b); code != "" {
+			t.Fatal(code)
+		}
+	}
+	round := func() {
+		t.Helper()
+		if code := hbackRound(context.Background(), today, zone); code != "" {
+			t.Fatal(code)
+		}
+	}
+	unsure := func() string {
+		t.Helper()
+		a, out := harchDo(t, http.MethodGet, hbackPath, url.Values{"what": {"records"}}, nil)
+		var v struct{ Unsure string }
+		if a.code != "" || json.Unmarshal(out, &v) != nil {
+			t.Fatalf("%q %s", a.code, out)
+		}
+		return v.Unsure
+	}
+	put(harchA, "First", yesterday)
+	put(harchB, "Beside it", yesterday)
+	if code := hbackPost(t, "set", map[string]any{"on": true, "mode": "out", "zone": "Asia/Shanghai"}); code != "" {
+		t.Fatal(code)
+	}
+	round()
+	put(harchA, "Second", yesterday+5)
+	if ids := hbackListed(t); len(ids) != 1 || !ids[harchB] {
+		t.Fatalf("a changed record is backed up as it was: %v", ids)
+	}
+	round()
+	if ids := hbackListed(t); len(ids) != 2 || unsure() != "" {
+		t.Fatalf("backed up: %v", ids)
+	}
+
+	// While Telegram cannot be asked, that is said, and nothing is claimed.
+	hbackUnsee()
+	tgRun.Lock()
+	tgRun.stopping = true
+	tgRun.Unlock()
+	if ids := hbackListed(t); len(ids) != 0 || unsure() == "" {
+		t.Fatalf("nobody was asked: %v", ids)
+	}
+	tgRun.Lock()
+	tgRun.stopping = false
+	tgRun.Unlock()
+
+	// The later of the two is put back, and once.
+	if code := harchRemove([]string{harchA, harchB}); code != "" {
+		t.Fatal(code)
+	}
+	if code := hbackPost(t, "restore", map[string]any{"day": day}); code != "" {
+		t.Fatal(code)
+	}
+	if said := hbackEnds(t, 0); said.Code != "" || said.Count != 2 {
+		t.Fatalf("put back: %+v", said)
+	}
+	all, _ := hbackAll()
+	texts := map[string]bool{}
+	for _, r := range all {
+		it, _ := hbackRead(r.id)
+		var e struct{ Text string }
+		json.Unmarshal(it.Entry, &e)
+		texts[e.Text] = true
+	}
+	if len(all) != 2 || !texts["Second"] || !texts["Beside it"] {
+		t.Fatalf("put back: %v", texts)
+	}
+
+	// Deleted in Telegram itself: not backed up, and sent again.
+	files, _ := os.ReadDir(keep)
+	for _, f := range files {
+		os.Remove(filepath.Join(keep, f.Name()))
+	}
+	hbackUnsee()
+	if ids := hbackListed(t); len(ids) != 0 || unsure() != "" {
+		t.Fatalf("their files are gone: %v", ids)
+	}
+	round()
+	if ids := hbackListed(t); len(ids) != 2 {
+		t.Fatalf("sent again: %v", ids)
+	}
+
+	// A file somebody else's number points at is not deleted.
+	other := filepath.Join(keep, "7")
+	if err := os.WriteFile(other, []byte("not one of these"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range hbackOf(day) {
+		hbackMark(p.ID, func(p *hbackPack) { p.Message = 7 })
+	}
+	if code := hbackPost(t, "delete", map[string]any{"day": day}); code != "" {
+		t.Fatal(code)
+	}
+	if said := hbackEnds(t, 1); said.Code != "" {
+		t.Fatalf("deleted: %+v", said)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal("another file was deleted")
+	}
+	if s := hbackNow(t); len(s.Days) != 0 {
+		t.Fatalf("after the deletion: %+v", s.Days)
+	}
+}
+
+// Of a record in several files, the one that has all of it is put back, and
+// of those the last.
+func TestHistoryBackupPick(t *testing.T) {
+	packs := []hbackPack{
+		{ID: "1", Items: map[string]hbackItem{harchA: {Changed: 1}, harchB: {Changed: 1}, harchC: {Changed: 3, Short: true}}},
+		{ID: "2", Items: map[string]hbackItem{harchA: {Changed: 2}, harchB: {Changed: 2, Short: true}, harchC: {Changed: 3}}},
+		{ID: "3", Items: map[string]hbackItem{harchA: {Changed: 2}}},
+	}
+	if from := hbackPick(packs); from[harchA] != "3" || from[harchB] != "1" || from[harchC] != "2" {
+		t.Fatalf("from: %v", from)
+	}
+}
+
+// Files left out of a copy, and one changed in place.
+func TestHistoryBackupTellsFilesApart(t *testing.T) {
+	entry := json.RawMessage(`{"kind":"files","count":2,"digest":"d"}`)
+	it := harchItem{Kind: "copy", Listed: true, Entry: entry, Parts: []harchPart{{Name: "a", Size: 5, Kind: "file", Have: true, Stamp: 1000}}}
+	if !hbackLeftOut(it) {
+		t.Fatal("one of two files is not all of them")
+	}
+	was := hbackSum(it)
+	it.Parts[0].Stamp = 2000
+	if hbackSum(it) == was {
+		t.Fatal("a file changed to the same length is the same")
+	}
+	it.Parts = append(it.Parts, harchPart{Name: "b", Kind: "folder", Size: 7})
+	if hbackLeftOut(it) {
+		t.Fatal("both are there")
+	}
+}
+
 func TestHistoryBackupDue(t *testing.T) {
 	tgTestPrimary(t)
 	hbackForget()
@@ -395,6 +546,13 @@ func TestHistoryBackupDue(t *testing.T) {
 		if _, _, due := hbackDue(at); due != c.due {
 			t.Fatalf("%s: %t", c.at, due)
 		}
+	}
+	// Another Mac's password, or its journey, does not move the hour.
+	if code := hbackPost(t, "set", map[string]any{"mode": "none", "zone": "America/New_York"}); code != "" {
+		t.Fatal(code)
+	}
+	if hbackState.Zone != "Asia/Shanghai" {
+		t.Fatalf("the zone is now %q", hbackState.Zone)
 	}
 	if code := hbackPost(t, "set", map[string]any{"zone": "Nowhere/Here"}); code != "bad-args" {
 		t.Fatalf("a zone that is none: %q", code)

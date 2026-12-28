@@ -41,6 +41,7 @@ type tgState struct {
 	Since    int64           `json:"since"`
 	Progress map[string]int  `json:"progress"`
 	Sent     *map[string]int `json:"sent,omitempty"`
+	Checked  bool            `json:"checked,omitempty"` // Telegram itself was asked about Sent.
 	Chat     *tgChat         `json:"chat,omitempty"`
 	Chats    *[]tgChat       `json:"chats,omitempty"`
 	// telegram_keep.go: the computer that answers, who keeps the copy, and
@@ -64,12 +65,14 @@ type tgAsk struct {
 	Settings *tgSettings `json:"settings,omitempty"`
 	Item     string      `json:"item,omitempty"`
 	Items    []string    `json:"items"`
-	Kind     string      `json:"kind,omitempty"`
-	Since    int64       `json:"since,omitempty"`
-	Manual   bool        `json:"manual,omitempty"`
-	ResendID string      `json:"resend_id,omitempty"`
-	Chat     string      `json:"chat,omitempty"` // tgSelf or a chat's ID, as listed.
-	Query    string      `json:"query,omitempty"`
+	// With "lookup": only those Telegram says are still there.
+	Check    bool   `json:"check,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Since    int64  `json:"since,omitempty"`
+	Manual   bool   `json:"manual,omitempty"`
+	ResendID string `json:"resend_id,omitempty"`
+	Chat     string `json:"chat,omitempty"` // tgSelf or a chat's ID, as listed.
+	Query    string `json:"query,omitempty"`
 	// Only from the helper itself: the sign-in this change is meant for.
 	pending string
 }

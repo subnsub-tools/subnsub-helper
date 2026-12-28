@@ -476,7 +476,7 @@ func tgControl(ctx context.Context, a tgAsk) (tgState, string) {
 	case "on", "off", "enable", "disable", "add", "cancel", "switch", "logout", "remove":
 		warning, code = tgChange(ctx, a)
 	case "lookup":
-		sent, code = tgLookup(a)
+		sent, code = tgLookup(ctx, a)
 	case "chats":
 		chats, code = tgChats(ctx, a)
 	case "settings", "stop", "chat":
@@ -494,7 +494,7 @@ func tgControl(ctx context.Context, a tgAsk) (tgState, string) {
 		if st.Account != a.Account {
 			return st, "stale"
 		}
-		st.Sent = &sent
+		st.Sent, st.Checked = &sent, a.Check
 	}
 	if chats != nil {
 		st.Chats = &chats

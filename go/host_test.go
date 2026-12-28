@@ -681,7 +681,7 @@ func (r *fakeHostRoad) put(ctx context.Context, id, name string, size int64, bod
 	return r.link(id), "", nil
 }
 
-func (r *fakeHostRoad) drop(ctx context.Context, id string) (string, error) {
+func (r *fakeHostRoad) drop(ctx context.Context, id string, hand bool) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.down {
@@ -962,7 +962,7 @@ func TestE2EHostOverTailcat(t *testing.T) {
 	if !strings.HasSuffix(link, "/s/"+it.Token+"/big%20picture.png") || it.From != "e2eHostMem1" {
 		t.Fatalf("link %q, item %+v", link, it)
 	}
-	if code, err := road.drop(ctx, hostIDA); err != nil || code != "" {
+	if code, err := road.drop(ctx, hostIDA, false); err != nil || code != "" {
 		t.Fatalf("drop: %q %v", code, err)
 	}
 	if _, code, _ := road.have(ctx, hostIDA); code != "not-hosted" {

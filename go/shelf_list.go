@@ -21,7 +21,8 @@ package main
 //	shelf-list/items/<id>.json   {"id","expires","item","thumb","body","at","from","locked","lockAt","lockWhy"}
 //	shelf-list/blobs/<id>.thumb  the small picture, 0600
 //	shelf-list/blobs/<id>.body   a text's bytes, 0600
-//	shelf-list/gone.jsonl        {"id","at"} a line, each removal
+//	shelf-list/gone.jsonl        {"id","at","lock"} a line, each removal; lock: when the item was last locked
+//	                             or unlocked, Unix milliseconds, where it ever was
 //
 // The members reach it through the primary's host door (host.go), with the
 // same keys:
@@ -32,7 +33,8 @@ package main
 //	                                           with lockAt=, lock= and why= of a lock it comes with
 //	GET  /v1/host/shelf/blob?id=&what=         the picture or the text
 //	POST /v1/host/shelf/blob?id=&what=&size=   the same, exactly size bytes of it
-//	POST /v1/host/shelf/remove                 {"ids":[…]}: {"kept":[…]} names those that are locked, and stay
+//	POST /v1/host/shelf/remove                 {"ids":[…]}: {"kept":[…]} names those that are locked, and stay;
+//	                                           "locks" of a list that moves here: the lock in gone.jsonl, by its id
 //	POST /v1/host/shelf/lock                   {"locks":[{"id","on","at","why"}]}: locked or unlocked, the later change kept
 //	GET  /v1/host/shelf/wait?rev=              held until the list is another than rev says, shelfWaitMost at the longest:
 //	                                           {"rev":…,"history":…}, history another once History changed here (harchNews)
@@ -45,7 +47,8 @@ package main
 // Mac keeps one question held, and goes over the list when it is answered.
 //
 // A locked item (user 2026-12-28) stays until it is unlocked: no removal and
-// no time takes it off, whoever asks. The lock is kept beside the card, not in
+// no time takes it off, whoever asks, and its bytes stay with it (shelfDrop).
+// The lock is kept beside the card, not in
 // it, since a card is never changed once a Mac has it; of two changes the
 // later one counts, by the clock of whoever made it. An item unlocked past its
 // time stays a day more (shelfUnlocked), so that it does not go at once.
@@ -59,6 +62,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -290,7 +294,10 @@ var shelfState struct {
 	// Without their cards, which stay on disk.
 	items map[string]*shelfRec
 	gone  map[string]int64
-	total int64
+	// When a removed item was last locked or unlocked: a Mac that was off
+	// since then may still say it is locked, and is not to bring it back.
+	goneLock map[string]int64
+	total    int64
 }
 
 func shelfDir() string {
@@ -328,17 +335,18 @@ func shelfLoadLocked() bool {
 	shelfState.loaded, shelfState.dir = true, dir
 	shelfState.items = map[string]*shelfRec{}
 	shelfState.gone = map[string]int64{}
+	shelfState.goneLock = map[string]int64{}
 	shelfState.total = 0
 	if f, err := os.Open(filepath.Join(dir, shelfGoneName)); err == nil {
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 0, 4096), 1<<16)
 		for sc.Scan() {
-			var g struct {
-				ID string `json:"id"`
-				At int64  `json:"at"`
-			}
+			var g shelfGone
 			if json.Unmarshal(sc.Bytes(), &g) == nil && harchIDRE.MatchString(g.ID) {
 				shelfState.gone[g.ID] = g.At
+				if g.Lock > 0 {
+					shelfState.goneLock[g.ID] = g.Lock
+				}
 			}
 		}
 		f.Close()
@@ -420,7 +428,16 @@ func shelfDeleteLocked(id string) {
 	delete(shelfState.items, id)
 }
 
-func shelfGoneLocked(ids []string) error {
+// shelfGone is a line of gone.jsonl.
+type shelfGone struct {
+	ID   string `json:"id"`
+	At   int64  `json:"at"`
+	Lock int64  `json:"lock,omitempty"`
+}
+
+// shelfGoneLocked notes removals. locks: when items that are not here were
+// last locked or unlocked, as another machine kept it; nil for none.
+func shelfGoneLocked(ids []string, locks map[string]int64) error {
 	dir := shelfState.dir
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -432,16 +449,20 @@ func shelfGoneLocked(ids []string) error {
 	defer f.Close()
 	now := time.Now().Unix()
 	w := bufio.NewWriter(f)
-	var fresh []string
+	var fresh []shelfGone
 	seen := map[string]bool{}
 	for _, id := range ids {
 		if _, ok := shelfState.gone[id]; ok || seen[id] {
 			continue
 		}
 		seen[id] = true
-		b, _ := json.Marshal(map[string]any{"id": id, "at": now})
+		g := shelfGone{ID: id, At: now, Lock: locks[id]}
+		if m := shelfState.items[id]; m != nil {
+			g.Lock = max(g.Lock, m.LockAt)
+		}
+		b, _ := json.Marshal(g)
 		w.Write(append(b, '\n'))
-		fresh = append(fresh, id)
+		fresh = append(fresh, g)
 	}
 	// Remembered only once written: a removal that did not reach the disk is
 	// asked for again, not taken as done.
@@ -451,8 +472,11 @@ func shelfGoneLocked(ids []string) error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	for _, id := range fresh {
-		shelfState.gone[id] = now
+	for _, g := range fresh {
+		shelfState.gone[g.ID] = g.At
+		if g.Lock > 0 {
+			shelfState.goneLock[g.ID] = g.Lock
+		}
 	}
 	if len(fresh) > 0 {
 		shelfNewsNow()
@@ -470,7 +494,7 @@ func shelfBackLocked(id string) error {
 	w := bufio.NewWriter(f)
 	for g, at := range shelfState.gone {
 		if g != id {
-			b, _ := json.Marshal(map[string]any{"id": g, "at": at})
+			b, _ := json.Marshal(shelfGone{ID: g, At: at, Lock: shelfState.goneLock[g]})
 			w.Write(append(b, '\n'))
 		}
 	}
@@ -489,6 +513,7 @@ func shelfBackLocked(id string) error {
 		return err
 	}
 	delete(shelfState.gone, id)
+	delete(shelfState.goneLock, id)
 	return nil
 }
 
@@ -505,7 +530,7 @@ func shelfSweepLocked() {
 	if len(old) == 0 {
 		return
 	}
-	if err := shelfGoneLocked(old); err != nil {
+	if err := shelfGoneLocked(old, nil); err != nil {
 		warnf("shelf list: could not note what is past its time: %v", err)
 		return
 	}
@@ -523,7 +548,7 @@ func shelfSweepLocked() {
 	if len(down) > 0 {
 		go func() {
 			for _, id := range down {
-				if !hostDrop(id) {
+				if code := shelfDrop(id); code != "" && code != "locked" {
 					warnf("shelf list: could not take down the bytes of %s, past its time", id)
 				}
 			}
@@ -599,17 +624,18 @@ func shelfServeAsk(method, path string, q url.Values, body io.Reader, size int64
 		}
 		return done(shelfPutBlob(id, what, b))
 	case method == http.MethodPost && path == shelfRemovePath:
-		b, code := read(64 * shelfRemoveMax)
+		b, code := read(128 * shelfRemoveMax)
 		if code != "" {
 			return harchAnswer{code: code}
 		}
 		var ask struct {
-			IDs []string `json:"ids"`
+			IDs   []string         `json:"ids"`
+			Locks map[string]int64 `json:"locks"`
 		}
 		if json.Unmarshal(b, &ask) != nil || len(ask.IDs) > shelfRemoveMax {
 			return harchAnswer{code: "bad-args"}
 		}
-		kept, code := shelfRemove(ask.IDs)
+		kept, code := shelfRemove(ask.IDs, ask.Locks)
 		if code != "" {
 			return harchAnswer{code: code}
 		}
@@ -736,8 +762,9 @@ func shelfPutItemLocked(id string, expires float64, raw []byte, from string, loc
 	}
 	if _, g := shelfState.gone[id]; g {
 		// Removed before this machine heard that it is locked: the lock holds,
-		// and the item is let in again.
-		if lock == nil || !next.Locked || shelfBackLocked(id) != nil {
+		// and the item is let in again. Not for a lock from before the last one
+		// known when it was removed: that Mac has not heard of the unlocking.
+		if lock == nil || !next.Locked || next.LockAt <= shelfState.goneLock[id] || shelfBackLocked(id) != nil {
 			return "gone"
 		}
 	} else if next.past(float64(time.Now().Unix())) {
@@ -821,6 +848,59 @@ func shelfLock(locks []shelfLockAsk) string {
 		changed = true
 	}
 	return ""
+}
+
+// shelfDrop takes down the bytes of an item that left the Shelf (hostDrop):
+// "locked" for one that is locked there, "failed" where they stay up. Under
+// the list's lock, so that no lock comes in between; what is hosted is never
+// held while that is waited for.
+func shelfDrop(id string) string {
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	if primaryIsPrimary() && shelfLoadLocked() {
+		if m := shelfState.items[id]; m != nil && m.Locked {
+			return "locked"
+		}
+	}
+	if !hostDrop(id) {
+		return "failed"
+	}
+	return ""
+}
+
+// shelfTakeOff takes items off the Shelf with their bytes. kept: those that
+// are locked, and stay. left: those whose bytes could not be taken down, and
+// that stay on the list for it, so that the same asked again finds them.
+func shelfTakeOff(ids []string) (kept, left []string, code string) {
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	if !shelfLoadLocked() {
+		return nil, nil, "failed"
+	}
+	var off []string
+	for _, id := range ids {
+		m := shelfState.items[id]
+		switch {
+		case m == nil:
+		case m.Locked:
+			kept = append(kept, id)
+		case !hostDrop(id):
+			left = append(left, id)
+		default:
+			off = append(off, id)
+		}
+	}
+	if len(off) == 0 {
+		return kept, left, ""
+	}
+	if err := shelfGoneLocked(off, nil); err != nil {
+		warnf("shelf list: could not note a removal: %v", err)
+		return kept, append(left, off...), ""
+	}
+	for _, id := range off {
+		shelfDeleteLocked(id)
+	}
+	return kept, left, ""
 }
 
 // shelfLockedOf is those of ids that are locked now.
@@ -966,6 +1046,26 @@ func shelfOnList(ids []string) []string {
 	return out
 }
 
+// shelfFile is what an item's card says of the file it was made from: its
+// length, and when it had last changed, in Unix milliseconds.
+func shelfFile(id string) (size int64, changed float64, ok bool) {
+	shelfState.Lock()
+	defer shelfState.Unlock()
+	if !shelfLoadLocked() || shelfState.items[id] == nil {
+		return 0, 0, false
+	}
+	var it shelfRec
+	var card struct {
+		Size     int64    `json:"size"`
+		Modified *float64 `json:"modified"`
+	}
+	if readJSONFile(filepath.Join(shelfState.dir, shelfItemsDir, id+".json"), &it) != nil ||
+		json.Unmarshal(it.Item, &card) != nil || card.Modified == nil {
+		return 0, 0, false
+	}
+	return card.Size, (*card.Modified + shelfApple) * 1000, true
+}
+
 func shelfOpenBlob(id, what string) harchAnswer {
 	if !harchIDRE.MatchString(id) || shelfBlobLimit(what) == 0 {
 		return harchAnswer{code: "bad-args"}
@@ -997,8 +1097,9 @@ func shelfOpenBlob(id, what string) harchAnswer {
 }
 
 // shelfRemove takes items off the Shelf, remembered so that no Mac brings one
-// back, and says which of them are locked and stay.
-func shelfRemove(ids []string) (kept []string, code string) {
+// back, and says which of them are locked and stay. locks as for
+// shelfGoneLocked.
+func shelfRemove(ids []string, locks map[string]int64) (kept []string, code string) {
 	kept = []string{}
 	clean := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -1021,7 +1122,7 @@ func shelfRemove(ids []string) (kept []string, code string) {
 		}
 		off = append(off, id)
 	}
-	if err := shelfGoneLocked(off); err != nil {
+	if err := shelfGoneLocked(off, locks); err != nil {
 		warnf("shelf list: could not note a removal: %v", err)
 		return kept, "failed"
 	}
@@ -1219,6 +1320,7 @@ func shelfMoveRound(ctx context.Context) bool {
 	for id := range shelfState.gone {
 		gone = append(gone, id)
 	}
+	locks := maps.Clone(shelfState.goneLock)
 	ids := make([]string, 0, len(shelfState.items))
 	for id := range shelfState.items {
 		ids = append(ids, id)
@@ -1228,7 +1330,14 @@ func shelfMoveRound(ctx context.Context) bool {
 	sort.Strings(gone)
 	// The removals first: nothing they cover goes there.
 	for start := 0; start < len(gone); start += shelfRemoveMax {
-		b, _ := json.Marshal(map[string]any{"ids": gone[start:min(len(gone), start+shelfRemoveMax)]})
+		some := gone[start:min(len(gone), start+shelfRemoveMax)]
+		had := map[string]int64{}
+		for _, id := range some {
+			if at := locks[id]; at > 0 {
+				had[id] = at
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"ids": some, "locks": had})
 		if code, err := call(shelfRemovePath, url.Values{}, b); err != nil || code != "" {
 			hostMoveSay("the primary does not take the Shelf's removals")
 			return true
