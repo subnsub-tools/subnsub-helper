@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // Full Disk Access, on a Mac.
@@ -21,7 +22,7 @@ import (
 // first time the system's one-off question would do but Full Disk Access is
 // the better answer, ask for that). Full Disk
 // Access: the helper opens that page of System Settings on the Mac
-// (access-open), out there is asked for its guide beside it (put_guide.go),
+// (access-open), a guide is shown beside it (put_guide.go, guide_darwin.go),
 // and the page asks "access" until it is on. This folder only:
 // the page says so (access-folders) and opens the folder again, and the
 // system asks as it always did. Either answer is kept (accessAsked), and the
@@ -39,7 +40,7 @@ import (
 // On macOS 27.3.1 (2026-12-28) neither the list nor the address does: the
 // refused read leaves the program out of the list, where the person adds it
 // with +, and the address stops at Privacy & Security, one level above the
-// page. out's guide says both.
+// page. Both guides say so.
 
 // accessBody is what a page is told of it.
 type accessBody struct {
@@ -49,6 +50,8 @@ type accessBody struct {
 	Name string `json:"name,omitempty"`
 	// Asked: the offer was answered on this Mac before.
 	Asked bool `json:"asked"`
+	// Guide: System Settings was opened with a guide beside it (access-open).
+	Guide bool `json:"guide,omitempty"`
 }
 
 // The system's part, replaced in tests.
@@ -61,9 +64,10 @@ var (
 	// By its name alone, nothing looked at: for a walk, which follows no links.
 	accessNamed = filesGuarded
 	accessOn    = accessSupported
-	// out on this Mac, where there is one, guides the person through the page
-	// System Settings was opened on (put_guide.go).
-	accessGuide = func(name string) { putGuideAsk("disk", name) }
+	// The person is guided through the page System Settings was opened on, by
+	// out on this Mac or by the small app (guide_darwin.go). True where a guide
+	// is shown.
+	accessGuide = accessGuideSys
 )
 
 var accessAskedState struct {
@@ -184,8 +188,15 @@ func runAccessCommand(op string) (any, string) {
 		if code := accessOpen(); code != "" {
 			return nil, code
 		}
-		go accessGuide(accessName())
-		return accessNow(), ""
+		shown := make(chan bool, 1)
+		go func() { shown <- accessGuide(accessName()) }()
+		b := accessNow()
+		select {
+		case b.Guide = <-shown:
+		case <-time.After(3 * time.Second):
+			// Out! has not said: the page tells the steps itself.
+		}
+		return b, ""
 	case "access-folders":
 		accessSetAsked()
 		return accessNow(), ""

@@ -98,9 +98,10 @@ func TestAccessOpenAsksForGuide(t *testing.T) {
 	full := false
 	accessStub(t, &full, func(string) bool { return false })
 	named := make(chan string, 1)
-	accessGuide = func(name string) { named <- name }
-	if _, code := runAccessCommand("access-open"); code != "" {
-		t.Fatalf("access-open: %q", code)
+	accessGuide = func(name string) bool { named <- name; return true }
+	body, code := runAccessCommand("access-open")
+	if b, ok := body.(accessBody); code != "" || !ok || !b.Guide {
+		t.Fatalf("access-open: %+v %q, want the guide told of", body, code)
 	}
 	select {
 	case name := <-named:

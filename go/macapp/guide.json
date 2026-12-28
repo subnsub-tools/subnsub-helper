@@ -1,0 +1,122 @@
+{
+ "de": {
+  "Allow %@": "„%@“ erlauben",
+  "Click %@": "Klicken Sie auf „%@“",
+  "Close": "Schließen",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "Ziehen Sie %1$@ von hier in das geöffnete Fenster und klicken Sie dann auf „%2$@“",
+  "Full Disk Access": "Festplattenvollzugriff",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "Wenn %1$@ in der Liste steht, schalten Sie es ein. Wenn nicht, klicken Sie unter der Liste auf „%2$@“",
+  "If macOS asks to quit %1$@, click %2$@": "Wenn macOS %1$@ beenden möchte, klicken Sie auf „%2$@“",
+  "Read each warning, then click %@": "Lesen Sie jede Warnung und klicken Sie dann auf „%@“",
+  "Turn on %@": "Schalten Sie „%@“ ein",
+  "Use Touch ID or enter the password": "Verwenden Sie Touch ID oder geben Sie das Passwort ein"
+ },
+ "es": {
+  "Allow %@": "Permitir %@",
+  "Click %@": "Haz clic en %@",
+  "Close": "Cerrar",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "Arrastra %1$@ desde aquí a la ventana que se ha abierto y haz clic en %2$@",
+  "Full Disk Access": "Acceso total al disco",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "Si %1$@ está en la lista, actívalo. Si no, haz clic en %2$@ debajo de la lista",
+  "If macOS asks to quit %1$@, click %2$@": "Si macOS pide salir de %1$@, haz clic en %2$@",
+  "Read each warning, then click %@": "Lee cada advertencia y haz clic en %@",
+  "Turn on %@": "Activa %@",
+  "Use Touch ID or enter the password": "Usa Touch ID o introduce la contraseña"
+ },
+ "fr": {
+  "Allow %@": "Autoriser %@",
+  "Click %@": "Cliquez sur %@",
+  "Close": "Fermer",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "Faites glisser %1$@ d’ici vers la fenêtre qui s’est ouverte, puis cliquez sur %2$@",
+  "Full Disk Access": "Accès complet au disque",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "Si %1$@ figure dans la liste, activez-le. Sinon, cliquez sur %2$@ sous la liste",
+  "If macOS asks to quit %1$@, click %2$@": "Si macOS demande de quitter %1$@, cliquez sur %2$@",
+  "Read each warning, then click %@": "Lisez chaque avertissement, puis cliquez sur %@",
+  "Turn on %@": "Activez %@",
+  "Use Touch ID or enter the password": "Utilisez Touch ID ou saisissez le mot de passe"
+ },
+ "hi": {
+  "Allow %@": "%@ की अनुमति दें",
+  "Click %@": "%@ पर क्लिक करें",
+  "Close": "बंद करें",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "%1$@ को यहाँ से खुली हुई विंडो में खींचें, फिर %2$@ पर क्लिक करें",
+  "Full Disk Access": "पूर्ण डिस्क ऐक्सेस",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "अगर %1$@ सूची में है, तो उसे चालू करें। अगर नहीं है, तो सूची के नीचे %2$@ पर क्लिक करें",
+  "If macOS asks to quit %1$@, click %2$@": "यदि macOS %1$@ को बंद करने के लिए कहे, तो %2$@ पर क्लिक करें",
+  "Read each warning, then click %@": "हर चेतावनी पढ़ें, फिर %@ पर क्लिक करें",
+  "Turn on %@": "%@ चालू करें",
+  "Use Touch ID or enter the password": "Touch ID का उपयोग करें या पासवर्ड दर्ज करें"
+ },
+ "ja": {
+  "Allow %@": "「%@」を許可",
+  "Click %@": "「%@」をクリックしてください",
+  "Close": "閉じる",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "%1$@ をここから開いたウインドウにドラッグし、「%2$@」をクリックしてください",
+  "Full Disk Access": "フルディスクアクセス",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "リストに %1$@ がある場合はオンにしてください。ない場合は、リストの下にある「%2$@」をクリックしてください",
+  "If macOS asks to quit %1$@, click %2$@": "macOS が %1$@ の終了を求めた場合は、「%2$@」をクリックしてください",
+  "Read each warning, then click %@": "各警告を読み、「%@」をクリックしてください",
+  "Turn on %@": "「%@」をオンにしてください",
+  "Use Touch ID or enter the password": "Touch ID を使用するか、パスワードを入力してください"
+ },
+ "ko": {
+  "Allow %@": "%@ 허용",
+  "Click %@": "%@을(를) 클릭하세요",
+  "Close": "닫기",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "%1$@을(를) 여기에서 열린 창으로 드래그한 다음 %2$@을(를) 클릭하세요",
+  "Full Disk Access": "전체 디스크 접근 권한",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "목록에 %1$@이(가) 있으면 켜세요. 없으면 목록 아래의 %2$@을(를) 클릭하세요",
+  "If macOS asks to quit %1$@, click %2$@": "macOS에서 %1$@ 종료를 요청하면 %2$@을(를) 클릭하세요",
+  "Read each warning, then click %@": "각 경고를 읽은 다음 %@을(를) 클릭하세요",
+  "Turn on %@": "%@을(를) 켜세요",
+  "Use Touch ID or enter the password": "Touch ID를 사용하거나 암호를 입력하세요"
+ },
+ "pt-BR": {
+  "Allow %@": "Permitir %@",
+  "Click %@": "Clique em %@",
+  "Close": "Fechar",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "Arraste %1$@ daqui para a janela que se abriu e clique em %2$@",
+  "Full Disk Access": "Acesso Total ao Disco",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "Se %1$@ estiver na lista, ative-o. Se não, clique em %2$@ abaixo da lista",
+  "If macOS asks to quit %1$@, click %2$@": "Se o macOS pedir para encerrar %1$@, clique em %2$@",
+  "Read each warning, then click %@": "Leia cada aviso e clique em %@",
+  "Turn on %@": "Ative %@",
+  "Use Touch ID or enter the password": "Use o Touch ID ou digite a senha"
+ },
+ "ru": {
+  "Allow %@": "Разрешить «%@»",
+  "Click %@": "Нажмите «%@»",
+  "Close": "Закрыть",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "Перетащите %1$@ отсюда в открывшееся окно и нажмите «%2$@»",
+  "Full Disk Access": "Полный доступ к диску",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "Если %1$@ есть в списке, включите его. Если нет, нажмите «%2$@» под списком",
+  "If macOS asks to quit %1$@, click %2$@": "Если macOS предложит завершить %1$@, нажмите «%2$@»",
+  "Read each warning, then click %@": "Прочитайте каждое предупреждение, затем нажмите «%@»",
+  "Turn on %@": "Включите «%@»",
+  "Use Touch ID or enter the password": "Используйте Touch ID или введите пароль"
+ },
+ "zh-Hans": {
+  "Allow %@": "允许「%@」",
+  "Click %@": "点击「%@」",
+  "Close": "关闭",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "把 %1$@ 从这里拖进刚打开的窗口，然后点击「%2$@」",
+  "Full Disk Access": "完全磁盘访问权限",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "如果列表中有 %1$@，请打开它；没有则点击列表下方的「%2$@」",
+  "If macOS asks to quit %1$@, click %2$@": "如果 macOS 要求退出 %1$@，请点击「%2$@」",
+  "Read each warning, then click %@": "阅读每条警告，然后点击「%@」",
+  "Turn on %@": "打开「%@」",
+  "Use Touch ID or enter the password": "使用触控 ID 或输入密码"
+ },
+ "zh-Hant": {
+  "Allow %@": "允許「%@」",
+  "Click %@": "按一下「%@」",
+  "Close": "關閉",
+  "Drag %1$@ from here into the window that opened, then click %2$@": "將 %1$@ 從這裡拖進剛打開的視窗，然後按一下「%2$@」",
+  "Full Disk Access": "完全取用磁碟",
+  "If %1$@ is in the list, turn it on. If not, click %2$@ below the list": "如果列表中有 %1$@，請打開它；沒有則按一下列表下方的「%2$@」",
+  "If macOS asks to quit %1$@, click %2$@": "如果 macOS 要求結束 %1$@，請按一下「%2$@」",
+  "Read each warning, then click %@": "閱讀每則警告，然後按一下「%@」",
+  "Turn on %@": "打開「%@」",
+  "Use Touch ID or enter the password": "使用 Touch ID 或輸入密碼"
+ }
+}

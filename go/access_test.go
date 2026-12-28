@@ -24,7 +24,7 @@ func accessStub(t *testing.T, full *bool, guarded func(string) bool) (opened *in
 	}
 	oldFull, oldOpen, oldGuarded, oldNamed, oldOn := accessFull, accessOpen, accessGuarded, accessNamed, accessOn
 	oldGuide := accessGuide
-	accessGuide = func(string) {}
+	accessGuide = func(string) bool { return false }
 	n := 0
 	accessFull = func() bool { return *full }
 	accessOpen = func() string { n++; return "" }
