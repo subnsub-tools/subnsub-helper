@@ -534,7 +534,7 @@ func hbackSays() harchAnswer {
 // hbackRevLocked is another once a copy of this is out of date; "" while there
 // is nothing here, and a Mac that has a copy gives it.
 func hbackRevLocked() string {
-	off, items := 0, 0
+	off, items := int64(0), 0
 	for _, p := range hbackState.packs {
 		items += len(p.Items)
 		if p.Deleted {
