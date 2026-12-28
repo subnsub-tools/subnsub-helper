@@ -18,7 +18,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>SUB&amp;SUB Helper</string>
+	<string>subnsub</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -32,6 +32,6 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>subnsub-helper connects directly to your other computers on this network, and to the addresses on it that you provide: a service to check, or a WebDAV server to play music from.</string>
+	<string>subnsub connects directly to your other computers on this network, and to the addresses on it that you provide: a service to check, or a WebDAV server to play music from.</string>
 </dict>
 </plist>

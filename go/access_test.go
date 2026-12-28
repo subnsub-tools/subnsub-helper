@@ -89,6 +89,10 @@ func TestAccessGate(t *testing.T) {
 func TestAccessCommands(t *testing.T) {
 	full := false
 	opened := accessStub(t, &full, func(string) bool { return true })
+	named := new(int)
+	take := accessTakeName
+	accessTakeName = func() { *named++ }
+	t.Cleanup(func() { accessTakeName = take })
 
 	body, code := runAccessCommand("access")
 	if b, ok := body.(accessBody); code != "" || !ok || b.Full || b.Asked || b.Name == "" {
@@ -101,9 +105,15 @@ func TestAccessCommands(t *testing.T) {
 	if b, ok := body.(accessBody); code != "" || !ok || !b.Asked || *opened != 1 {
 		t.Fatalf("access-open: %+v %q opened=%d", body, code, *opened)
 	}
+	if *named != 1 {
+		t.Fatalf("the list was shown before the program had its name: %d", *named)
+	}
 	full = true
 	if b, _ := runAccessCommand("access"); !b.(accessBody).Full {
 		t.Fatal("switched on, it is said to be")
+	}
+	if accessShow(); *named != 1 {
+		t.Fatal("a program with the access was renamed, and would have lost it")
 	}
 	if _, code := runAccessCommand("access-nope"); code != "unknown-op" {
 		t.Fatalf("an op it does not have: %q", code)

@@ -35,6 +35,11 @@ import (
 // Access list, switched off, by itself; switched on there, the same process
 // reads within a second, with no restart; and /usr/bin/open on the pane's
 // address brings System Settings up on that page.
+//
+// On macOS 27.3.1 (2026-12-28) neither the list nor the address does: the
+// refused read leaves the program out of the list, where the person adds it
+// with +, and the address stops at Privacy & Security, one level above the
+// page. out's guide says both.
 
 // accessBody is what a page is told of it.
 type accessBody struct {
@@ -48,9 +53,11 @@ type accessBody struct {
 
 // The system's part, replaced in tests.
 var (
-	accessFull    = accessFullSys
-	accessOpen    = accessOpenSys
-	accessGuarded = musicGuardedLinks
+	accessFull = accessFullSys
+	accessOpen = accessOpenSys
+	// The program takes its present name before the list that shows it is.
+	accessTakeName = accessNameSys
+	accessGuarded  = musicGuardedLinks
 	// By its name alone, nothing looked at: for a walk, which follows no links.
 	accessNamed = filesGuarded
 	accessOn    = accessSupported
@@ -139,7 +146,19 @@ func accessName() string {
 	if err != nil || exe == "" {
 		return ""
 	}
+	// Started through an older name's link, or renamed since (name_darwin.go).
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
 	return filepath.Base(exe)
+}
+
+// accessShow is for the moment the person is about to be shown the list.
+func accessShow() {
+	accessSetAsked()
+	if !accessFull() {
+		accessTakeName()
+	}
 }
 
 func accessNow() accessBody {
@@ -161,7 +180,7 @@ func runAccessCommand(op string) (any, string) {
 	case "access":
 		return accessNow(), ""
 	case "access-open":
-		accessSetAsked()
+		accessShow()
 		if code := accessOpen(); code != "" {
 			return nil, code
 		}

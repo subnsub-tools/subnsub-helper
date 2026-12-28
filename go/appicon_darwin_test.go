@@ -127,13 +127,14 @@ func TestMacJobWrite(t *testing.T) {
 }
 
 // On a Mac, with the plist of a service of the signed helper's: what an update
-// or install.sh does to it. APP_ICON_NEW=1 is a Mac the helper is new to. HOME
-// says whose app and config directory.
+// or install.sh does to it. APP_ICON_NEW=1 is a Mac the helper is new to.
+// LIVE_HOME says whose app and config directory: run no other test with it.
 func TestMacAppLive(t *testing.T) {
-	plist := os.Getenv("APP_ICON_PLIST")
-	if plist == "" {
-		t.Skip("set APP_ICON_PLIST on a Mac")
+	plist, home := os.Getenv("APP_ICON_PLIST"), os.Getenv("LIVE_HOME")
+	if plist == "" || home == "" {
+		t.Skip("set APP_ICON_PLIST and LIVE_HOME on a Mac")
 	}
+	setHome(t, home)
 	job, err := macJob(plist)
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +154,128 @@ func TestMacAppLive(t *testing.T) {
 	if again, err := macAppEnsure(plist, self, false); err != nil || again {
 		t.Errorf("a second time: changed=%v err=%v", again, err)
 	}
+}
+
+// A program installed under an older name takes the present one: the plist,
+// the links and install.sh's record go along, and nothing else changes.
+func TestMacTakeName(t *testing.T) {
+	signed := macSigned
+	t.Cleanup(func() { macSigned = signed; noteInstalledAt("") })
+	for _, old := range []string{priorName, legacyName} {
+		home := scratchHome(t)
+		conf, bin := configDir(), filepath.Join(home, ".local", "bin")
+		os.MkdirAll(conf, 0o700)
+		os.MkdirAll(bin, 0o755)
+		bin, _ = filepath.EvalSymlinks(bin)
+		self, name := filepath.Join(bin, old), filepath.Join(bin, helperName)
+		put := func(path, text string, mode os.FileMode) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(path string) string { b, _ := os.ReadFile(path); return string(b) }
+		put(self, "one", 0o755)
+		put(self+".prev", "zero", 0o755)
+		os.Symlink(old, name)
+		if old == legacyName {
+			os.Symlink(old, filepath.Join(bin, priorName))
+		}
+		put(filepath.Join(conf, "manifest"), "INSTALLED_BIN="+self+"\nINSTALLED_LABEL=x\n", 0o644)
+		app, _ := macAppPath()
+		program := filepath.Join(app, macAppProgram)
+		plist := filepath.Join(home, "job.plist")
+		put(plist, `<plist version="1.0"><dict><key>Label</key><string>x</string><key>ProgramArguments</key><array><string>`+program+
+			`</string><string>-own</string><string>`+self+`</string><string>connect</string><string>r</string></array>`+
+			`<key>AssociatedBundleIdentifiers</key><array><string>`+macAppID+`</string></array>`+
+			`<key>EnvironmentVariables</key><dict><key>T</key><string>t0ken</string></dict></dict></plist>`, 0o600)
+		before, err := macJob(plist)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if changed, err := macTakeName(plist, self); err != nil || !changed {
+			t.Fatalf("%s: changed=%v err=%v", old, changed, err)
+		}
+		if fi, err := os.Lstat(name); err != nil || !fi.Mode().IsRegular() || read(name) != "one" || read(name+".prev") != "zero" {
+			t.Fatalf("%s: the program is not under its name: %v", old, err)
+		}
+		for _, n := range []string{priorName, legacyName} {
+			l := filepath.Join(bin, n)
+			to, err := os.Readlink(l)
+			if n == priorName || old == legacyName {
+				if err != nil || to != helperName {
+					t.Errorf("%s: %s leads to %q (%v)", old, n, to, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Errorf("%s: a link nobody had: %s", old, n)
+			}
+		}
+		after, err := macJob(plist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := macJobArgs(after); !reflect.DeepEqual(got, []string{program, "-own", name, "connect", "r"}) {
+			t.Errorf("%s: the job starts %v", old, got)
+		}
+		after["ProgramArguments"] = before["ProgramArguments"]
+		if !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: more of the plist changed", old)
+		}
+		if got := read(filepath.Join(conf, "manifest")); got != "INSTALLED_BIN="+name+"\nINSTALLED_LABEL=x\n" {
+			t.Errorf("%s: the manifest: %q", old, got)
+		}
+		if changed, err := macTakeName(plist, self); err != nil || changed {
+			t.Errorf("%s: a second time: changed=%v err=%v", old, changed, err)
+		}
+
+		// install.sh again: a newer program under the name it knows, over the link.
+		again := filepath.Join(bin, priorName)
+		os.Remove(again)
+		put(again, "two", 0o755)
+		job, _ := macJob(plist)
+		if err := macJobWrite(plist, job, []string{program, "-own", again, "connect", "r"}, macAppID); err != nil {
+			t.Fatal(err)
+		}
+		macSigned = func(string) bool { return false }
+		if _, err := macTakeName(plist, again); err == nil || read(name) != "one" {
+			t.Errorf("%s: a subnsub of somebody's own was written over", old)
+		}
+		macSigned = func(string) bool { return true }
+		if changed, err := macTakeName(plist, again); err != nil || !changed || read(name) != "two" {
+			t.Errorf("%s: installed again: changed=%v err=%v %q", old, changed, err, read(name))
+		}
+		if left, _ := filepath.Glob(filepath.Join(bin, ".*")); len(left) != 0 {
+			t.Errorf("%s: left behind: %v", old, left)
+		}
+	}
+}
+
+// On a Mac installed under an older name, by hand: TAKE_NAME_PLIST is its
+// service, whose program takes the present name while it runs, and LIVE_HOME
+// the home it is in (TestMacAppLive).
+func TestMacTakeNameLive(t *testing.T) {
+	plist, home := os.Getenv("TAKE_NAME_PLIST"), os.Getenv("LIVE_HOME")
+	if plist == "" || home == "" {
+		t.Skip("set TAKE_NAME_PLIST and LIVE_HOME on a Mac")
+	}
+	setHome(t, home)
+	job, err := macJob(plist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range macJobArgs(job) {
+		if ownBinaryName(filepath.Base(a)) && filepath.IsAbs(a) && !strings.Contains(a, ".app/") {
+			changed, err := macTakeName(plist, a)
+			job, _ = macJob(plist)
+			t.Logf("changed=%v err=%v %q", changed, err, macJobArgs(job))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatal("the service names no program of ours")
 }
 
 // A build SUB&SUB did not sign is started as before: the plist stays, and one

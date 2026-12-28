@@ -98,7 +98,7 @@ func manageState() map[string]any {
 	// What the system lets the helper do on this Mac (perms.go, access.go):
 	// who it runs as, whether it has Full Disk Access, and the name System
 	// Settings lists it by. The look itself is what puts the helper in that
-	// list, switched off.
+	// list, switched off; not from macOS 27.3 on (access.go).
 	if permsSupported() {
 		who, _ := permsWho()
 		st["as"] = who
@@ -203,7 +203,9 @@ func manageLocal(c net.Conn, ask putAsk) {
 			refuse("unsupported")
 			return
 		}
-		accessSetAsked()
+		// Answered once the program has its present name: out's guide goes by
+		// the name in the answer.
+		accessShow()
 		say()
 	case "restart":
 		if !manageGate() {

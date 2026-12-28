@@ -1,4 +1,4 @@
-// The program of "SUB&SUB Helper", the app the helper is listed under on a Mac.
+// The program of "subnsub", the app the helper is listed under on a Mac.
 //
 // System Settings shows a background program with a name and an icon only
 // where it belongs to an app: one that launchd's plist names

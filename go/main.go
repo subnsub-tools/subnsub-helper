@@ -340,6 +340,10 @@ func main() {
 		// install.sh's: the same, before the service is first started.
 		os.Exit(runAppIcon(args[1:]))
 
+	case "take-name":
+		// A Mac installed under an older name: its file becomes subnsub.
+		os.Exit(runTakeName())
+
 	case "unregister":
 		if len(args) != 2 {
 			warnf("usage: subnsub unregister URL")

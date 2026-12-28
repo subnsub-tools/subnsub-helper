@@ -28,7 +28,8 @@ import (
 // (sign-darwin.sh) is not from and must not change to: the folders and the
 // local network a Mac allowed it are kept against that certificate.
 //
-// So the helper brings a small app along, SUB&SUB Helper (macapp/), signed
+// So the helper brings a small app along, subnsub (macapp/; SUB&SUB Helper
+// until 2026-12-28, its files still under that name), signed
 // with SUB&SUB LLC's Developer ID: launchd starts the program in it, and that
 // becomes the helper. This file puts the app into the account's Application
 // Support and has the plist install.sh wrote name it. macOS reads the plist
@@ -39,7 +40,8 @@ import (
 // on as it was, the helper answering for itself, and is asked nothing again; on
 // a new one the app does, and those lists in Privacy & Security show its name
 // and icon as well. The local network is the running program's own either way:
-// macOS goes by its pid, and lists subnsub-helper (macOS 26.6, 2026-12-14).
+// macOS goes by its pid, and lists it by its file's name (macOS 26.6,
+// 2026-12-14; name_darwin.go).
 //
 // Where any of this does not hold — another certificate (a build of one's
 // own), an app that cannot be written, a plist that is not install.sh's — the
@@ -52,7 +54,7 @@ var macAppTgz []byte
 
 const (
 	macAppID      = "com.subnsub.helper-app"
-	macAppName    = "SUB&SUB Helper"
+	macAppName    = "subnsub"
 	macAppFile    = "subnsub-helper.app"
 	macAppProgram = "Contents/MacOS/subnsub-helper-app"
 
@@ -397,6 +399,11 @@ func startAppIcon() {
 		case changed:
 			warnf("app-icon: System Settings lists subnsub as %s from now on", macAppName)
 		}
+		if err == nil && macAnswers() == "app" {
+			if _, err := macTakeNameHere(); err != nil {
+				warnf("take-name: %v", err)
+			}
+		}
 	})
 }
 
@@ -413,6 +420,11 @@ func runAppIcon(args []string) int {
 	self, err := os.Executable()
 	if err == nil {
 		_, err = macAppEnsure(*plist, self, *fresh)
+	}
+	// Before the service is started: nothing hangs on the path of a new one,
+	// and one that had the name keeps it.
+	if err == nil && (*fresh || macNameTaken()) {
+		_, err = macTakeName(*plist, self)
 	}
 	if err != nil {
 		warnf("app-icon: %v", err)
