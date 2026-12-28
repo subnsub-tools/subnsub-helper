@@ -85,6 +85,8 @@ curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- k7qd2.m9xtp.4
 
 The page that makes the line seals all of it in the browser and leaves the sealed box with the site. The code never goes to the site: two things are derived from it with HKDF-SHA256, the name the box is kept under and the AES-256-GCM key that seals it, with the name bound in as additional data. The installer downloads the helper and verifies it as it always does, runs `subnsub-helper install-code CODE`, which fetches the box and opens it, and goes on as if the long line had been typed. A box that was changed, or one handed out under another name, does not open. On Windows the code is given as `-Code`.
 
+From subnsub 2026.12.28.3 the sealed line may come without the token (format 2). The installer then asks the site for it when it runs: `install-code` sends the name, a third value derived from the code (the site holds only its SHA-256, so it knows the asker has the code without having it), and a mark of this computer that is the same on every asking and different under every command (16 bytes of SHA-256 over a fixed word, the command's name and the system's install id). The site answers while the command stands: not taken back by its owner, not past its day, and not having installed more computers than it was made for. A command that was taken back or used up is refused in plain words and nothing is installed. What this does not do: the token is the account's machine token, the same for every computer, so a command that was taken back stops the next use, not a token that was already given.
+
 On Windows, in PowerShell:
 
 ```powershell

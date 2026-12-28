@@ -23,11 +23,25 @@ package main
 // pin are the ones the owner's browser put in the line -- the same guarantee
 // the long line gives by carrying them itself. The site's part is
 // functions/api/install-code.js; the page's is installCode in monitor.js.
+//
+// A command that can be taken back (user 2026-12-28). The box used to carry
+// the account's token, good for 30 days and not to be revoked: whoever had
+// the command had that for as long. A box of format 2 carries no token. A
+// third value is made from the code ("auth"), whose SHA-256 the page left
+// with the site; this gives the site the value itself and is given a token
+// for the account then and there, as long as the command stands: not
+// revoked, not past its day, and not having installed as many computers as
+// it was made for. The computer is counted once however often it asks, by a
+// mark made from the command's own name and the system's install id
+// (installUseMark): it says nothing of the computer and is another under
+// another command. What is printed is the line as before, token first.
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -37,12 +51,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
 
 const (
 	installCodeSalt = "subnsub-install-code-v1"
+	installUseSalt  = "subnsub-install-use-v1"
 	installCodePath = "/api/install-code"
 	// Crockford's base32 in lower case: no i, l, o or u, so a code read aloud
 	// or typed by hand has no two characters that look alike.
@@ -69,9 +86,11 @@ const (
 var installCodeEnv = map[string]bool{"MON_PUBKEY": true, "MON_PASSKEY": true, "MON_JOIN": true}
 
 var (
-	errInstallCodeShape = errors.New("that is not an install code (25 letters and digits, as the Dashboard shows it)")
-	errInstallCodeGone  = errors.New("this install code is not known, or is more than 7 days old. Copy the command from the Dashboard again")
-	errInstallCodeOpen  = errors.New("what is kept under this install code does not open with it. Copy the command from the Dashboard again")
+	errInstallCodeShape   = errors.New("that is not an install code (25 letters and digits, as the Dashboard shows it)")
+	errInstallCodeGone    = errors.New("this install code is not known, or is more than 7 days old. Copy the command from the Dashboard again")
+	errInstallCodeOpen    = errors.New("what is kept under this install code does not open with it. Copy the command from the Dashboard again")
+	errInstallCodeRevoked = errors.New("this install command was revoked on the Dashboard. Copy a new one from the Dashboard")
+	errInstallCodeUsedUp  = errors.New("this install command has installed as many computers as it was made for. Copy a new one from the Dashboard")
 )
 
 // What a box holds: the line's environment and its arguments, as `sh -s --`
@@ -119,6 +138,76 @@ func installCodeKeys(code string) (id string, key []byte, err error) {
 		return "", nil, err
 	}
 	return hex.EncodeToString(raw), key, nil
+}
+
+// What proves to the site that the asker has the code: a third value from
+// it, in hex. The site holds its SHA-256 and nothing that gives the code.
+func installCodeAuth(code string) (string, error) {
+	raw, err := hkdf.Key(sha256.New, []byte(code), []byte(installCodeSalt), "auth", 32)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+// The system's install id, for the mark alone; a test gives another.
+var installHostID = installHostIdentity
+
+// installUseMark marks this computer under one command: the same on every
+// asking from this system, another under another command, and of no use for
+// telling which computer it is. A system with no install id this build can
+// read keeps one of its own making beside the temporary files
+// (installFallbackID), so that the command run again after an install that
+// stopped halfway is the same computer and not one more.
+func installUseMark(id string) string {
+	host := installHostID()
+	if host == "" {
+		host = installFallbackID()
+	}
+	if host == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(installUseSalt + "\n" + id + "\n" + host))
+	return hex.EncodeToString(sum[:16])
+}
+
+// Where the id of a system that has none is kept; a test names another.
+var installFallbackPath = func() string { return filepath.Join(os.TempDir(), "subnsub-install-id") }
+
+// installFallbackID is 32 hex characters this system made once: read where
+// they were kept, else made and kept. The file is made new and for its owner
+// alone, never written through a name that is already there; one that is not
+// 32 hex characters, or cannot be read, is not used, and the id is then for
+// this run only.
+func installFallbackID() string {
+	p := installFallbackPath()
+	ok := func(b []byte) string {
+		v := strings.TrimSpace(string(b))
+		if len(v) != 32 {
+			return ""
+		}
+		if _, err := hex.DecodeString(v); err != nil {
+			return ""
+		}
+		return v
+	}
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && fi.Size() <= 64 {
+		if b, err := os.ReadFile(p); err == nil {
+			if v := ok(b); v != "" {
+				return v
+			}
+		}
+	}
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return ""
+	}
+	v := hex.EncodeToString(raw)
+	if f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+		f.WriteString(v + "\n")
+		f.Close()
+	}
+	return v
 }
 
 // Opens a box: base64 of a 12-byte nonce and the AES-256-GCM ciphertext.
@@ -176,13 +265,15 @@ func installCodeValueOK(s string) bool {
 // every value by its own rules, as it checks a typed line; this keeps to the
 // shape those rules expect to be handed.
 func checkInstallLine(l *installCodeLine) error {
-	if l.V != 1 {
+	if l.V != 1 && l.V != 2 {
 		return fmt.Errorf("this install code was made for a newer subnsub (format %d)", l.V)
 	}
-	if len(l.Args) == 0 {
+	// Format 2 holds the line without its token, which is asked for
+	// (installCodeToken): a line of the token alone holds nothing here.
+	if len(l.Args) == 0 && l.V == 1 {
 		return errors.New("the install code holds no install line")
 	}
-	if len(l.Args) > installCodeMaxArgs {
+	if len(l.Args) > installCodeMaxArgs-(l.V-1) {
 		return errors.New("the install code holds too many arguments")
 	}
 	for _, a := range l.Args {
@@ -241,6 +332,9 @@ func fetchInstallBoxOnce(site, id string) (box string, gone, again bool, err err
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, installCodeMaxBox*2))
 	if resp.StatusCode == http.StatusNotFound {
+		if installCodeWhy(body) == "revoked" {
+			return "", false, false, errInstallCodeRevoked
+		}
 		return "", true, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -259,6 +353,94 @@ func fetchInstallBoxOnce(site, id string) (box string, gone, again bool, err err
 	return out.Box, false, false, nil
 }
 
+// The word a refusal carries ({"ok":false,"error":"..."}), "" where none.
+func installCodeWhy(body []byte) string {
+	var out struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return ""
+	}
+	return out.Error
+}
+
+// One asking for the token a format 2 line does not carry. again: worth
+// asking once more.
+func installCodeTokenOnce(site, id, auth, mark string) (token string, again bool, err error) {
+	ask, err := json.Marshal(map[string]string{"id": id, "auth": auth, "m": mark, "os": runtime.GOOS})
+	if err != nil {
+		return "", false, err
+	}
+	req, err := http.NewRequest("POST", site+installCodePath, bytes.NewReader(ask))
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("User-Agent", "subnsub")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := installCodeClient.Do(req)
+	if err != nil {
+		return "", true, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	host := strings.TrimPrefix(site, "https://")
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		if installCodeWhy(body) == "revoked" {
+			return "", false, errInstallCodeRevoked
+		}
+		return "", false, errInstallCodeGone
+	case http.StatusConflict:
+		return "", false, errInstallCodeUsedUp
+	default:
+		why := installCodeWhy(body)
+		if why == "twofa-required" {
+			return "", false, errors.New("the account this command is for has no passkey, and so no computer can be added to it. Add a passkey on the Dashboard")
+		}
+		if why != "" {
+			return "", resp.StatusCode >= 500, fmt.Errorf("%s answered %d (%s)", host, resp.StatusCode, why)
+		}
+		return "", resp.StatusCode >= 500, fmt.Errorf("%s answered %d", host, resp.StatusCode)
+	}
+	if err != nil {
+		return "", true, err
+	}
+	var out struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(body, &out) != nil || !out.OK || !installCodeValueOK(out.Token) {
+		return "", false, fmt.Errorf("%s gave an answer that is not a token", host)
+	}
+	return out.Token, false, nil
+}
+
+func installCodeToken(site, id, auth string) (string, error) {
+	// one mark for every asking of this run: a system with no install id
+	// would otherwise be counted once for each
+	mark := installUseMark(id)
+	if mark == "" {
+		return "", errors.New("this system gave no random bytes")
+	}
+	var last error
+	for try := 0; try < 3; try++ {
+		if try > 0 {
+			time.Sleep(installCodePause)
+		}
+		token, again, err := installCodeTokenOnce(site, id, auth, mark)
+		if err == nil {
+			return token, nil
+		}
+		last = err
+		if !again {
+			break
+		}
+	}
+	return "", last
+}
+
 func fetchInstallBox(site, id string) (string, error) {
 	var last error
 	for try := 0; try < 3; try++ {
@@ -268,6 +450,9 @@ func fetchInstallBox(site, id string) (string, error) {
 		box, gone, again, err := fetchInstallBoxOnce(site, id)
 		if gone {
 			return "", errInstallCodeGone
+		}
+		if errors.Is(err, errInstallCodeRevoked) {
+			return "", err
 		}
 		if err == nil {
 			return box, nil
@@ -285,7 +470,8 @@ func fetchInstallBox(site, id string) (string, error) {
 // one JSON object in ASCII.
 func writeInstallLine(w io.Writer, l *installCodeLine, asJSON bool) error {
 	if asJSON {
-		out := installCodeLine{V: l.V, Env: l.Env, Args: l.Args}
+		// what is printed is a whole line, whichever format its box was
+		out := installCodeLine{V: 1, Env: l.Env, Args: l.Args}
 		if out.Env == nil {
 			out.Env = map[string]string{}
 		}
@@ -343,7 +529,7 @@ func runInstallCode(args []string) int {
 		return installCodeExitUsage
 	}
 	box, err := fetchInstallBox(site, id)
-	if errors.Is(err, errInstallCodeGone) {
+	if errors.Is(err, errInstallCodeGone) || errors.Is(err, errInstallCodeRevoked) {
 		fmt.Fprintln(os.Stderr, err)
 		return installCodeExitGone
 	}
@@ -355,6 +541,25 @@ func runInstallCode(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return installCodeExitOpen
+	}
+	// Format 2: the token is not in the box. It is asked for now, with what
+	// the code alone gives, and goes where the line has it: first.
+	if line.V == 2 {
+		auth, err := installCodeAuth(code)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return installCodeExitOpen
+		}
+		token, err := installCodeToken(site, id, auth)
+		if errors.Is(err, errInstallCodeGone) || errors.Is(err, errInstallCodeRevoked) || errors.Is(err, errInstallCodeUsedUp) {
+			fmt.Fprintln(os.Stderr, err)
+			return installCodeExitGone
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "the install command could not be confirmed: %v\n", err)
+			return installCodeExitNet
+		}
+		line.Args = append([]string{token}, line.Args...)
 	}
 	if err := writeInstallLine(os.Stdout, line, asJSON); err != nil {
 		fmt.Fprintln(os.Stderr, err)

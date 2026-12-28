@@ -9,6 +9,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -154,8 +156,17 @@ func TestInstallCodeHoldsALineToItsShape(t *testing.T) {
 	if err := open(`{"v":1,"args":["--direct","--allow","nodekey:` + strings.Repeat("ab", 32) + `"]}`); err != nil {
 		t.Errorf("a line with no env: %v", err)
 	}
+	// format 2 holds the line without its token, and so may hold no argument at all
+	for _, plain := range []string{`{"v":2,"env":{},"args":[]}`, `{"v":2,"env":{"MON_JOIN":"x"},"args":["--console=off"]}`} {
+		if err := open(plain); err != nil {
+			t.Errorf("%s: %v", plain, err)
+		}
+	}
+	if err := open(`{"v":2,"env":{},"args":[` + strings.TrimSuffix(strings.Repeat(`"a",`, installCodeMaxArgs), ",") + `]}`); err == nil {
+		t.Error("format 2 with no room left for its token: opened")
+	}
 	for name, plain := range map[string]string{
-		"a later format":       `{"v":2,"env":{},"args":[]}`,
+		"a later format":       `{"v":3,"env":{},"args":[]}`,
 		"no format":            `{"env":{},"args":[]}`,
 		"not a line":           `["x"]`,
 		"no arguments":         `{"v":1,"env":{"MON_JOIN":"x"},"args":[]}`,
@@ -265,5 +276,181 @@ func TestInstallCodeSite(t *testing.T) {
 	t.Setenv(siteEnv, "http://tools.example.com")
 	if _, err := installCodeSite(); err == nil {
 		t.Error("a site without TLS was taken")
+	}
+}
+
+// What the page leaves with the site for a command that can be taken back
+// (monitor.js icSeal, checked against the same values in
+// infra/install-code-unit.mjs), and the mark a computer has under it.
+func TestInstallCodeAuthAndMark(t *testing.T) {
+	auth, err := installCodeAuth(vecCode)
+	if err != nil || auth != "4ec27c155f0c7746f487fa20aa2d777c9687b19de50070f208bf4e50299986a4" {
+		t.Fatalf("auth = %q, %v", auth, err)
+	}
+	old := installHostID
+	defer func() { installHostID = old }()
+	installHostID = func() string { return "host-1" }
+	if m := installUseMark(vecID); m != "ad870913169d65e3c42d3f96b12ce04c" || m != installUseMark(vecID) {
+		t.Errorf("mark = %q", m)
+	}
+	if installUseMark(vecID) == installUseMark(strings.Repeat("0", 32)) {
+		t.Error("the same mark under another command")
+	}
+	// no install id to read: one of this system's own making, kept, so that
+	// the command run again is the same computer
+	installHostID = func() string { return "" }
+	oldPath := installFallbackPath
+	defer func() { installFallbackPath = oldPath }()
+	kept := filepath.Join(t.TempDir(), "id")
+	installFallbackPath = func() string { return kept }
+	a, b := installUseMark(vecID), installUseMark(vecID)
+	if len(a) != 32 || a != b {
+		t.Errorf("marks with no install id: %q %q", a, b)
+	}
+	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the kept id: %v, %v", fi, err)
+	}
+	// what is kept there and is not an id is not used, and not written over
+	os.WriteFile(kept, []byte("not an id\n"), 0o600)
+	c, d := installUseMark(vecID), installUseMark(vecID)
+	if len(c) != 32 || c == a || c == d {
+		t.Errorf("marks beside a file that is no id: %q %q", c, d)
+	}
+	if got, _ := os.ReadFile(kept); string(got) != "not an id\n" {
+		t.Errorf("the file was written over: %q", got)
+	}
+}
+
+func TestInstallCodeToken(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		bodies []string
+		answer = func(w http.ResponseWriter, r *http.Request) {}
+	)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.ReadFrom(r.Body)
+		mu.Lock()
+		bodies = append(bodies, r.Method+" "+r.URL.Path+" "+b.String())
+		fn := answer
+		mu.Unlock()
+		fn(w, r)
+	}))
+	defer srv.Close()
+	serve := func(fn func(w http.ResponseWriter, r *http.Request)) {
+		mu.Lock()
+		bodies, answer = nil, fn
+		mu.Unlock()
+	}
+	asked := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), bodies...)
+	}
+	oldClient, oldPause, oldHost := installCodeClient, installCodePause, installHostID
+	defer func() { installCodeClient, installCodePause, installHostID = oldClient, oldPause, oldHost }()
+	client := srv.Client()
+	client.Timeout = 5 * time.Second
+	client.CheckRedirect = oldClient.CheckRedirect
+	installCodeClient, installCodePause = client, time.Millisecond
+	installHostID = func() string { return "host-1" }
+	auth, _ := installCodeAuth(vecCode)
+
+	serve(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"ok":true,"token":"` + vecToken + `"}`))
+	})
+	tok, err := installCodeToken(srv.URL, vecID, auth)
+	if err != nil || tok != vecToken {
+		t.Fatalf("token = %q, %v", tok, err)
+	}
+	var sent map[string]string
+	got := asked()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "POST /api/install-code ") || json.Unmarshal([]byte(strings.TrimPrefix(got[0], "POST /api/install-code ")), &sent) != nil {
+		t.Fatalf("asked %q", got)
+	}
+	if sent["id"] != vecID || sent["auth"] != auth || sent["m"] != "ad870913169d65e3c42d3f96b12ce04c" || sent["os"] == "" || len(sent) != 4 {
+		t.Errorf("sent %v", sent)
+	}
+
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		want   error
+		times  int
+	}{
+		"taken back":      {404, `{"ok":false,"error":"revoked"}`, errInstallCodeRevoked, 1},
+		"past its day":    {404, `{"ok":false,"error":"gone"}`, errInstallCodeGone, 1},
+		"as many as made": {409, `{"ok":false,"error":"used-up"}`, errInstallCodeUsedUp, 1},
+		"not the code's":  {403, `{"ok":false,"error":"forbidden"}`, nil, 1},
+		"no passkey":      {403, `{"ok":false,"error":"twofa-required"}`, nil, 1},
+		"too often":       {429, `{"ok":false,"error":"rate-limited"}`, nil, 1},
+		"in trouble":      {503, `{"ok":false,"error":"unavailable"}`, nil, 3},
+		"not a token":     {200, `{"ok":true,"token":"a b"}`, nil, 1},
+		"no token":        {200, `{"ok":true}`, nil, 1},
+		"not JSON":        {200, `<html>`, nil, 1},
+	} {
+		serve(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(c.status); w.Write([]byte(c.body)) })
+		tok, err := installCodeToken(srv.URL, vecID, auth)
+		if err == nil || tok != "" || (c.want != nil && !errors.Is(err, c.want)) || len(asked()) != c.times {
+			t.Errorf("%s: %q, %v after %d askings", name, tok, err, len(asked()))
+		}
+	}
+
+	// a box taken back is said so where the box is asked for, too
+	serve(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		w.Write([]byte(`{"ok":false,"error":"revoked"}`))
+	})
+	if _, err := fetchInstallBox(srv.URL, vecID); !errors.Is(err, errInstallCodeRevoked) || len(asked()) != 1 {
+		t.Errorf("revoked box: %v after %d askings", err, len(asked()))
+	}
+}
+
+// The whole of `install-code` for a format 2 box: the box, then the token,
+// and the line printed token first, as the installers read it.
+func TestInstallCodeRunFormat2(t *testing.T) {
+	id, box := sealInstallLine(t, vecCode, []byte(`{"v":2,"env":{"MON_JOIN":"`+vecJoin+`"},"args":["--console=off"]}`))
+	status := 200
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Query().Get("id") == id {
+			w.Write([]byte(`{"ok":true,"box":"` + box + `"}`))
+			return
+		}
+		if r.Method == "POST" && status == 200 {
+			w.Write([]byte(`{"ok":true,"token":"` + vecToken + `"}`))
+			return
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(`{"ok":false,"error":"used-up"}`))
+	}))
+	defer srv.Close()
+	oldClient, oldPause := installCodeClient, installCodePause
+	defer func() { installCodeClient, installCodePause = oldClient, oldPause }()
+	client := srv.Client()
+	client.CheckRedirect = oldClient.CheckRedirect
+	installCodeClient, installCodePause = client, time.Millisecond
+	t.Setenv(siteEnv, srv.URL)
+
+	run := func(args ...string) (int, string) {
+		old := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+		rc := runInstallCode(args)
+		w.Close()
+		os.Stdout = old
+		var b bytes.Buffer
+		b.ReadFrom(r)
+		return rc, b.String()
+	}
+	if rc, out := run(vecCode); rc != 0 || out != "env MON_JOIN="+vecJoin+"\narg "+vecToken+"\narg --console=off\n" {
+		t.Errorf("shell: %d %q", rc, out)
+	}
+	if rc, out := run("--json", vecCode); rc != 0 || out != `{"v":1,"env":{"MON_JOIN":"`+vecJoin+`"},"args":["`+vecToken+`","--console=off"]}`+"\n" {
+		t.Errorf("json: %d %q", rc, out)
+	}
+	// as many computers as it was made for: nothing printed, and the installers are told it is gone
+	status = 409
+	if rc, out := run(vecCode); rc != installCodeExitGone || out != "" {
+		t.Errorf("used up: %d %q", rc, out)
 	}
 }
