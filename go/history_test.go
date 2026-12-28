@@ -30,7 +30,7 @@ func resetHist(t *testing.T) {
 	t.Helper()
 	clear := func() {
 		hist.Lock()
-		hist.loaded, hist.rows, hist.cur, hist.fileRows, hist.dirty, hist.sized = false, nil, nil, -1, false, false
+		hist.loaded, hist.rows, hist.packed, hist.cur, hist.fileRows, hist.dirty, hist.sized = false, nil, nil, nil, -1, false, false
 		hist.Unlock()
 	}
 	clear()

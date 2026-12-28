@@ -114,10 +114,117 @@ type histBucket struct {
 // two by name: an operator's tile or a mount may end in "_bytes" too.
 func histSumKey(k string) bool { return k == "rx_bytes" || k == "tx_bytes" }
 
+// histLine is a row kept as the line the file holds of it: its start, its
+// JSON, and whether it carries process names. The rows older than a day are
+// kept this way (hist.packed) and read back when somebody asks for them: a
+// month of rows read into maps took 140 MB of a machine's memory, the same
+// rows as lines 27 MB (measured 2026-12-29 on a machine with 913 MB).
+type histLine struct {
+	start float64
+	names bool
+	raw   []byte
+}
+
+// histPackKeep is how many of the newest rows stay read: a day, what the
+// page asks for most. Packing waits until twice that many are, so it runs
+// once a day and not once a row.
+const histPackKeep = 24 * 120
+
+func (l histLine) row() histRow {
+	var r histRow
+	if json.Unmarshal(l.raw, &r) != nil {
+		return nil
+	}
+	return r
+}
+
+// histLineOf is a row as a line; false when it cannot be written.
+func histLineOf(r histRow) (histLine, bool) {
+	b, err := json.Marshal(r)
+	if err != nil || !histRowOK(r) {
+		return histLine{}, false
+	}
+	return histLine{start: r[0].(float64), names: len(r) > histProcCol, raw: b}, true
+}
+
+// histPack puts the rows older than the newest histPackKeep away as lines.
+func histPack() {
+	n := len(hist.rows) - histPackKeep
+	if n <= 0 {
+		return
+	}
+	for _, r := range hist.rows[:n] {
+		if l, ok := histLineOf(r); ok {
+			hist.packed = append(hist.packed, l)
+		}
+	}
+	hist.rows = append([]histRow(nil), hist.rows[n:]...)
+	hist.sized = false
+}
+
+// histUnpackTail reads the newest lines back when no read row is left and
+// lines are: the newest row is always a read one.
+func histUnpackTail() {
+	if len(hist.rows) > 0 || len(hist.packed) == 0 {
+		return
+	}
+	n := len(hist.packed) - histPackKeep
+	if n < 0 {
+		n = 0
+	}
+	for _, l := range hist.packed[n:] {
+		if r := l.row(); histRowOK(r) {
+			hist.rows = append(hist.rows, r)
+		}
+	}
+	hist.packed = hist.packed[:n:n]
+	hist.sized = false
+}
+
+// histCount is how many rows the archive keeps, read or not.
+func histCount() int { return len(hist.packed) + len(hist.rows) }
+
+// histFirstStart is the oldest kept row's start; false when there is none.
+func histFirstStart() (float64, bool) {
+	if len(hist.packed) > 0 {
+		return hist.packed[0].start, true
+	}
+	if len(hist.rows) > 0 {
+		return hist.rows[0][0].(float64), true
+	}
+	return 0, false
+}
+
+// histRange is the kept rows whose starts are in [lo, hi), oldest first, the
+// packed ones read back; hi <= 0 for no upper bound.
+func histRange(lo, hi float64) []histRow {
+	var out []histRow
+	a := sort.Search(len(hist.packed), func(i int) bool { return hist.packed[i].start >= lo })
+	for _, l := range hist.packed[a:] {
+		if hi > 0 && l.start >= hi {
+			break
+		}
+		if r := l.row(); histRowOK(r) {
+			out = append(out, r)
+		}
+	}
+	b := sort.Search(len(hist.rows), func(i int) bool { return hist.rows[i][0].(float64) >= lo })
+	for _, r := range hist.rows[b:] {
+		if hi > 0 && r[0].(float64) >= hi {
+			break
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 var hist struct {
 	sync.Mutex
 	loaded bool
+	// rows: the newest rows, read; packed: the ones before them, as lines.
+	// Every packed row is older than every read one.
 	rows   []histRow
+	packed []histLine
 	cur    *histBucket
 	// The interfaces' byte counters at the last reading (histBytes): what
 	// the next reading's are measured against. Zero until one is seen.
@@ -229,9 +336,10 @@ func histLoad() {
 			} else {
 				last = start
 			}
-			hist.rows = append(hist.rows, r)
+			hist.packed = append(hist.packed, histLine{start: r[0].(float64), names: len(r) > histProcCol, raw: append([]byte(nil), line...)})
 		}
 		hist.fileRows = n
+		histUnpackTail()
 		return
 	}
 	// No archive of this shape: the five-minute era's array, if it is there,
@@ -257,6 +365,7 @@ func histLoad() {
 	}
 	hist.fileRows = 0
 	hist.dirty = true // written out in the new shape on the first rollover
+	histPack()
 	if histCompact() {
 		os.Remove(lp)
 	}
@@ -273,6 +382,10 @@ func histCompact() bool {
 		return false
 	}
 	var buf bytes.Buffer
+	for _, l := range hist.packed {
+		buf.Write(l.raw)
+		buf.WriteByte('\n')
+	}
 	for _, r := range hist.rows {
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -302,7 +415,7 @@ func histCompact() bool {
 		return false
 	}
 	histRewrites++
-	hist.fileRows = len(hist.rows)
+	hist.fileRows = histCount()
 	hist.fileBytes = buf.Len()
 	hist.dirty = false
 	return true
@@ -316,7 +429,8 @@ func histSave() {
 	if p == "" {
 		return
 	}
-	n := len(hist.rows)
+	histUnpackTail()
+	n := histCount()
 	if n == 0 {
 		// Nothing kept (a clock that stepped a month back trims everything):
 		// the file is written empty rather than indexed past its end.
@@ -327,7 +441,7 @@ func histSave() {
 	// the newest, plus the ones trimmed since — so the live rows are the
 	// file's suffix and fileRows-(n-1) is the dead head.
 	dead := hist.fileRows - (n - 1)
-	last := hist.rows[n-1]
+	last := hist.rows[len(hist.rows)-1]
 	b, err := json.Marshal(last)
 	if err != nil {
 		return
@@ -422,6 +536,11 @@ const histProcCol = 10
 // changed.
 func histStripProcs() bool {
 	changed := false
+	for i := range hist.packed {
+		if histLineStrip(&hist.packed[i]) {
+			changed = true
+		}
+	}
 	for i, r := range hist.rows {
 		if len(r) > histProcCol {
 			hist.rows[i] = r[:histProcCol:histProcCol]
@@ -433,6 +552,25 @@ func histStripProcs() bool {
 		hist.sized = false
 	}
 	return changed
+}
+
+// histLineStrip takes the process names out of a line; false when it has
+// none.
+func histLineStrip(l *histLine) bool {
+	if !l.names {
+		return false
+	}
+	l.names = false
+	r := l.row()
+	if len(r) <= histProcCol {
+		return false
+	}
+	b, err := json.Marshal(r[:histProcCol:histProcCol])
+	if err != nil {
+		return false
+	}
+	l.raw = b
+	return true
 }
 
 // histTrim holds the archive to its three bounds: thirty days, the row cap
@@ -449,14 +587,26 @@ func histTrim() {
 	// it; rows leave from the front, so each departure is subtracted.
 	if !hist.sized {
 		hist.size = 0
+		for _, l := range hist.packed {
+			hist.size += len(l.raw) + 1
+		}
 		for _, r := range hist.rows {
 			hist.size += histRowSize(r)
 		}
 		hist.sized = true
 	}
 	floor := float64(time.Now().Unix() - histKeepSec)
+	// The oldest rows are the packed ones: they go first.
 	cut := 0
-	for cut < len(hist.rows) && (hist.rows[cut][0].(float64) < floor || len(hist.rows)-cut > histKeepRows) {
+	for cut < len(hist.packed) && (hist.packed[cut].start < floor || histCount()-cut > histKeepRows) {
+		hist.size -= len(hist.packed[cut].raw) + 1
+		cut++
+	}
+	if cut > 0 {
+		hist.packed = append([]histLine(nil), hist.packed[cut:]...)
+	}
+	cut = 0
+	for len(hist.packed) == 0 && cut < len(hist.rows) && (hist.rows[cut][0].(float64) < floor || len(hist.rows)-cut > histKeepRows) {
 		hist.size -= histRowSize(hist.rows[cut])
 		cut++
 	}
@@ -467,6 +617,13 @@ func histTrim() {
 	// ceiling: one rewrite now, then days of appends (histLowWater).
 	if hist.size > histMaxBytes {
 		target := histLowWater()
+		for i := 0; hist.size > target && i < len(hist.packed); i++ {
+			was := len(hist.packed[i].raw)
+			if histLineStrip(&hist.packed[i]) {
+				hist.size += len(hist.packed[i].raw) - was
+				hist.dirty = true
+			}
+		}
 		for i := 0; hist.size > target && i < len(hist.rows); i++ {
 			if r := hist.rows[i]; len(r) > histProcCol {
 				hist.size -= histRowSize(r)
@@ -475,7 +632,15 @@ func histTrim() {
 				hist.dirty = true
 			}
 		}
-		for hist.size > target && len(hist.rows) > 1 {
+		drop := 0
+		for hist.size > target && drop < len(hist.packed) && histCount()-drop > 1 {
+			hist.size -= len(hist.packed[drop].raw) + 1
+			drop++
+		}
+		if drop > 0 {
+			hist.packed = append([]histLine(nil), hist.packed[drop:]...)
+		}
+		for len(hist.packed) == 0 && hist.size > target && len(hist.rows) > 1 {
 			hist.size -= histRowSize(hist.rows[0])
 			hist.rows = hist.rows[1:]
 		}
@@ -767,6 +932,7 @@ func historyRecord(snap *Snapshot) {
 			hist.rows = hist.rows[:n]
 			hist.dirty = true
 			hist.sized = false
+			histUnpackTail()
 		}
 	}
 	if hist.cur != nil && hist.cur.start < start {
@@ -788,6 +954,10 @@ func historyRecord(snap *Snapshot) {
 			}
 		}
 		histTrim()
+		// A day's rows more than are kept read: they are put away as lines.
+		if len(hist.rows) >= 2*histPackKeep {
+			histPack()
+		}
 		// Only a row that joined the archive goes to the file: histSave
 		// appends the newest row, and after a clock step backwards the
 		// newest is one the file already holds — a repeated line the loader
@@ -916,7 +1086,7 @@ func historyPoints() (bucketSec int, points []histRow) {
 	// that stopped showing other processes a minute ago answers without them
 	// even though the file is not rewritten until the next rollover.
 	names := procHistAvailable()
-	for _, r := range hist.rows {
+	for _, r := range histRange(0, 0) {
 		if !names && len(r) > histProcCol {
 			r = r[:histProcCol:histProcCol]
 		}
@@ -958,12 +1128,8 @@ func historyCoarseClosed(n int) []histRow {
 	}
 	cutoff -= cutoff % histCoarseSec
 	from := cutoff - int64(n)*histCoarseSec
-	lo := sort.Search(len(hist.rows), func(i int) bool { return hist.rows[i][0].(float64) >= float64(from) })
 	var src []histRow
-	for _, r := range hist.rows[lo:] {
-		if r[0].(float64) >= float64(cutoff) {
-			break
-		}
+	for _, r := range histRange(float64(from), float64(cutoff)) {
 		if len(r) > histProcCol {
 			r = r[:histProcCol:histProcCol]
 		}
@@ -987,6 +1153,13 @@ func historyCoarseClosed(n int) []histRow {
 // 2026-10-16: every page re-folded every row). `oldest` is the archive's
 // oldest bucket at that step, whatever was asked.
 func historyPointsRange(from, to int64, step int) (points []histRow, oldest int64) {
+	return historyPointsSince(from, to, step, 0)
+}
+
+// historyPointsSince is historyPointsRange without the rows that start
+// before floor (0 for none): historyServe asks for the newest part of a long
+// span first, so the lines older than a page reaches are not read back.
+func historyPointsSince(from, to int64, step int, floor int64) (points []histRow, oldest int64) {
 	hist.Lock()
 	defer hist.Unlock()
 	histLoad()
@@ -994,32 +1167,30 @@ func historyPointsRange(from, to int64, step int) (points []histRow, oldest int6
 	if w <= 0 {
 		w = histCoarseSec
 	}
-	if len(hist.rows) > 0 {
-		oldest = int64(hist.rows[0][0].(float64))
+	if first, ok := histFirstStart(); ok {
+		oldest = int64(first)
 		oldest -= oldest % w
 	} else if hist.cur != nil {
 		oldest = hist.cur.start - hist.cur.start%w
 	}
-	lo, hi := 0, len(hist.rows)
+	var lo, hi float64
 	if from > 0 {
-		f := float64(from - from%w)
-		lo = sort.Search(len(hist.rows), func(i int) bool { return hist.rows[i][0].(float64) >= f })
+		lo = float64(from - from%w)
+	}
+	if float64(floor) > lo {
+		lo = float64(floor)
 	}
 	if to > 0 {
-		t := float64(to + w)
-		hi = sort.Search(len(hist.rows), func(i int) bool { return hist.rows[i][0].(float64) >= t })
+		hi = float64(to + w)
 	}
 	names := procHistAvailable()
-	if lo < hi {
-		points = make([]histRow, 0, hi-lo+1)
-		for _, r := range hist.rows[lo:hi] {
-			if !names && len(r) > histProcCol {
-				r = r[:histProcCol:histProcCol]
-			}
-			points = append(points, r)
+	for _, r := range histRange(lo, hi) {
+		if !names && len(r) > histProcCol {
+			r = r[:histProcCol:histProcCol]
 		}
+		points = append(points, r)
 	}
-	if hist.cur != nil && (from <= 0 || hist.cur.start >= from-from%w) && (to <= 0 || hist.cur.start < to+w) {
+	if hist.cur != nil && hist.cur.start >= floor && (from <= 0 || hist.cur.start >= from-from%w) && (to <= 0 || hist.cur.start < to+w) {
 		hist.cur.procs = nil
 		if names {
 			hist.cur.procs = procHistPeek(hist.cur.start)
@@ -1059,11 +1230,41 @@ func historyServe(step int, from, to int64, budget int) histServed {
 	if !histStepOK(step) {
 		step = histCoarseSec
 	}
-	rows, oldest := historyPointsRange(from, to, step)
+	// A page with a budget is filled from the newest rows back, so the span
+	// is read in parts, the newest day first and wider while the page still
+	// has room: the lines of a month are not read back for a page that holds
+	// three days.
+	if budget > 0 {
+		end := to
+		if end <= 0 {
+			end = histNow().Unix()
+		}
+		for _, days := range []int64{1, 4, 12} {
+			floor := end - days*86400
+			floor -= floor % histCoarseSec
+			if floor <= 0 || (from > 0 && floor <= from) {
+				break
+			}
+			if out, whole := historyServePart(step, from, to, budget, floor); !whole {
+				return out
+			} else if out.Oldest == 0 || floor <= out.Oldest {
+				return out
+			}
+		}
+	}
+	out, _ := historyServePart(step, from, to, budget, 0)
+	return out
+}
+
+// historyServePart is historyServe over the rows from floor on (0 for all
+// of them). whole says the page took every bucket there was from floor on:
+// then older rows of the span may still fit it.
+func historyServePart(step int, from, to int64, budget int, floor int64) (out histServed, whole bool) {
+	rows, oldest := historyPointsSince(from, to, step, floor)
 	all := histFold(rows, step)
-	out := histServed{Step: step, Oldest: oldest}
+	out = histServed{Step: step, Oldest: oldest}
 	if len(all) == 0 {
-		return out
+		return out, true
 	}
 	// The span, as indexes into all: [lo, hi).
 	lo, hi := 0, len(all)
@@ -1074,7 +1275,7 @@ func historyServe(step int, from, to int64, budget int) histServed {
 		hi--
 	}
 	if lo >= hi {
-		return out
+		return out, true
 	}
 	// Newest first, until the budget is spent.
 	start := lo
@@ -1102,7 +1303,7 @@ func historyServe(step int, from, to int64, budget int) histServed {
 	out.From = int64(out.Points[0][0].(float64))
 	out.Newest = int64(out.Points[len(out.Points)-1][0].(float64))
 	out.More = start > lo
-	return out
+	return out, start == lo
 }
 
 // histFold: the rows re-bucketed at step. At the archive's own step a row is
