@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -307,7 +308,8 @@ func TestInstallCodeAuthAndMark(t *testing.T) {
 	if len(a) != 32 || a != b {
 		t.Errorf("marks with no install id: %q %q", a, b)
 	}
-	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o600 {
+	// Windows has no such bits: a file there is as private as its folder
+	if fi, err := os.Stat(kept); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("the kept id: %v, %v", fi, err)
 	}
 	// what is kept there and is not an id is not used, and not written over
