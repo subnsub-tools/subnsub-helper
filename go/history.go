@@ -279,9 +279,23 @@ func histRange(lo, hi float64) []histRow {
 	return out
 }
 
+// histFolded is a five-minute bucket as historyServe folded it from lines.
+type histFolded struct {
+	raw   []byte // the folded row, as it is sent
+	n     int    // how many lines it was folded from
+	size  int    // their bytes together
+	names bool   // folded while the programs could be named
+}
+
+// histFoldedMax: a month is 8,640 five-minute buckets at about 300 bytes;
+// past this many the kept ones are let go and made again as they are asked.
+const histFoldedMax = 12000
+
 var hist struct {
 	sync.Mutex
 	loaded bool
+	// folded: the five-minute buckets historyServe has folded from lines.
+	folded map[int64]histFolded
 	// rows: the newest rows, read; packed: the ones before them, as lines.
 	// Every packed row is older than every read one.
 	rows   []histRow
@@ -347,6 +361,7 @@ func histLoad() {
 		return
 	}
 	hist.loaded = true
+	hist.folded = nil
 	hist.fileRows = -1
 	hist.dirty = false
 	hist.sized = false
@@ -1379,6 +1394,33 @@ walk:
 		if from > 0 && at < from {
 			break
 		}
+		// A five-minute bucket whose rows are all lines was folded before,
+		// most likely: it is kept as the line it folded to, with how many
+		// lines it was made of and their size, and is good while those are
+		// what the archive still holds (a trim, a strip or a step of the
+		// clock changes one or the other). Reading one line back instead of
+		// ten and folding them is most of a page's work on a slow machine.
+		keep, keepN, keepSize := step == histCoarseSec && !cur && ri < 0, 0, 0
+		if keep {
+			j := pi
+			for j >= 0 && win(int64(hist.packed[j].start)) == at {
+				keepN++
+				keepSize += len(hist.packed[j].raw)
+				j--
+			}
+			if e, ok := hist.folded[at]; ok && e.n == keepN && e.size == keepSize && e.names == names {
+				if r := (histLine{raw: e.raw}).typed(); r != nil {
+					if budget > 0 && used+len(e.raw)+1 > budget && len(picked) > 0 {
+						out.More = true
+						break walk
+					}
+					used += len(e.raw) + 1
+					pi = j
+					picked = append(picked, r)
+					continue
+				}
+			}
+		}
 		group = group[:0]
 		for {
 			next, ok := peek()
@@ -1393,12 +1435,19 @@ walk:
 			group[i], group[j] = group[j], group[i]
 		}
 		folded := histFold(group, step)
+		keep = keep && len(folded) == 1 && keepN == len(group)
 		for i := len(folded) - 1; i >= 0; i-- {
-			if budget > 0 {
+			if budget > 0 || keep {
 				b, err := json.Marshal(folded[i])
+				if keep && err == nil {
+					if hist.folded == nil || len(hist.folded) >= histFoldedMax {
+						hist.folded = map[int64]histFolded{}
+					}
+					hist.folded[at] = histFolded{raw: b, n: keepN, size: keepSize, names: names}
+				}
 				// A row cannot be split: the first is sent even when it does
 				// not fit, the frame check in the handler is the last word.
-				if err != nil || (used+len(b)+1 > budget && len(picked) > 0) {
+				if budget > 0 && (err != nil || (used+len(b)+1 > budget && len(picked) > 0)) {
 					out.More = true
 					break walk
 				}

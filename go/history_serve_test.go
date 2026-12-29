@@ -55,18 +55,40 @@ func TestHistServeWalkMatchesTheWholeFold(t *testing.T) {
 	hist.packed[10].names = false
 	hist.Unlock()
 	n := 0
-	for _, step := range []int{histBucketSec, histMinuteSec, histCoarseSec} {
-		for _, span := range [][2]int64{{0, 0}, {now - 60*3600, now - 30*3600}, {0, now - 50*3600}, {now - 2*3600, 0}, {now - 71*3600 - 17, now - 70*3600 + 31}, {now + 3600, 0}, {0, 1}, {now - 72*3600 - 600, now - 72*3600 + 900}} {
-			for _, budget := range []int{0, 1, 3 << 10, 40 << 10, 400 << 10} {
-				got, want := mustBytes(historyServe(step, span[0], span[1], budget)), mustBytes(histServeRef(step, span[0], span[1], budget))
-				if !bytes.Equal(got, want) {
-					t.Errorf("step %d span %v budget %d: %d bytes, the whole fold says %d", step, span, budget, len(got), len(want))
+	// Three rounds: the second is answered from the five-minute buckets the
+	// first folded, the third after the oldest lines left, one in the middle
+	// of a bucket was taken out and another lost its names.
+	for round := 0; round < 3; round++ {
+		if round == 1 {
+			hist.Lock()
+			kept := len(hist.folded)
+			hist.Unlock()
+			if kept < 400 {
+				t.Fatalf("%d folded buckets kept after the first round", kept)
+			}
+		}
+		if round == 2 {
+			hist.Lock()
+			hist.packed = append([]histLine(nil), hist.packed[13:]...)
+			hist.packed = append(hist.packed[:500:500], hist.packed[501:]...)
+			if !histLineStrip(&hist.packed[900]) {
+				t.Fatal("no names to strip")
+			}
+			hist.Unlock()
+		}
+		for _, step := range []int{histBucketSec, histMinuteSec, histCoarseSec} {
+			for _, span := range [][2]int64{{0, 0}, {now - 60*3600, now - 30*3600}, {0, now - 50*3600}, {now - 2*3600, 0}, {now - 71*3600 - 17, now - 70*3600 + 31}, {now + 3600, 0}, {0, 1}, {now - 72*3600 - 600, now - 72*3600 + 900}} {
+				for _, budget := range []int{0, 1, 3 << 10, 40 << 10, 400 << 10} {
+					got, want := mustBytes(historyServe(step, span[0], span[1], budget)), mustBytes(histServeRef(step, span[0], span[1], budget))
+					if !bytes.Equal(got, want) {
+						t.Errorf("round %d step %d span %v budget %d: %d bytes, the whole fold says %d", round, step, span, budget, len(got), len(want))
+					}
+					n++
 				}
-				n++
 			}
 		}
 	}
-	if n != 120 {
+	if n != 360 {
 		t.Fatalf("asked %d", n)
 	}
 }

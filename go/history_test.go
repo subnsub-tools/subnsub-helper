@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +33,7 @@ func resetHist(t *testing.T) {
 	t.Helper()
 	clear := func() {
 		hist.Lock()
-		hist.loaded, hist.rows, hist.packed, hist.cur, hist.fileRows, hist.dirty, hist.sized = false, nil, nil, nil, -1, false, false
+		hist.loaded, hist.rows, hist.packed, hist.cur, hist.fileRows, hist.dirty, hist.sized, hist.folded = false, nil, nil, nil, -1, false, false, nil
 		hist.Unlock()
 	}
 	clear()
@@ -484,6 +487,30 @@ func TestHistoryHandlerPages(t *testing.T) {
 			t.Fatalf("%s: %v %s", q, err, rec.Body.String())
 		}
 		return f.Body
+	}
+	// z=1: the same frame, gzipped; without it, as it always was.
+	{
+		rec, zrec := httptest.NewRecorder(), httptest.NewRecorder()
+		h.history(rec, httptest.NewRequest(http.MethodGet, "/v1/history?step=30&to="+strconv.FormatInt(now-600, 10), nil))
+		h.history(zrec, httptest.NewRequest(http.MethodGet, "/v1/history?step=30&z=1&to="+strconv.FormatInt(now-600, 10), nil))
+		if rec.Header().Get("Content-Type") != "application/json" || zrec.Header().Get("Content-Type") != "application/gzip" {
+			t.Fatalf("types %q and %q", rec.Header().Get("Content-Type"), zrec.Header().Get("Content-Type"))
+		}
+		zr, err := gzip.NewReader(zrec.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		un, err := io.ReadAll(zr)
+		// The frames differ only in when they were sent and their ids.
+		var a, b struct {
+			Body json.RawMessage `json:"body"`
+		}
+		if err != nil || json.Unmarshal(un, &a) != nil || json.Unmarshal(rec.Body.Bytes(), &b) != nil || len(a.Body) < 1000 || !bytes.Equal(a.Body, b.Body) {
+			t.Fatalf("gzipped body differs: %v, %d and %d bytes", err, len(a.Body), len(b.Body))
+		}
+		if zrec.Body.Len() != 0 {
+			t.Fatal("bytes after the gzip stream")
+		}
 	}
 	plain := get("")
 	if plain["bucket_sec"].(float64) != histCoarseSec || plain["more"] != false || len(plain["points"].([]any)) != 400*histBucketSec/histCoarseSec {

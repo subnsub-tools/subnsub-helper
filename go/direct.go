@@ -34,6 +34,8 @@ package main
 // does not know is refused by transport.Decode before it is looked at.
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -901,8 +903,22 @@ func (h *directHandler) history(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusInternalServerError, "unavailable")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	// z=1: the reader takes the frame gzipped. A month of rows is numbers
+	// and the same keys over and over, a sixth of its size packed, and the
+	// road to a browser moves about 300 kB a second (measured 2026-12-29: a
+	// month took eight seconds from any machine, fast or slow). Asked for,
+	// never assumed: a page from before this reads the frame as text.
+	if q.Get("z") == "1" {
+		var zb bytes.Buffer
+		zw := gzip.NewWriter(&zb)
+		if _, err := zw.Write(b); err == nil && zw.Close() == nil && zb.Len() < len(b) {
+			w.Header().Set("Content-Type", "application/gzip")
+			w.Write(zb.Bytes())
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
 	w.Write(b)
 }
 
