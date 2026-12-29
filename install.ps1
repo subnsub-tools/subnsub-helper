@@ -1,5 +1,9 @@
 <#
-subnsub-helper installer for Windows.
+subnsub installer for Windows.
+
+The program and its command are subnsub. Its file, its folder
+(~\.config\subnsub-helper) and its scheduled task keep the name they had before
+2026-12-27: scripts go by those.
 
 Windows 10 (1809) or later, x64 or ARM64. Run it in PowerShell:
 
@@ -18,13 +22,13 @@ of five letters and digits:
 
 It stands for a whole line of this kind -- token, keys and switches -- which the
 Dashboard sealed with a key made from the code. The site keeps the sealed line
-for 7 days and cannot read or change it; the helper fetches it and opens it
+for 7 days and cannot read or change it; subnsub fetches it and opens it
 with the code (go/installcode.go), and this script then checks every value as
 it checks one typed out. A switch given beside -Code has the last word.
 
 The dashboard can also run commands on a machine, and that is OFF unless you ask
 for it right here -- add -Console, or turn it on later with
-`subnsub-helper console on`. With it on, this machine runs what you type on the
+`subnsub console on`. With it on, this machine runs what you type on the
 dashboard, as this user, and writes every command to its own log first.
 
 Those commands never pass through the relay: they come only through the
@@ -36,20 +40,20 @@ puts this computer in your network. All three are public keys or one-time
 values; see install.sh, which takes the same three as MON_PUBKEY, MON_PASSKEY
 and MON_JOIN.
 
-And it can update the helper for you, so a new release does not mean logging
+And it can update subnsub for you, so a new release does not mean logging
 into every box. Also off by default: add -RemoteUpdate, or turn it on later with
-`subnsub-helper update on`. -Console implies it -- a console can already run this
+`subnsub update on`. -Console implies it -- a console can already run this
 installer. Nothing is downloaded until you press the button, and what gets
 installed is checked against its published checksum, so the dashboard chooses
-only WHEN. Or let the helper press it: add -AutoUpdate (or
-`subnsub-helper autoupdate on` later) and it looks once an hour and installs a
+only WHEN. Or let subnsub press it: add -AutoUpdate (or
+`subnsub autoupdate on` later) and it looks once an hour and installs a
 newer release by itself. That switch counts only with remote updates on.
 
 A switch given as off (-Console:$false, -RemoteUpdate:$false,
 -AutoUpdate:$false) turns it off on a machine where an earlier install turned
 it on; a switch not given leaves it as it was.
 
-The helper network's SSH: a rule on the Dashboard that lets one of your
+The SUB&SUB network's SSH: a rule on the Dashboard that lets one of your
 computers use SSH here signs it in as this user, in PowerShell (a command
 given with the connection runs in cmd.exe).
 
@@ -250,7 +254,7 @@ if ($Uninstall) {
     if ((Test-Path -LiteralPath $bin) -and (Test-Path -LiteralPath (Join-Path $ConfDir 'agent-id'))) {
         try {
             & $bin unregister $relay
-            if ($LASTEXITCODE -ne 0) { throw "helper returned $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw "subnsub returned $LASTEXITCODE" }
         } catch {
             Say "warning: relay was not notified; removing the local installation anyway"
         }
@@ -315,7 +319,7 @@ if ($Uninstall) {
             Remove-Item -LiteralPath $shim -Force -ErrorAction SilentlyContinue
         }
     }
-    Say "removed $AppName"
+    Say "removed subnsub"
     if ($script:AsFile) { exit 0 }
     return
 }
@@ -373,15 +377,15 @@ function Get-Helper {
             # tried with MON_BASE set (a test host) or from an unstamped copy.
             $fetched = $false
             if (-not $env:MON_BASE -and $Release -notlike 'PLACEHOLDER_*') {
-                Say "downloading $asset $Release from GitHub"
+                Say "downloading subnsub $Release (windows-$goarch) from GitHub"
                 try {
                     Invoke-WebRequest -Uri "$GitHubReleases/download/v$Release/$asset" -OutFile $tmp -UseBasicParsing -TimeoutSec 60
                     $fetched = (Test-Path -LiteralPath $tmp) -and ((Get-Item -LiteralPath $tmp).Length -gt 0)
                 } catch {}
-                if (-not $fetched) { Say "GitHub could not be reached, or has no $asset for $Release; downloading from $($Base -replace '^https://','') instead" }
+                if (-not $fetched) { Say "GitHub could not be reached, or does not have $Release yet; downloading from $($Base -replace '^https://','') instead" }
             }
             if (-not $fetched) {
-                Say "downloading $asset"
+                Say "downloading subnsub (windows-$goarch)"
                 try {
                     Invoke-WebRequest -Uri "$Base/$asset" -OutFile $tmp -UseBasicParsing
                 } catch {
@@ -583,7 +587,28 @@ try {
         Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
         Die "could not replace $bin -- something is still running it"
     }
-    Say "installed $bin"
+    # The command, subnsub: a subnsub.cmd beside the program that runs it, put
+    # here so that it is there for the lines printed below. The program writes
+    # the same one itself where an earlier installer did not (go/name.go), and
+    # -Uninstall knows it by its first line, as this does; one that runs a
+    # program of an older name is written again for this one. A subnsub of
+    # somebody's own is left alone, and the lines below then name the file.
+    $cmd = $bin
+    $shim = Join-Path $BinDir 'subnsub.cmd'
+    $shimMark = '@rem subnsub: runs the program beside this file, installed under its earlier name.'
+    try {
+        $shimText = $shimMark + "`r`n" + '@"%~dp0' + (Split-Path -Leaf $bin) + '" %*' + "`r`n"
+        if (Test-Path -LiteralPath $shim) {
+            $ours = ([System.IO.File]::ReadAllText($shim)).StartsWith($shimMark)
+        } else {
+            $ours = -not (Test-Path -LiteralPath (Join-Path $BinDir 'subnsub.exe'))
+        }
+        if ($ours) {
+            [System.IO.File]::WriteAllText($shim, $shimText)
+            $cmd = $shim
+        }
+    } catch { }
+    Say "installed $cmd"
 } finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     $script:HelperTmp = $null
@@ -675,7 +700,7 @@ Set-Switch 'update' 'RemoteUpdate'
 # beside the update switch -- and said out loud when that one is not on.
 Set-Switch 'autoupdate' 'AutoUpdate'
 if ($AutoUpdate -and -not (Test-Path (Join-Path $ConfDir 'update')) -and -not (Test-Path (Join-Path $ConfDir 'console'))) {
-    Say "note: -AutoUpdate counts only with remote updates on; add -RemoteUpdate, or run '$bin update on'"
+    Say "note: -AutoUpdate counts only with remote updates on; add -RemoteUpdate, or run:  & '$cmd' update on"
 }
 # Until 2026-10-13 a marker file here switched the read-only diagnostics on.
 # The helper no longer reads it, so a leftover is removed.
@@ -803,7 +828,7 @@ foreach ($logon in @('S4U', 'Interactive')) {
             $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType $logon -RunLevel Limited -ErrorAction Stop
             Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $set `
                 -Settings $settings -Principal $principal -Force -ErrorAction Stop `
-                -Description "subnsub-helper - pushes AI coding quota to $Relay" | Out-Null
+                -Description "subnsub - pushes AI coding quota to $Relay" | Out-Null
             $registered = $true
             $whenever = ($logon -eq 'S4U')
             break
@@ -812,9 +837,9 @@ foreach ($logon in @('S4U', 'Interactive')) {
     if ($registered) { break }
 }
 if (-not $registered) {
-    Die "could not register the scheduled task ($why). Run manually:  $bin connect $Relay"
+    Die "could not register the scheduled task ($why). Run manually:  & '$cmd' connect $Relay"
 }
-try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Die "the scheduled task is registered and did not start ($("$_".Trim())). Run manually:  $bin connect $Relay" }
+try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Die "the scheduled task is registered and did not start ($("$_".Trim())). Run manually:  & '$cmd' connect $Relay" }
 Say "started (Get-ScheduledTask $TaskName)"
 if ($whenever) {
     Say "runs:           whether or not you are signed in"
@@ -829,19 +854,19 @@ if ($whenever) {
 
 Say ""
 Say "pushing to $Relay every 30s."
-Say "check locally:  & '$bin'"
+Say "check locally:  & '$cmd'"
 # Stated on every install, not only when it was just switched on: a machine that
 # can be typed at from a web page is something the person standing here should
 # be told about, including when they inherited the setting from whoever
 # installed it last.
 if (Test-Path (Join-Path $ConfDir 'console')) {
     Say "console:        ON - the dashboard can run commands here as $me."
-    Say "                off with:  & '$bin' console off"
+    Say "                off with:  & '$cmd' console off"
 } else {
     # No caveat about a sandbox here, unlike Linux: there is no confinement on
     # this platform for the switch to disagree with, so turning it on later is
     # the whole procedure.
-    Say "console:        off. Turn it on with:  & '$bin' console on"
+    Say "console:        off. Turn it on with:  & '$cmd' console on"
 }
 if (Test-Path (Join-Path $ConfDir 'trusted-keys')) {
     Say "dashboard key:  pinned - the console and the files answer that browser alone,"
@@ -850,11 +875,11 @@ if (Test-Path (Join-Path $ConfDir 'trusted-keys')) {
 if (Test-Path (Join-Path $ConfDir 'console')) {
     Say "update:         ON - implied by the console, which can already run this installer."
 } elseif (Test-Path (Join-Path $ConfDir 'update')) {
-    Say "update:         ON - the dashboard can replace this helper. Nothing downloads"
+    Say "update:         ON - the dashboard can replace subnsub here. Nothing downloads"
     Say "                until you press it, and only a checksummed release will install."
-    Say "                off with:  & '$bin' update off"
+    Say "                off with:  & '$cmd' update off"
 } else {
-    Say "update:         off. Turn it on with:  & '$bin' update on"
+    Say "update:         off. Turn it on with:  & '$cmd' update on"
 }
 Say "log:            $(Join-Path $ConfDir 'log')"
 Say "uninstall:      .\install.ps1 -Uninstall"

@@ -1,5 +1,9 @@
 #!/bin/sh
-# subnsub-helper installer.
+# subnsub installer.
+#
+# The program and its command are subnsub. Its file, its folder
+# (~/.config/subnsub-helper) and its service keep the name they had before
+# 2026-12-27: scripts, and what macOS was told to allow, go by those.
 #
 #   curl -fsSL https://tools.subnsub.com/monitor/install.sh | sh -s -- <TOKEN>
 #
@@ -20,21 +24,21 @@
 #
 # The dashboard can also run commands on a machine, and that is OFF unless you
 # ask for it right here — add --console, or turn it on later with
-# `subnsub-helper console on`. With it on, this machine runs what you type on
+# `subnsub console on`. With it on, this machine runs what you type on
 # the dashboard, as this user, and writes every command to its own log first.
 # Those commands never pass through the relay: they come only through the
 # end-to-end encrypted tunnel (see DIRECT MODE below), and only from a browser
 # whose key this machine has pinned — the install line copied from your
 # account's dashboard carries one.
 #
-# And it can update the helper for you, so a new release does not mean logging
+# And it can update subnsub for you, so a new release does not mean logging
 # into every box. Also off by default: add --remote-update, or turn it on later
-# with `subnsub-helper update on`. --console implies it — a console can
+# with `subnsub update on`. --console implies it — a console can
 # already run this installer. Nothing is downloaded until you press the button,
 # and what gets installed comes from the release bucket and is checked against
 # its published checksum, so the dashboard chooses only WHEN.
 #
-# Or let the helper press it: add --auto-update (or `subnsub-helper autoupdate
+# Or let subnsub press it: add --auto-update (or `subnsub autoupdate
 # on` later) and it looks at the bucket once an hour and installs a newer
 # release by itself. That switch counts only with remote updates on.
 #
@@ -47,22 +51,22 @@
 # changes nothing.
 #
 # The dashboard can also SEARCH this machine's coding-agent sessions — a
-# built-in part of the helper, nothing extra to install. The search runs over
+# built-in part of subnsub, nothing extra to install. The search runs over
 # the console channel, so it reaches this machine only when --console is on;
 # it reads the agents' own transcript files right where they are, and only
 # matching snippets and the pages you open ever leave the machine.
 #
 # And it can keep them, so a machine that is asleep — or gone — still answers.
 # That one is off unless you ask: add --sessions-sync, or turn it on later with
-# `subnsub-helper sessions sync on`. With it on, this machine parses its own
+# `subnsub sessions sync on`. With it on, this machine parses its own
 # transcripts, redacts them, and pushes the message text to YOUR account's
 # archive over the same connection it already uses. It needs no console and
 # implies none; it is the one switch here that sends something out rather than
 # answering a question, which is why it has a switch of its own.
 #
 # DIRECT MODE — no account, no relay, no token. Add --direct and one or more
-# --allow <nodekey:…> (the browser keys shown on the Monitor page), and the
-# helper opens an end-to-end encrypted tunnel that the page reaches through
+# --allow <nodekey:…> (the browser keys shown on the Monitor page), and
+# subnsub opens an end-to-end encrypted tunnel that the page reaches through
 # a DERP relay — Tailscale's public tailcat relay unless you point it at your
 # own with --derpmap <https URL>. Nothing about the machine is stored anywhere
 # but here and in that browser; the page is a static display. Without a
@@ -76,14 +80,14 @@
 #
 # The self-hosted page's line adds --pair <token>: a one-time identity that
 # page made for this machine, so it can find the machine without anybody
-# carrying its address back. The helper waits under that identity, for that
+# carrying its address back. subnsub waits under that identity, for that
 # one browser key, and hands it this machine's own address over the
 # encrypted tunnel; then the pairing is deleted (and after a week regardless).
 # The machine's own key and address are made here as always and never travel
 # in a line. Until the pairing is done, treat the line like a password: whoever
 # runs it first is the machine that page will show.
 #
-# PRIMARY — a line from the Monitor page that names a primary helper adds
+# PRIMARY — a line from the Monitor page that names a main computer adds
 # --primary <token>: four dot-separated fields — the primary's signing key
 # in base64, the tunnel key it dials this machine from, a one-time join key,
 # and the primary's tunnel address. The machine pins the signing key for the
@@ -101,9 +105,9 @@
 # the Monitor page where the console is on. No folder is shared, or read,
 # until one is named: there is no default. Played over the tailnet or the
 # tailcat tunnel only, never through the relay; the files stay here. Run the
-# line again on a machine that already has the helper to switch it on there;
-# --music=off stops sharing and keeps the list. 'subnsub-helper music' shows what is
-# shared and changes it, and WebDAV folders the helper fetches are added from
+# line again on a machine that already has subnsub to switch it on there;
+# --music=off stops sharing and keeps the list. 'subnsub music' shows what is
+# shared and changes it, and WebDAV folders subnsub fetches are added from
 # the Monitor page by a pinned dashboard key, or here with 'music add-webdav'.
 #
 #   curl -fsSL .../install.sh | sh -s -- --direct --allow nodekey:… --music
@@ -120,13 +124,13 @@
 # login — systemd user unit on Linux, LaunchAgent on macOS. No sudo, nothing
 # written outside your home directory.
 #
-# ANDROID is not installed with this line. Run in a Termux session the helper
+# ANDROID is not installed with this line. Run in a Termux session subnsub
 # is an app, and Android lets an app see much less of the machine than Linux
 # does — no CPU percentage, load, disk throughput, network counters, process
 # count or temperature, all refused by the platform's own policy. This script
 # stops on Android and says where to go instead, which is the Dashboard on
-# a computer — it installs the helper on a phone over USB and starts it as the
-# shell user, which reads all of it. A helper installed under Termux earlier
+# a computer — it installs subnsub on a phone over USB and starts it as the
+# shell user, which reads all of it. A subnsub installed under Termux earlier
 # keeps running, and --uninstall still removes it (it is handled before the
 # platform is looked at).
 #
@@ -223,6 +227,22 @@ pid_is() {
         return $?
     fi
     return 0
+}
+
+# The command, as this script tells a person to type it: the subnsub beside the
+# program wherever that is this program, a link to it or (on a Mac that has
+# taken the name, go/name_darwin.go) the file the older name links to; else
+# the program by the name its file has.
+cmd_path() {
+    if command -v readlink >/dev/null 2>&1; then
+        case "$(readlink "$BINDIR/subnsub" 2>/dev/null || true)" in
+          "$NAME"|"$BINDIR/$NAME") printf '%s' "$BINDIR/subnsub"; return ;;
+        esac
+        case "$(readlink "$BINDIR/$NAME" 2>/dev/null || true)" in
+          subnsub|"$BINDIR/subnsub") printf '%s' "$BINDIR/subnsub"; return ;;
+        esac
+    fi
+    printf '%s' "$BINDIR/$NAME"
 }
 
 # Stop a helper nobody is supervising — one started by hand, from a shell.
@@ -516,7 +536,7 @@ uninstall_one() {
             rm -rf "$_conf" || say "warning: some of $_conf could not be removed"
         fi
     fi
-    say "removed $NAME"
+    say "removed subnsub"
 }
 [ "${1:-}" = "--uninstall" ] && uninstall
 
@@ -557,7 +577,7 @@ platform() {
         [ -z "$android" ] || die "Android is not installed with this line.
 On a computer, go to the Dashboard in Chrome or Edge and plug the phone in with USB debugging on.
 Then choose Android in Add a computer and press Connect phone.
-A helper installed under Termux earlier is removed with: sh install.sh --uninstall"
+A subnsub installed under Termux earlier is removed with: sh install.sh --uninstall"
         goos=linux ;;
       Darwin)  goos=darwin  ;;
       FreeBSD) goos=freebsd ;;
@@ -619,7 +639,7 @@ fetch_helper() {
             case "$RELEASE" in
               PLACEHOLDER_*) ;;
               *)
-                say "downloading $asset $RELEASE from GitHub"
+                say "downloading subnsub $RELEASE ($goos-$goarch) from GitHub"
                 _gh="$GITHUB_RELEASES/download/v$RELEASE/$asset"
                 _rc=0
                 if command -v curl >/dev/null 2>&1; then
@@ -630,7 +650,7 @@ fetch_helper() {
                 if [ "$_rc" = 0 ] && [ -s "$tmp" ]; then
                     fetched=yes
                 elif [ "$_rc" = 22 ]; then
-                    say "GitHub has no $asset for $RELEASE yet; downloading from ${BASE#https://} instead"
+                    say "GitHub does not have $RELEASE yet; downloading from ${BASE#https://} instead"
                 else
                     say "GitHub could not be reached; downloading from ${BASE#https://} instead"
                 fi
@@ -638,7 +658,7 @@ fetch_helper() {
             esac
         fi
         if [ -z "$fetched" ]; then
-            say "downloading $asset"
+            say "downloading subnsub ($goos-$goarch)"
             if command -v curl >/dev/null 2>&1; then
                 curl -fsSL "$BASE/$asset" -o "$tmp" || die "download failed: $BASE/$asset"
             else
@@ -833,7 +853,7 @@ ${1#--music-dir=}"; shift ;;
       --sessions-sync) SYNC_ARG=on; shift ;;
       --sessions-sync=on|--sessions-sync=yes|--sessions-sync=1) SYNC_ARG=on; shift ;;
       --sessions-sync=off|--sessions-sync=no|--sessions-sync=0) SYNC_ARG=off; shift ;;
-      --sessions|--sessions=*) die "--sessions is gone: session search is built into the helper now; turning --console on is all a machine needs (--sessions-sync is the archive, which is a different thing)" ;;
+      --sessions|--sessions=*) die "--sessions is gone: session search is built into subnsub now; turning --console on is all a machine needs (--sessions-sync is the archive, which is a different thing)" ;;
       *) die "unexpected argument: $1" ;;
     esac
 done
@@ -877,7 +897,7 @@ if [ ! -d "$conf" ] && [ -d "$HOME/.config/$OLD_NAME" ] && [ ! -L "$HOME/.config
         [ "${_c##*/}" = "$OLD_NAME" ] && _under=yes
         _i=$((_i + 1))
     done
-    [ -z "$_under" ] || die "this machine's helper is still installed as $OLD_NAME, and moving it to $NAME stops the service this shell is running in. Run this line in a terminal on the machine (or over ssh), not in the dashboard's console"
+    [ -z "$_under" ] || die "subnsub is still installed as $OLD_NAME on this machine, and moving it over stops the service this shell is running in. Run this line in a terminal on the machine (or over ssh), not in the dashboard's console"
     # Where nothing below can stop it (FreeBSD's daemon(8), a helper started
     # by hand), the old helper has to be stopped first: its directory is about
     # to move out from under it.
@@ -1109,11 +1129,11 @@ other_helpers() {
 if [ "$SECOND_ARG" != on ]; then
     others=$(other_helpers | sort -u)
     if [ -n "$others" ]; then
-        printf 'error: this machine already runs the helper under another user:\n' >&2
+        printf 'error: this machine already runs subnsub under another user:\n' >&2
         printf '%s\n' "$others" | while IFS="$(printf '\t')" read -r _who _what; do
             printf '         %s  (%s)\n' "$_who" "$_what" >&2
         done
-        die "run this installer as that user (an update needs no reinstall: the dashboard's Update button, or 'subnsub-helper update'), or add --second to knowingly install a second helper here"
+        die "run this installer as that user (an update needs no reinstall: the dashboard's Update button, or 'subnsub update'), or add --second to knowingly install a second one here"
     fi
 fi
 
@@ -1235,7 +1255,7 @@ fetch_helper
 # keeps working.
 legacy_link=""
 if [ -n "$LEGACY" ]; then
-    say "moving this install from $OLD_NAME to $NAME"
+    say "moving this install over from its older name, $OLD_NAME"
     _oldbin=$_ob
     (
         NAME=$OLD_NAME; LABEL=$OLD_LABEL; PROCD_INIT="/etc/init.d/$OLD_NAME"
@@ -1264,10 +1284,22 @@ chmod 0755 "$staged"
 mv -f "$staged" "$BINDIR/$NAME"
 rm -f "$tmp"
 trap - EXIT INT TERM
-say "installed $BINDIR/$NAME"
 if [ -n "$legacy_link" ] && [ ! -e "$legacy_link" ]; then
     ln -s "$NAME" "$legacy_link" 2>/dev/null || true
 fi
+# And the command, subnsub: a link beside the program, put here so that it is
+# there for the lines printed below (the program puts it there itself where an
+# earlier installer did not, go/name.go). The one it put beside a program
+# still called $OLD_NAME is pointed at this one; a subnsub of somebody's own
+# is left alone.
+if command -v readlink >/dev/null 2>&1; then
+    case "$(readlink "$BINDIR/subnsub" 2>/dev/null || true)" in
+      "$OLD_NAME"|"$BINDIR/$OLD_NAME") rm -f "$BINDIR/subnsub" ;;
+    esac
+fi
+[ -e "$BINDIR/subnsub" ] || [ -L "$BINDIR/subnsub" ] || ln -s "$NAME" "$BINDIR/subnsub" 2>/dev/null || true
+CMD=$(cmd_path)
+say "installed $CMD"
 
 # ----------------------------------------------------------------- token file
 # Kept out of the service definition and out of the process arguments, so it
@@ -1404,7 +1436,7 @@ esac
 case "$AUTO_ARG" in
   on)  : > "$conf/autoupdate"; chmod 0600 "$conf/autoupdate"
        if [ "$UPDATE_ARG" != on ] && [ "$CONSOLE_ARG" != on ] && [ ! -f "$conf/update" ] && [ ! -f "$conf/console" ]; then
-           echo "note: --auto-update counts only with remote updates on; add --remote-update, or run 'subnsub-helper update on'" >&2
+           echo "note: --auto-update counts only with remote updates on; add --remote-update, or run '$CMD update on'" >&2
        fi ;;
   off) rm -f "$conf/autoupdate" ;;
 esac
@@ -1575,9 +1607,9 @@ case "$MUSIC_ARG" in
     done <<MUSIC_EOF
 $MUSIC_DIRS
 MUSIC_EOF
-    "$BINDIR/$NAME" music on "$@" >/dev/null || say "warning: music was not switched on; see:  $BINDIR/$NAME music" ;;
+    "$BINDIR/$NAME" music on "$@" >/dev/null || say "warning: music was not switched on; see:  $CMD music" ;;
   off)
-    "$BINDIR/$NAME" music off >/dev/null || say "warning: music could not be switched off; see:  $BINDIR/$NAME music" ;;
+    "$BINDIR/$NAME" music off >/dev/null || say "warning: music could not be switched off; see:  $CMD music" ;;
 esac
 
 # ------------------------------------------------------------- supervision
@@ -1656,8 +1688,8 @@ keeper_start() {
     fi
     {
         printf '#!%s\n' "$ksh"
-        printf '# Generated by the subnsub-helper installer on a machine with no service\n'
-        printf '# manager to start the helper. Do not edit: reinstalling overwrites it.\n'
+        printf '# Generated by the subnsub installer on a machine with no service\n'
+        printf '# manager to start subnsub. Do not edit: reinstalling overwrites it.\n'
         printf 'KEEPER=%s\n' "$(shquote "$keeper")"
         printf 'CONF=%s\n'   "$(shquote "$conf")"
         printf 'BIN=%s\n'    "$(shquote "$BINDIR/$NAME")"
@@ -1799,7 +1831,7 @@ KEEPEREOF
     fi
 
     if [ "$started_by" = procd ]; then
-        say "OpenWrt: the helper runs as a procd service and starts at boot:"
+        say "OpenWrt: subnsub runs as a procd service and starts at boot:"
         say "  $PROCD_INIT  (start | stop | disable)"
         say "  log:  logread -e keeper"
         return 0
@@ -1813,7 +1845,7 @@ KEEPEREOF
     [ -n "$android" ] && return 0
     if ! command -v crontab >/dev/null 2>&1; then
         say "note: no crontab here either, so this does not survive a reboot."
-        say "      Run install.sh again, or start the helper from whatever"
+        say "      Run install.sh again, or start subnsub from whatever"
         say "      starts this machine's other services."
     fi
 }
@@ -1846,7 +1878,7 @@ case "$goos" in
         rm -f "$bootdir/$NAME.new"
         {
             printf '#!%s\n' "$PREFIX/bin/sh"
-            printf '# Generated by the subnsub-helper installer; Termux:Boot runs it at boot.\n'
+            printf '# Generated by the subnsub installer; Termux:Boot runs it at boot.\n'
             printf '# Do not edit: reinstalling overwrites it.\n'
             printf 'termux-wake-lock 2>/dev/null || true\n'
             printf 'nohup %s >>%s 2>&1 </dev/null &\n' \
@@ -1951,7 +1983,7 @@ RestrictSUIDSGID=true"
     fi
     cat > "$unitdir/$NAME.service" <<EOF
 [Unit]
-Description=subnsub-helper — pushes AI coding quota to $RELAY
+Description=subnsub — pushes AI coding quota to $RELAY
 After=network-online.target
 
 [Service]
@@ -2093,13 +2125,15 @@ if [ -e "$conf/first-report" ]; then
     fi
 fi
 
+# Asked again: a Mac's program can have taken the name since (runAppIcon).
+CMD=$(cmd_path)
 say ""
 if [ -n "$TOKEN" ]; then
     say "pushing to $RELAY every 30s."
 else
     say "no relay token: this machine is reachable through the direct tunnel only."
 fi
-say "check locally:  $BINDIR/$NAME"
+say "check locally:  $CMD"
 # Direct mode, stated on every install whichever way it is set, like the
 # grants above: a machine that a browser can reach without any server of ours
 # is something the person standing here should hear about. The address is
@@ -2114,7 +2148,7 @@ if [ -f "$conf/direct" ]; then
     fi
     if [ ! -s "$conf/allowed-clients" ]; then
         say "                no browser is allowed yet, so the tunnel is not running:"
-        say "                  $BINDIR/$NAME allow <nodekey:...>   (the key is on the Monitor page)"
+        say "                  $CMD allow <nodekey:...>   (the key is on the Monitor page)"
     else
         if [ -n "$PAIR_ARG" ]; then
             say "                paired by this line: the machine appears by itself on the Monitor"
@@ -2133,15 +2167,15 @@ if [ -f "$conf/direct" ]; then
             say "                  $(cat "$conf/address")"
             say ""
         else
-            say "                the address is printed by:  $BINDIR/$NAME address"
+            say "                the address is printed by:  $CMD address"
         fi
-        say "                add another browser with:  $BINDIR/$NAME allow <nodekey:...>"
+        say "                add another browser with:  $CMD allow <nodekey:...>"
     fi
     if [ -f "$conf/primary-join" ]; then
         say "                joining the primary this line names: once both machines can"
         say "                reach each other over the tunnel, this one enrolls by itself."
     fi
-    say "                off with:  $BINDIR/$NAME direct off   (then restart)"
+    say "                off with:  $CMD direct off   (then restart)"
 fi
 # Stated on every install, not only when it was just switched on: a machine
 # that can be typed at from a web page is something the person standing here
@@ -2150,13 +2184,13 @@ fi
 if [ -f "$conf/console" ]; then
     say "console:        ON — the dashboard can run commands here as $(id -un),"
     say "                over the encrypted direct tunnel only, never through the relay."
-    say "                off with:  $BINDIR/$NAME console off"
+    say "                off with:  $CMD console off"
 else
     # Deliberately does not say "turn it on and you are done". On Linux the
     # unit written above is sandboxed read-only, and this switch cannot change
     # that — a console turned on afterwards can look but not write until the
     # installer runs again. `console on` says the same thing at the machine.
-    say "console:        off. Turn it on with:  $BINDIR/$NAME console on"
+    say "console:        off. Turn it on with:  $CMD console on"
     case "$goos" in
       linux) say "                (on Linux, re-run this installer with --console for a console that can write)" ;;
     esac
@@ -2167,16 +2201,16 @@ fi
 if [ -f "$conf/console" ]; then
     say "update:         ON — implied by the console, which can already run this installer."
 elif [ -f "$conf/update" ]; then
-    say "update:         ON — the dashboard can replace this helper. Nothing downloads"
+    say "update:         ON — the dashboard can replace subnsub here. Nothing downloads"
     say "                until you press it, and only a checksummed release will install."
-    say "                off with:  $BINDIR/$NAME update off"
+    say "                off with:  $CMD update off"
 else
-    say "update:         off. Turn it on with:  $BINDIR/$NAME update on"
+    say "update:         off. Turn it on with:  $CMD update on"
     case "$goos" in
       linux) say "                (on Linux, re-run this installer with --remote-update — the strict" ;;
     esac
     case "$goos" in
-      linux) say "                 sandbox will not let the helper write its own binary otherwise)" ;;
+      linux) say "                 sandbox will not let subnsub write its own binary otherwise)" ;;
     esac
 fi
 # The read-only one, said out loud like the others. Not a switch: wherever
@@ -2200,7 +2234,7 @@ esac
 # Session search ships inside the helper itself, so the only question is
 # whether the channel it rides is open on this machine.
 if [ -f "$conf/console" ]; then
-    say "sessions:       searchable from the dashboard (built into the helper; console is on)."
+    say "sessions:       searchable from the dashboard (built into subnsub; console is on)."
 fi
 # And the archive, stated on every install whichever way it is set: this is the
 # one switch that sends conversations off the machine, so the person standing
@@ -2209,9 +2243,9 @@ if [ -f "$conf/sessions-sync" ]; then
     say "session archive: ON — this machine's agent conversations are redacted and kept"
     say "                in your account's archive, readable from the dashboard while"
     say "                this machine is offline."
-    say "                off with:  $BINDIR/$NAME sessions sync off"
+    say "                off with:  $CMD sessions sync off"
 else
-    say "session archive: off. Turn it on with:  $BINDIR/$NAME sessions sync on"
+    say "session archive: off. Turn it on with:  $CMD sessions sync on"
 fi
 # Music, said on every install when it is on: what the browsers on the
 # allowlist can play from here is something the person here should know.
@@ -2225,9 +2259,9 @@ case "$mus" in
         printf '%s\n' "$mus" | sed -n 's/^  /                  /p'
     else
         say "                  nothing yet, and nothing is read until a folder is chosen:"
-        say "                  $BINDIR/$NAME music add <folder>, or on the Monitor page"
+        say "                  $CMD music add <folder>, or on the Monitor page"
         say "                  where this machine's console is on"
     fi
-    say "                off with:  $BINDIR/$NAME music off" ;;
+    say "                off with:  $CMD music off" ;;
 esac
 say "uninstall:      sh install.sh --uninstall"

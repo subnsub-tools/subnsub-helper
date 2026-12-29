@@ -105,6 +105,11 @@ try {
     Say 'the task runs the helper'
     $said = & $bin version
     Say "installed version $said"
+    # The command a person is told to type: subnsub, beside the program.
+    $short = Join-Path (Split-Path -Parent $bin) 'subnsub.cmd'
+    if (-not (Test-Path -LiteralPath $short)) { throw "no command at $short" }
+    $shortSaid = & $short version
+    if ("$shortSaid" -ne "$said") { throw "subnsub.cmd says '$shortSaid', the program '$said'" }
 
     # Again, as from a second browser: its key beside the first, and the
     # console switched off because the line said so.
