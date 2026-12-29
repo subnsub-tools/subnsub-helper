@@ -37,6 +37,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -137,6 +138,66 @@ func (l histLine) row() histRow {
 	}
 	return r
 }
+
+// typed is row() read into what the fold wants and nothing wider: numbers
+// and maps of numbers instead of a tree of interfaces, which is most of what
+// reading a line costs (a heap profile on a machine with 913 MB, 2026-12-29:
+// answering pages allocated 4.2 GB in six minutes, nearly all of it here).
+// The fold reads both dresses (histNum, histNumMap, histProcMap); a column
+// that holds a null or is not what it should be is read the old way.
+func (l histLine) typed() histRow {
+	var cols []json.RawMessage
+	if json.Unmarshal(l.raw, &cols) != nil || len(cols) < 7 {
+		return nil
+	}
+	r := make(histRow, len(cols))
+	loose := func(c json.RawMessage) any {
+		var v any
+		if json.Unmarshal(c, &v) != nil {
+			return nil
+		}
+		return v
+	}
+	for i, c := range cols {
+		null := bytes.Contains(c, histNullLit)
+		switch {
+		case i < 7:
+			var f float64
+			if null || json.Unmarshal(c, &f) != nil {
+				r[i] = loose(c)
+			} else {
+				r[i] = f
+			}
+		case i < histProcCol:
+			var m map[string]float64
+			if null || json.Unmarshal(c, &m) != nil {
+				r[i] = loose(c)
+			} else {
+				r[i] = m
+			}
+		case i == histProcCol:
+			var m map[string][]float64
+			if null || json.Unmarshal(c, &m) != nil {
+				r[i] = loose(c)
+				continue
+			}
+			for k, v := range m {
+				if len(v) == 0 {
+					delete(m, k)
+				}
+			}
+			r[i] = m
+		default:
+			r[i] = loose(c)
+		}
+	}
+	if !histRowOK(r) {
+		return nil
+	}
+	return r
+}
+
+var histNullLit = []byte("null")
 
 // histLineOf is a row as a line; false when it cannot be written.
 func histLineOf(r histRow) (histLine, bool) {
@@ -340,6 +401,14 @@ func histLoad() {
 		}
 		hist.fileRows = n
 		histUnpackTail()
+		// Reading a month of lines leaves several times the archive's size
+		// behind, and the runtime keeps it for itself: on a machine with
+		// 913 MB the helper stood at 286 MB instead of about half that
+		// (2026-12-29). Given back once, off this goroutine: it holds the
+		// archive's lock.
+		if len(hist.packed) > 0 {
+			go debug.FreeOSMemory()
+		}
 		return
 	}
 	// No archive of this shape: the five-minute era's array, if it is there,
@@ -1153,13 +1222,6 @@ func historyCoarseClosed(n int) []histRow {
 // 2026-10-16: every page re-folded every row). `oldest` is the archive's
 // oldest bucket at that step, whatever was asked.
 func historyPointsRange(from, to int64, step int) (points []histRow, oldest int64) {
-	return historyPointsSince(from, to, step, 0)
-}
-
-// historyPointsSince is historyPointsRange without the rows that start
-// before floor (0 for none): historyServe asks for the newest part of a long
-// span first, so the lines older than a page reaches are not read back.
-func historyPointsSince(from, to int64, step int, floor int64) (points []histRow, oldest int64) {
 	hist.Lock()
 	defer hist.Unlock()
 	histLoad()
@@ -1177,9 +1239,6 @@ func historyPointsSince(from, to int64, step int, floor int64) (points []histRow
 	if from > 0 {
 		lo = float64(from - from%w)
 	}
-	if float64(floor) > lo {
-		lo = float64(floor)
-	}
 	if to > 0 {
 		hi = float64(to + w)
 	}
@@ -1190,7 +1249,7 @@ func historyPointsSince(from, to int64, step int, floor int64) (points []histRow
 		}
 		points = append(points, r)
 	}
-	if hist.cur != nil && hist.cur.start >= floor && (from <= 0 || hist.cur.start >= from-from%w) && (to <= 0 || hist.cur.start < to+w) {
+	if hist.cur != nil && (from <= 0 || hist.cur.start >= from-from%w) && (to <= 0 || hist.cur.start < to+w) {
 		hist.cur.procs = nil
 		if names {
 			hist.cur.procs = procHistPeek(hist.cur.start)
@@ -1226,84 +1285,139 @@ func histStepOK(step int) bool {
 // frame's limit less what else rides in it — or 0 for no limit. Rows are
 // chosen newest first, so a page always reaches the asked end and `More`
 // tells the reader to come back for the rest.
+//
+// The archive is walked from its newest row back, a bucket at a time, and
+// the walk stops where the page is full: only the lines the page holds are
+// read back. (It used to read a day, four, twelve and then everything, each
+// time from the start, and fold all of it before choosing: a panel coming
+// back after a restart made the helper allocate gigabytes.) The archive's
+// lock is held throughout, so pages are answered one at a time.
 func historyServe(step int, from, to int64, budget int) histServed {
 	if !histStepOK(step) {
 		step = histCoarseSec
 	}
-	// A page with a budget is filled from the newest rows back, so the span
-	// is read in parts, the newest day first and wider while the page still
-	// has room: the lines of a month are not read back for a page that holds
-	// three days.
-	if budget > 0 {
-		end := to
-		if end <= 0 {
-			end = histNow().Unix()
+	hist.Lock()
+	defer hist.Unlock()
+	histLoad()
+	w := int64(step)
+	out := histServed{Step: step}
+	if first, ok := histFirstStart(); ok {
+		out.Oldest = int64(first)
+		out.Oldest -= out.Oldest % w
+	} else if hist.cur != nil {
+		out.Oldest = hist.cur.start - hist.cur.start%w
+	}
+	// A row's bucket at this step; at the archive's own step a row is itself.
+	win := func(start int64) int64 {
+		if step <= histBucketSec {
+			return start
 		}
-		for _, days := range []int64{1, 4, 12} {
-			floor := end - days*86400
-			floor -= floor % histCoarseSec
-			if floor <= 0 || (from > 0 && floor <= from) {
+		return start - start%w
+	}
+	names := procHistAvailable()
+	// The walk: the bucket in progress, the read rows, the lines; newest first.
+	cur, ri, pi := hist.cur != nil, len(hist.rows)-1, len(hist.packed)-1
+	peek := func() (int64, bool) {
+		switch {
+		case cur:
+			return hist.cur.start, true
+		case ri >= 0:
+			return int64(hist.rows[ri][0].(float64)), true
+		case pi >= 0:
+			return int64(hist.packed[pi].start), true
+		}
+		return 0, false
+	}
+	skip := func() {
+		switch {
+		case cur:
+			cur = false
+		case ri >= 0:
+			ri--
+		case pi >= 0:
+			pi--
+		}
+	}
+	take := func() (r histRow) {
+		switch {
+		case cur:
+			hist.cur.procs = nil
+			if names {
+				hist.cur.procs = procHistPeek(hist.cur.start)
+			}
+			r = hist.cur.row()
+			hist.cur.procs = nil
+		case ri >= 0:
+			r = hist.rows[ri]
+		case pi >= 0:
+			if step <= histBucketSec {
+				r = hist.packed[pi].row() // served as it is: every value kept
+			} else {
+				r = hist.packed[pi].typed()
+			}
+		}
+		skip()
+		if !names && len(r) > histProcCol {
+			r = r[:histProcCol:histProcCol]
+		}
+		return r
+	}
+	var picked []histRow // newest first
+	used := 2            // the brackets
+	var group []histRow
+walk:
+	for {
+		start, ok := peek()
+		if !ok {
+			break
+		}
+		at := win(start)
+		if to > 0 && at >= to {
+			skip()
+			continue
+		}
+		if from > 0 && at < from {
+			break
+		}
+		group = group[:0]
+		for {
+			next, ok := peek()
+			if !ok || win(next) != at {
 				break
 			}
-			if out, whole := historyServePart(step, from, to, budget, floor); !whole {
-				return out
-			} else if out.Oldest == 0 || floor <= out.Oldest {
-				return out
+			if r := take(); histRowOK(r) {
+				group = append(group, r)
 			}
 		}
-	}
-	out, _ := historyServePart(step, from, to, budget, 0)
-	return out
-}
-
-// historyServePart is historyServe over the rows from floor on (0 for all
-// of them). whole says the page took every bucket there was from floor on:
-// then older rows of the span may still fit it.
-func historyServePart(step int, from, to int64, budget int, floor int64) (out histServed, whole bool) {
-	rows, oldest := historyPointsSince(from, to, step, floor)
-	all := histFold(rows, step)
-	out = histServed{Step: step, Oldest: oldest}
-	if len(all) == 0 {
-		return out, true
-	}
-	// The span, as indexes into all: [lo, hi).
-	lo, hi := 0, len(all)
-	for lo < hi && (from > 0 && int64(all[lo][0].(float64)) < from) {
-		lo++
-	}
-	for hi > lo && (to > 0 && int64(all[hi-1][0].(float64)) >= to) {
-		hi--
-	}
-	if lo >= hi {
-		return out, true
-	}
-	// Newest first, until the budget is spent.
-	start := lo
-	if budget > 0 {
-		used := 2 // the brackets
-		start = hi
-		for start > lo {
-			b, err := json.Marshal(all[start-1])
-			if err != nil {
-				break
-			}
-			if used+len(b)+1 > budget && start < hi {
-				break
-			}
-			used += len(b) + 1
-			start--
+		for i, j := 0, len(group)-1; i < j; i, j = i+1, j-1 {
+			group[i], group[j] = group[j], group[i]
 		}
-		if start == hi {
-			// Not even one row fits — a row cannot be split; send it anyway,
-			// the frame check in the handler is the last word.
-			start = hi - 1
+		folded := histFold(group, step)
+		for i := len(folded) - 1; i >= 0; i-- {
+			if budget > 0 {
+				b, err := json.Marshal(folded[i])
+				// A row cannot be split: the first is sent even when it does
+				// not fit, the frame check in the handler is the last word.
+				if err != nil || (used+len(b)+1 > budget && len(picked) > 0) {
+					out.More = true
+					break walk
+				}
+				used += len(b) + 1
+			}
+			picked = append(picked, folded[i])
 		}
 	}
-	out.Points = all[start:hi]
+	if len(picked) == 0 {
+		out.More = false
+		return out
+	}
+	out.Points = make([]histRow, len(picked))
+	for i, r := range picked {
+		out.Points[len(picked)-1-i] = r
+	}
 	out.From = int64(out.Points[0][0].(float64))
 	out.Newest = int64(out.Points[len(out.Points)-1][0].(float64))
-	out.More = start > lo
-	return out, start == lo
+	return out
 }
 
 // histFold: the rows re-bucketed at step. At the archive's own step a row is
