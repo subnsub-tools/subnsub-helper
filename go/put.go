@@ -853,6 +853,11 @@ func putStreamEnd() {
 
 // putServe is all a peer's key may ask for: the stream to put here.
 func (h *directHandler) putServe(w http.ResponseWriter, r *http.Request, p putPeer) {
+	if r.URL.Path == putBackPath {
+		// Asked to call the peer's door on the tailnet (put_back.go).
+		h.putBackServe(w, r, p)
+		return
+	}
 	if r.URL.Path != putStreamPath || r.Method != http.MethodGet || !strings.EqualFold(r.Header.Get("Upgrade"), "put") {
 		h.refuse(w, http.StatusForbidden, "not-allowed")
 		return
@@ -1366,6 +1371,26 @@ func putOpen(c net.Conn, r *bufio.Reader, agent string) {
 	pc, reused, err := putClientFor(p)
 	if err != nil {
 		fail("unavailable")
+		return
+	}
+	// A peer with no door on the tailnet that gets to this Mac's door there
+	// is asked to call it, and the stream opens on that call (put_back.go);
+	// tailcat when it does not come.
+	if nc, nr, code, end, err := putBackOpen(pc, p, deadline); err == nil {
+		pc.release()
+		if code != "" {
+			fail(code)
+			return
+		}
+		defer end()
+		putCarry(c, r, nc, nr, p, "tailnet")
+		return
+	}
+	// The wait was long enough for the peer to have been removed or changed:
+	// a client made for it as it was does not carry a stream to it now.
+	if now, ok := putPeerByAgent(agent); !ok || now.node != p.node || now.Addr != p.Addr || now.tnOnly != p.tnOnly {
+		pc.release()
+		fail("unknown-peer")
 		return
 	}
 	first := deadline

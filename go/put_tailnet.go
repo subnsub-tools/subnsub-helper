@@ -429,11 +429,20 @@ func putConnectTailnetAt(p putPeer, self, addr string, tnDeadline time.Time) (ne
 	if err != nil {
 		return nil, nil, "", err
 	}
+	return putTnAsk(sc, nil)
+}
+
+// putTnAsk asks for the stream on a session with the peer, whichever side
+// called (put_back.go), and answers as putConnectTailnet does. nr is the
+// reader that has read from the session so far, or nil.
+func putTnAsk(sc net.Conn, nr *bufio.Reader) (net.Conn, *bufio.Reader, string, error) {
 	if _, err := io.WriteString(sc, "GET "+putStreamPath+" HTTP/1.1\r\nHost: tailnet\r\nUpgrade: put\r\nConnection: Upgrade\r\n\r\n"); err != nil {
 		sc.Close()
 		return nil, nil, "", err
 	}
-	nr := bufio.NewReader(sc)
+	if nr == nil {
+		nr = bufio.NewReader(sc)
+	}
 	if _, err := nr.Peek(1); err != nil {
 		sc.Close()
 		return nil, nil, "", err
@@ -765,6 +774,11 @@ func putServeConn(conn net.Conn, p putPeer, done func()) {
 	if err != nil {
 		done()
 		conn.Close()
+		return
+	}
+	if putBackAsks(method, path, upgrade) {
+		// The peer calls because this Mac asked it to (put_back.go).
+		putBackArrived(conn, br, p, path, done, refuse)
 		return
 	}
 	if path != putStreamPath || method != http.MethodGet || !strings.EqualFold(upgrade, "put") {
