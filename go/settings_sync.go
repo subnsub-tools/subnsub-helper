@@ -2,7 +2,7 @@ package main
 
 // settings_sync.go — out's settings on the primary helper (user 2026-12-15:
 // everything but the API keys is kept in step: on the helper where there is
-// one, with the account where there is none, and with both where both are).
+// one, with the account where there is none).
 //
 // out on each Mac keeps what it is set to — the personal dictionary, the
 // styles, the settings that are not this Mac's own — as entries, each with
@@ -20,7 +20,7 @@ package main
 // all of it, and sends all of its own.
 //
 // The site keeps the same for an account, by the same rule
-// (functions/api/out/settings.js), and out asks both.
+// (functions/api/out/settings.js); out asks one of the two, until 0.2.246 both.
 //
 // File (in the 0700 config dir, on the primary): out-settings.json. It is
 // removed when the primary role ends: every Mac has all of it and brings it
