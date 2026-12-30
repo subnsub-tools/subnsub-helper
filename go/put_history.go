@@ -4,15 +4,15 @@ package main
 //
 // out on this Mac keeps a connection or two waiting at put.sock
 // ({"op":"history"}, put.go). When the page asks (the files command
-// put-history: the console's grant, to an allowlisted browser, over the
-// tunnel alone), the newest of them is asked for one page,
+// put-history: to an allowlisted browser, over the tunnel alone, whether the
+// console is on or not: user 2026-12-30), the newest of them is asked for one page,
 // {"ask":"history","before":...,"beforeId":...,"max":...}, and out answers it as
 // one line, {"entries":[...],"more":bool}, newest first, then closes it and
 // leaves another. The entries are out's History (dictations) and, among
 // them, what was copied on that Mac (out's clipboard history, kind "copy").
-// out shows them only where its owner has turned on Show on the Dashboard
-// there; with it off, out answers {"off":true}, and the page is told so
-// (out-off) and given nothing. The helper keeps nothing: each ask reads out's list as it is
+// An out from before 2026-12-30 has a switch for it, Show on the Dashboard;
+// with that off it answers {"off":true}, and the page is told so (out-off)
+// and given nothing. The helper keeps nothing: each ask reads out's list as it is
 // at that moment. It checks what out sent, and holds the page to what one
 // result frame carries even where out did not.
 //

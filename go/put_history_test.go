@@ -272,18 +272,19 @@ func TestPutHistoryWhyNot(t *testing.T) {
 	}
 }
 
-// The page reaches out's History only where the console is on.
-func TestPutHistoryConsoleGate(t *testing.T) {
+// The page reaches out's History with the console off too, and nothing else of
+// the files commands.
+func TestPutHistoryWithoutConsole(t *testing.T) {
 	needsPutSocket(t)
 	f := putHistoryFixture(t)
 	fakeOutHistory(t, `{"entries":[]}`)
 	waitHistoryParked(t, 1)
 	t.Setenv("MON_CONSOLE", "0")
-	if r, _ := historyCommand(t, f, "{}"); r.Error != "console-off" {
+	if r, _ := historyCommand(t, f, "{}"); r.Error != "" || r.Code != 0 {
 		t.Fatalf("console off: %+v", r)
 	}
-	if putHistoryWaiting() != 1 {
-		t.Fatal("out was asked with the console off")
+	if r := f.command(t, "files", "list", "{}"); r.Error != "console-off" {
+		t.Fatalf("a folder's list with the console off: %+v", r)
 	}
 }
 

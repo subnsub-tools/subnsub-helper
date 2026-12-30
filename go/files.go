@@ -1122,7 +1122,8 @@ func runFilesCommand(c consoleCmd, peer key.NodePublic, hasPeer bool, signer ed2
 		res.Error = "unpinned"
 		return res
 	}
-	if !consoleEnabled() {
+	// out's History is not the console's to hold back (put_history.go).
+	if c.Target != "put-history" && !consoleEnabled() {
 		res.Error = "console-off"
 		return res
 	}

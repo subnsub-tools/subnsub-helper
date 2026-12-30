@@ -1047,6 +1047,11 @@ func directCapsFor(r *http.Request) []string {
 					if !hostOff() {
 						caps = append(caps, transport.CapHost)
 					}
+					// out's History on this Mac (put_history.go), where
+					// out is: always, the console on or off.
+					if putHere() {
+						caps = append(caps, transport.CapPutHistory)
+					}
 				}
 				// The primary pair (primary.go, delegate.go): this machine
 				// coordinates, or accepts a coordinator's signature for
@@ -1091,11 +1096,6 @@ func directCapsFor(r *http.Request) []string {
 					// (access.go), on a Mac.
 					if accessOn {
 						caps = append(caps, transport.CapAccess)
-					}
-					// out's History on this Mac (put_history.go), where
-					// out is.
-					if putSupported && putHere() {
-						caps = append(caps, transport.CapPutHistory)
 					}
 					// The primary's copy of out's History
 					// (history_archive.go): this helper keeps it

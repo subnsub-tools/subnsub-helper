@@ -302,7 +302,7 @@ const (
 	// member host-key (main package, host.go).
 	CapHost = "host"
 	// CapPutHistory: the Clipboard tab may read out's History on this Mac
-	// (main package, put_history.go) — the console's grant, as Files is.
+	// (main package, put_history.go), the console on or off.
 	CapPutHistory = "put-history"
 	// CapHistoryArchive: this machine is the primary and keeps a copy of
 	// out's History; the Clipboard tab may read a record's recording and
