@@ -419,13 +419,15 @@ func TestAISpendReadsOpenRouter(t *testing.T) {
 		switch what {
 		case "credits":
 			return 200, `{"data":{"total_credits":10,"total_usage":4.181}}`, nil
+		case "key":
+			return 200, `{"data":{"label":"sk-or-v1-abc...xyz","free_model_daily_requests":{"used":0,"limit":1000,"remaining":1000}}}`, nil
 		case "keys":
 			if v.Get("include_disabled") != "true" {
 				t.Errorf("asked for %s", s.query)
 			}
 			switch v.Get("offset") {
 			case "0":
-				return 200, `{"data":[{"usage_daily":0.25,"usage_monthly":9},{"usage_daily":0}]}`, nil
+				return 200, `{"data":[{"name":"","label":"sk-or-v1-abc...xyz","usage_daily":0.25,"usage_monthly":0.4,"limit":null,"disabled":true},{"name":"out","usage_daily":0,"usage_weekly":0.12345,"usage_monthly":2,"usage":9,"limit":0,"limit_remaining":0,"limit_reset":"monthly","created_at":"2026-11-01T00:00:00Z","last_used_at":"2026-11-02T00:00:00Z","expires_at":null}]}`, nil
 			case "2":
 				return 200, `{"data":[{"usage_daily":0.05}]}`, nil
 			}
@@ -433,20 +435,44 @@ func TestAISpendReadsOpenRouter(t *testing.T) {
 		}
 		return 200, `{"data":[
 			{"date":"2026-10-31","model":"qwen/a","usage":7},
-			{"date":"2026-11-02","model":"qwen/a","usage":1.5,"byok_usage_inference":3},
+			{"date":"2026-11-02","model":"qwen/a","usage":1.5,"byok_usage_inference":3,"byok_requests":2,"requests":4,"prompt_tokens":100,"completion_tokens":20,"reasoning_tokens":5,"cached_tokens":60,"provider_name":"Alibaba"},
 			{"date":"2026-11-02 00:00:00","model":"stepfun/b","usage":0.5},
 			{"date":"2026-11-17","model":"qwen/a","usage":0.6},
-			{"date":"2026-11-18","model":"qwen/a","usage":0.3},
+			{"date":"2026-11-18","model":"qwen/a","usage":0.3,"requests":99,"provider_name":"Tomorrow"},
 			{"date":"soon","model":"qwen/a","usage":50},
-			{"date":"2026-11-03","model":"free/c","usage":0}]}`, nil
+			{"date":"2026-11-03","model":"free/c","usage":0,"requests":7,"provider_name":"Alibaba"}]}`, nil
 	})
 	key := map[string]string{"p": "openrouter", "token": useORT}
 	r := useRead(t, "ai", key, cloudQuery{Op: "summary"})
 	if r["total"] != 2.9 || r["balance"] != 5.82 || r["provider"] != "openrouter" || r["month"] != 11.0 || cloudKeyLine(t, r["rows"]) != `[{"amount":2.1,"name":"qwen/a"},{"amount":0.5,"name":"stepfun/b"}]` {
 		t.Errorf("%v", r)
 	}
-	if d := r["daily"].([]any); len(d) != 30 || d[1] != 2.0 || d[16] != 0.6 || d[17] != 0.3 || len(f.all()) != 5 {
+	if d := r["daily"].([]any); len(d) != 30 || d[1] != 2.0 || d[16] != 0.6 || d[17] != 0.3 || len(f.all()) != 6 {
 		t.Errorf("%v after %d calls", d, len(f.all()))
+	}
+	// the rest of what it says: today's rows are in none of it, a model that cost nothing is, a limit of nothing is one, and
+	// a key without a name goes by its masked form
+	more := jObj(r["more"])
+	for k, want := range map[string]string{
+		"models": `[{"amount":2.1,"by":["Alibaba"],"hit":60,"in":100,"name":"qwen/a","out":20,"own":3,"ownReq":2,"req":4,"think":5},{"amount":0.5,"name":"stepfun/b"},{"amount":0,"by":["Alibaba"],"name":"free/c","req":7}]`,
+		"hosts":  `[{"amount":1.5,"hit":60,"in":100,"name":"Alibaba","out":20,"own":3,"ownReq":2,"req":11,"think":5}]`,
+		"keys":   `[{"all":9,"last":1793577600,"left":0,"limit":0,"made":1793491200,"month":2,"name":"out","off":false,"reset":"monthly","today":0,"week":0.1235},{"all":0,"month":0.4,"name":"sk-or-v1-abc...xyz","off":true,"today":0.25,"week":0},{"all":0,"month":0,"name":"","off":false,"today":0.05,"week":0}]`,
+		"free":   `{"limit":1000,"used":0}`,
+	} {
+		if got := cloudKeyLine(t, more[k]); got != want {
+			t.Errorf("%s: %s", k, got)
+		}
+	}
+	sum := 0.0
+	for _, m := range jArr(more["models"]) {
+		v, _ := jNum(jObj(m)["req"])
+		sum += v
+	}
+	if a, n := jObj(more["sum"]), jObj(more["n"]); sum == 0 || a["req"] != sum || n["models"] != float64(len(jArr(more["models"]))) || n["keys"] != float64(len(jArr(more["keys"]))) {
+		t.Errorf("all together: %v, %v", a, n)
+	}
+	if q := jArr(more["req"]); len(q) != 30 || q[1] != 4.0 || q[2] != 7.0 || q[17] != 0.0 || more["paid"] != 10.0 || more["used"] != 4.18 || more["today"] != 0.3 {
+		t.Errorf("%v", more)
 	}
 	for _, c := range []struct {
 		what   string
@@ -458,9 +484,11 @@ func TestAISpendReadsOpenRouter(t *testing.T) {
 			t.Errorf("%s %d: %v", c.what, c.status, r)
 		}
 	}
-	no = map[string]int{"credits": 403}
+	no = map[string]int{"credits": 403, "key": 403}
 	r = useRead(t, "ai", key, cloudQuery{Op: "summary"})
-	if _, told := r["balance"]; r["total"] != 2.9 || told {
+	_, paid := jObj(r["more"])["paid"]
+	_, free := jObj(r["more"])["free"]
+	if _, told := r["balance"]; r["total"] != 2.9 || told || paid || free {
 		t.Errorf("with no balance: %v", r)
 	}
 }

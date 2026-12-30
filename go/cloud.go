@@ -25,7 +25,9 @@ package main
                           machine's list may ask, where a dashboard key is
                           pinned; the answer is the provider's, in the shape
                           the site's endpoints gave (until 2026-12-14), so
-                          the cards draw it as they did.
+                          the cards draw it as they did. With raw, every
+                          field the provider answered with in its place
+                          (cloud_raw.go).
      command cloud-key    { op: add, p, name, f, keep? } a key kept (one of
                           the same account replaces it; with keep, only where
                           none or this very key is), { op: rm, id, mark? }
@@ -147,6 +149,9 @@ type cloudQuery struct {
 	// (cloudKeyMark): an account's id stays when its key is replaced, and
 	// what the new one reads is not the old one's. Empty: not said.
 	Mark string `json:"mark,omitempty"`
+	// Raw: what the provider answered the reading with, field by field, in
+	// place of what the card is told (cloud_raw.go).
+	Raw bool `json:"raw,omitempty"`
 	// Changes: what a change does, a set at a time, in order. The Firewalls
 	// card applies all it has staged with one press, and one passkey
 	// answers for all of them.
@@ -317,8 +322,9 @@ func cloudKeysView() map[string]any {
 	// marks: a key's mark may be named, in a reading and to forget it, and
 	// keep is known. free: nothing this helper asks a provider for is
 	// charged for (cloud_free.go); one that does not say so is not asked for
-	// what AWS has. openrouter: AI spend takes OpenRouter's key too.
-	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "free": true, "openrouter": true}
+	// what AWS has. openrouter: AI spend takes OpenRouter's key too. raw: a
+	// reading may be asked for all the provider answers it with.
+	return map[string]any{"ok": true, "keys": list, "providers": ps, "marks": true, "free": true, "openrouter": true, "raw": true}
 }
 
 // cloudName: a key's name as the page gave it (a profile's, in Oracle
@@ -465,6 +471,9 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 	defer func() { <-cloudSlots }()
 	c, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	if q.Raw {
+		return cloudRawOf(c, prov, k, q, now)
+	}
 	return cloudPlainZero(prov.Read(c, k, q))
 }
 
@@ -731,8 +740,11 @@ func cloudOkBy(q string, ok cloudOkAs) bool {
 
 // cloudHTTP is the client every provider's request goes out on: it follows
 // no redirect (a 3xx is a refusal like any other answer that is not 2xx).
+// Its transport is Go's own, but that it can keep what comes back for a
+// reading that wants all of it (cloud_raw.go).
 var cloudHTTP = &http.Client{
-	Timeout: 20 * time.Second,
+	Transport: cloudTap{},
+	Timeout:   20 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},

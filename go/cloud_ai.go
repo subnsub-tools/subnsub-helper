@@ -23,8 +23,11 @@ package main
    endpoint for the last thirty whole UTC days, so all of this month but
    today; GET /v1/keys, whose usage_daily is what each key has used since
    midnight UTC: today; GET /v1/credits, what was paid in and what was used:
-   the balance, at which it stops. What is paid to another provider with its
-   own key (byok) is that provider's bill, and is not counted. */
+   the balance, at which it stops; GET /v1/key, this key's own answer, for the
+   free models' requests of the day. What is paid to another provider with its
+   own key (byok) is that provider's bill, and is not counted: it is told
+   apart (own). All four are free to ask. Beside the month's figures goes
+   more: every key, every model and every provider of one that was asked. */
 
 import (
 	"context"
@@ -302,45 +305,159 @@ func aiRouterGet(ctx context.Context, token, what string) (any, map[string]any) 
 	return nil, cloudFail(code)
 }
 
-// aiRouterToday: what every key has used since midnight UTC, those turned
-// off since among them. They come a page at a time, and how many to a page
-// is not said: the last page is the empty one.
-func aiRouterToday(ctx context.Context, token string) (float64, map[string]any) {
-	sum, seen := 0.0, 0
+// aiRouterKeys: every key, those turned off among them. They come a page at
+// a time, and how many to a page is not said: the last page is the empty one.
+func aiRouterKeys(ctx context.Context, token string) ([]any, map[string]any) {
+	all := []any{}
 	for i := 0; i < aiPages; i++ {
-		data, fail := aiRouterGet(ctx, token, "keys?include_disabled=true&offset="+strconv.Itoa(seen))
+		data, fail := aiRouterGet(ctx, token, "keys?include_disabled=true&offset="+strconv.Itoa(len(all)))
 		if fail != nil {
-			return 0, fail
+			return nil, fail
 		}
 		list, ok := data.([]any)
 		if !ok {
-			return 0, cloudFail("refused")
+			return nil, cloudFail("refused")
 		}
 		if len(list) == 0 {
-			return sum, nil
+			return all, nil
 		}
-		for _, k := range list {
-			sum += jsAmount(jObj(k)["usage_daily"])
-		}
-		seen += len(list)
+		all = append(all, list...)
 	}
-	return 0, cloudFail("incomplete")
+	return nil, cloudFail("incomplete")
+}
+
+// aiR4: dollars to a hundredth of a cent, which is what one model or one key
+// comes to in a day.
+func aiR4(v float64) float64 { return jsRound(v*10000) / 10000 }
+
+// aiUse: what was asked of one model, or of one provider of models.
+type aiUse struct {
+	name                          string
+	cost, own                     float64
+	req, in, out, think, hit, byo float64
+	at                            map[string]bool
+}
+
+func (u *aiUse) add(r map[string]any) {
+	u.cost += jsAmount(r["usage"])
+	u.own += jsAmount(r["byok_usage_inference"])
+	u.req += jsAmount(r["requests"])
+	u.byo += jsAmount(r["byok_requests"])
+	u.in += jsAmount(r["prompt_tokens"])
+	u.out += jsAmount(r["completion_tokens"])
+	u.think += jsAmount(r["reasoning_tokens"])
+	u.hit += jsAmount(r["cached_tokens"])
+}
+
+// aiUses: uses under names. told: the dearest first, then the most asked,
+// at most a hundred, each with its figures that are not nothing.
+type aiUses map[string]*aiUse
+
+func (b aiUses) of(name string) *aiUse {
+	if b[name] == nil {
+		b[name] = &aiUse{name: name, at: map[string]bool{}}
+	}
+	return b[name]
+}
+
+func (b aiUses) told() []any {
+	l := make([]*aiUse, 0, len(b))
+	for _, u := range b {
+		l = append(l, u)
+	}
+	sort.Slice(l, func(i, j int) bool {
+		if l[i].cost != l[j].cost {
+			return l[i].cost > l[j].cost
+		}
+		if l[i].req != l[j].req {
+			return l[i].req > l[j].req
+		}
+		return l[i].name < l[j].name
+	})
+	out := []any{}
+	for _, u := range l[:min(100, len(l))] {
+		m := map[string]any{"name": u.name, "amount": aiR4(u.cost)}
+		for k, v := range map[string]float64{"req": u.req, "in": u.in, "out": u.out, "think": u.think, "hit": u.hit, "own": aiR4(u.own), "ownReq": u.byo} {
+			if v > 0 {
+				m[k] = v
+			}
+		}
+		if len(u.at) > 0 {
+			by := make([]string, 0, len(u.at))
+			for n := range u.at {
+				by = append(by, n)
+			}
+			sort.Strings(by)
+			m["by"] = by[:min(12, len(by))]
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// sum: all of them together, those past the hundred told too.
+func (b aiUses) sum() map[string]any {
+	t := aiUse{}
+	for _, u := range b {
+		t.req, t.in, t.out, t.think, t.hit, t.own = t.req+u.req, t.in+u.in, t.out+u.out, t.think+u.think, t.hit+u.hit, t.own+u.own
+	}
+	return map[string]any{"req": t.req, "in": t.in, "out": t.out, "think": t.think, "hit": t.hit, "own": aiR4(t.own)}
+}
+
+// aiRouterKey: one key as the card tells it: its name (the masked key where
+// it has none), what it has used, what it may use, and until when. Never the
+// key: the answer has only its ends, and not even those are passed on where
+// there is a name.
+func aiRouterKey(v any) map[string]any {
+	k := jObj(v)
+	name := jsText(k["name"], 60)
+	if name == "" {
+		name = jsText(k["label"], 60)
+	}
+	m := map[string]any{
+		"name": name, "off": jsTrue(k["disabled"]),
+		"today": aiR4(jsAmount(k["usage_daily"])), "week": aiR4(jsAmount(k["usage_weekly"])),
+		"month": aiR4(jsAmount(k["usage_monthly"])), "all": aiR4(jsAmount(k["usage"])),
+	}
+	if own := aiR4(jsAmount(k["byok_usage_monthly"])); own > 0 {
+		m["own"] = own
+	}
+	// a limit of nothing is a limit; none at all is null
+	if n, ok := jNum(k["limit"]); ok {
+		m["limit"] = cloudR2(n)
+		if left, ok := jNum(k["limit_remaining"]); ok {
+			m["left"] = cloudR2(left)
+		}
+		if every := jsText(k["limit_reset"], 12); every != "" {
+			m["reset"] = every
+		}
+	}
+	for to, from := range map[string]string{"made": "created_at", "last": "last_used_at", "ends": "expires_at"} {
+		if t := cfSecs(k[from]); t != nil {
+			m[to] = t
+		}
+	}
+	return m
 }
 
 func aiRouter(ctx context.Context, token string, now time.Time) map[string]any {
 	start, days, year, month := aiMonth(now)
-	var past, paid any
-	var today float64
+	var past, paid, own any
+	var keys []any
 	var pastFail, todayFail map[string]any
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		today, todayFail = aiRouterToday(ctx, token)
+		keys, todayFail = aiRouterKeys(ctx, token)
 	}()
 	go func() {
 		defer wg.Done()
 		paid, _ = aiRouterGet(ctx, token, "credits")
+	}()
+	go func() {
+		defer wg.Done()
+		own, _ = aiRouterGet(ctx, token, "key")
 	}()
 	past, pastFail = aiRouterGet(ctx, token, "activity")
 	wg.Wait()
@@ -356,8 +473,17 @@ func aiRouter(ctx context.Context, token string, now time.Time) map[string]any {
 		return cloudFail("refused")
 	}
 	by := aiBy{sum: map[string]float64{}}
-	daily := make([]float64, days)
+	models, hosts := aiUses{}, aiUses{}
+	daily, asked := make([]float64, days), make([]float64, days)
 	at := now.UTC().Day() - 1
+	today, told := 0.0, []any{}
+	for _, k := range keys {
+		today += jsAmount(jObj(k)["usage_daily"])
+		told = append(told, aiRouterKey(k))
+	}
+	sort.SliceStable(told, func(i, j int) bool {
+		return jObj(told[i])["month"].(float64) > jObj(told[j])["month"].(float64)
+	})
 	total := today
 	daily[at] = today
 	for _, v := range rows {
@@ -376,6 +502,16 @@ func aiRouter(ctx context.Context, token string, now time.Time) map[string]any {
 		if i >= at {
 			continue
 		}
+		// what cost nothing is still what was asked
+		if model := jsText(r["model"], 60); model != "" {
+			u, host := models.of(model), jsText(r["provider_name"], 40)
+			u.add(r)
+			if host != "" {
+				u.at[host] = true
+				hosts.of(host).add(r)
+			}
+		}
+		asked[i] += jsAmount(r["requests"])
 		c := jsAmount(r["usage"])
 		if !(c > 0) {
 			continue
@@ -393,11 +529,25 @@ func aiRouter(ctx context.Context, token string, now time.Time) map[string]any {
 		// told by model
 		"total": cloudR2(total), "daily": daily, "rows": by.list(cloudR2, false),
 	}
+	// the rest of what it says, for the card's details (the owner, 2026-12-30:
+	// all an API gives has to be viewable in the Dashboard)
+	more := map[string]any{"models": models.told(), "hosts": hosts.told(), "req": asked, "keys": told[:min(100, len(told))], "today": aiR4(today),
+		// every model together, and how many of each there are, told or not
+		"sum": models.sum(), "n": map[string]any{"models": len(models), "hosts": len(hosts), "keys": len(told)}}
+	if free := jObj(jObj(own)["free_model_daily_requests"]); free != nil {
+		used, okUsed := jNum(free["used"])
+		most, okMost := jNum(free["limit"])
+		if okUsed && okMost {
+			more["free"] = map[string]any{"used": used, "limit": most}
+		}
+	}
+	out["more"] = more
 	c := jObj(paid)
 	in, okIn := jNum(c["total_credits"])
 	used, okUsed := jNum(c["total_usage"])
 	if okIn && okUsed {
 		out["balance"] = cloudR2(in - used)
+		more["paid"], more["used"] = cloudR2(in), cloudR2(used)
 	}
 	return out
 }
