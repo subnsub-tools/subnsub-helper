@@ -402,6 +402,31 @@ func TestAISpendAddsAMonthUp(t *testing.T) {
 	}
 }
 
+// One model of OpenAI's comes as several items: a row is the model, added up
+// before it is rounded, and of is its items, those of less than a cent too;
+// an item with no model beside it is a row under its own name; long names
+// alike but for their end stay apart.
+func TestAISpendTellsOpenAIByModel(t *testing.T) {
+	long := "ft:gpt-4.1-2025-04-14:" + strings.Repeat("x", 50)
+	withREST(t, func(s restSeen) (int, string, map[string]string) {
+		return 200, `{"data":[{"start_time":1793577600,"results":[
+			{"amount":{"value":2.28518},"line_item":"fast mode | gpt-6.3-astra, cache writes","model":"gpt-6.3-astra"},
+			{"amount":{"value":0.590398},"line_item":"fast mode | gpt-6.3-astra, cached input","model":"gpt-6.3-astra"},
+			{"amount":{"value":0.114225},"line_item":"gpt-transcribe","model":"gpt-transcribe"},
+			{"amount":{"value":0.000384},"line_item":"fast mode | gpt-6.3-astra, input","model":"gpt-6.3-astra"},
+			{"amount":{"value":0.03},"line_item":"` + long + `a, input","model":"` + long + `a"},
+			{"amount":{"value":0.02},"line_item":"` + long + `a, output","model":"` + long + `a"},
+			{"amount":{"value":0.01},"line_item":"` + long + `b","model":"` + long + `b"},
+			{"amount":{"value":0.05},"line_item":"web search","model":null}]},
+			{"start_time":1793664000,"results":[{"amount":{"value":0.378480},"line_item":"fast mode | gpt-6.3-astra, output","model":"gpt-6.3-astra"}]}],"has_more":false}`, nil
+	})
+	r := useRead(t, "ai", map[string]string{"p": "openai", "token": useOAI}, cloudQuery{Op: "summary"})
+	want := `[{"amount":3.25,"name":"gpt-6.3-astra","of":[{"amount":2.2852,"name":"fast mode | gpt-6.3-astra, cache writes"},{"amount":0.5904,"name":"fast mode | gpt-6.3-astra, cached input"},{"amount":0.3785,"name":"fast mode | gpt-6.3-astra, output"},{"amount":0.0004,"name":"fast mode | gpt-6.3-astra, input"}]},{"amount":0.11,"name":"gpt-transcribe"},{"amount":0.05,"name":"` + long + `a","of":[{"amount":0.03,"name":"` + long + `a, input"},{"amount":0.02,"name":"` + long + `a, output"}]},{"amount":0.05,"name":"web search"},{"amount":0.01,"name":"` + long + `b"}]`
+	if got := cloudKeyLine(t, r["rows"]); r["total"] != 3.48 || got != want {
+		t.Errorf("%v: %s", r["total"], got)
+	}
+}
+
 // OpenRouter's month is its days before today by model, and today from its
 // keys; a day told in both is counted once. Without either there is no
 // month; without the balance there is one, and no balance.

@@ -17,7 +17,9 @@ package main
 
    OpenAI: GET /v1/organization/costs, the cost buckets a day each by line
    item; how it wants a list in the query is tried both ways, then without
-   grouping (the total alone).
+   grouping (the total alone). It bills one model as several items (input,
+   cached input, cache writes, output) and names the model beside each: a
+   row is a model, and of is the items it is made of.
 
    OpenRouter (user 2026-12-23): GET /v1/activity, a row a day, model and
    endpoint for the last thirty whole UTC days, so all of this month but
@@ -235,6 +237,7 @@ func aiOpenAI(ctx context.Context, token string, now time.Time) map[string]any {
 	start, days, year, month := aiMonth(now)
 	forms := []string{"&group_by=line_item", "&group_by[]=line_item", ""}
 	by := aiBy{sum: map[string]float64{}}
+	items := map[string]*aiBy{}
 	daily := make([]float64, days)
 	total, form, page, pages := 0.0, 0, "", 0
 	for {
@@ -268,7 +271,18 @@ func aiOpenAI(ctx context.Context, token string, now time.Time) map[string]any {
 					continue
 				}
 				total += c
-				by.add(jsText(jObj(x)["line_item"], 60), c)
+				// long enough for a fine-tuned model's name and the kind of
+				// charge after it: two cut to the same words would be one
+				item := jsText(jObj(x)["line_item"], 200)
+				name := jsText(jObj(x)["model"], 200)
+				if name == "" {
+					name = item
+				}
+				by.add(name, c)
+				if items[name] == nil {
+					items[name] = &aiBy{sum: map[string]float64{}}
+				}
+				items[name].add(item, c)
 				if at >= 0 && at < days {
 					daily[at] += c
 				}
@@ -285,9 +299,18 @@ func aiOpenAI(ctx context.Context, token string, now time.Time) map[string]any {
 	for i := range daily {
 		daily[i] = cloudR2(daily[i])
 	}
+	rows := by.list(cloudR2, false)
+	for _, r := range rows {
+		m := jObj(r)
+		// one item under the row's own name says nothing more; one of less
+		// than a cent is told too, so that they come to the row
+		if l := items[jStr(m["name"])]; len(l.names) > 1 || l.names[0] != m["name"] {
+			m["of"] = l.list(aiR4, false)
+		}
+	}
 	return map[string]any{
 		"ok": true, "provider": "openai", "captured_at": now.Unix(), "year": year, "month": month,
-		"total": cloudR2(total), "daily": daily, "rows": by.list(cloudR2, false),
+		"total": cloudR2(total), "daily": daily, "rows": rows,
 	}
 }
 
