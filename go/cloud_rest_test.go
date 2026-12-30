@@ -91,14 +91,11 @@ func restPEM(t *testing.T, k any) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }
 
-// The keys of the six providers are checked as the site checked them, and
+// The keys of these providers are checked as the site checked them, and
 // only their public names are read back.
 func TestRESTKeysAreCheckedAsTheSiteChecked(t *testing.T) {
 	tokens := map[string][2]string{
 		"vul": {"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyz0123456789"},
-		"hz":  {strings.Repeat("aB3", 21) + "x", strings.Repeat("a", 63)},
-		"dgo": {"dop_v1_" + strings.Repeat("0f", 32), "dop_v1_" + strings.Repeat("0F", 32)},
-		"lin": {strings.Repeat("0f", 32), strings.Repeat("0g", 32)},
 	}
 	for p, tk := range tokens {
 		prov := cloudProviders[p]
@@ -144,8 +141,8 @@ func TestRESTKeysAreCheckedAsTheSiteChecked(t *testing.T) {
 
 // A token goes to its provider's own host alone, never across a redirect.
 func TestRESTTokensGoToTheirOwnHostAlone(t *testing.T) {
-	hosts := map[string]string{"vul": "api.vultr.com", "hz": "api.hetzner.cloud", "dgo": "api.digitalocean.com", "lin": "api.linode.com"}
-	tokens := map[string]string{"vul": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "hz": strings.Repeat("aB3", 21) + "x", "dgo": "dop_v1_" + strings.Repeat("0f", 32), "lin": strings.Repeat("0f", 32)}
+	hosts := map[string]string{"vul": "api.vultr.com"}
+	tokens := map[string]string{"vul": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
 	for p, host := range hosts {
 		f := withREST(t, func(s restSeen) (int, string, map[string]string) {
 			return 401, `{"error":"unauthorized"}`, nil

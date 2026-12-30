@@ -40,7 +40,7 @@ func TestCloudFreeRequestsStopAtATenth(t *testing.T) {
 	if !cloudFreeTake("aws", 99_990) || !cloudFreeTake("aws", 10) || cloudFreeTake("aws", 1) {
 		t.Fatal("the last of them")
 	}
-	if !cloudFreeTake("az", 1) || !cloudFreeTake("hz", 1<<40) {
+	if !cloudFreeTake("az", 1) || !cloudFreeTake("vul", 1<<40) {
 		t.Fatal("another provider's were used up with them")
 	}
 	again := func() { cloudFree.path = "" }

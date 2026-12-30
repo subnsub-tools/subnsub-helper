@@ -2,10 +2,10 @@ package main
 
 // ── what the providers of phase three share ──
 //
-// DigitalOcean, Vultr, Linode and Hetzner each take a bearer token and
-// answer JSON (cloud_dgo.go, cloud_vul.go, cloud_lin.go, cloud_hz.go);
-// Google Cloud and Azure buy a bearer token with the key first
-// (cloud_gcp.go, cloud_az.go). Each is a port of the site's library of the
+// Vultr takes a bearer token and answers JSON (cloud_vul.go); Google Cloud
+// and Azure buy a bearer token with the key first (cloud_gcp.go,
+// cloud_az.go). DigitalOcean, Linode and Hetzner were served beside them
+// until 2026-12-30. Each is a port of the site's library of the
 // same provider (functions/_lib/<provider>.js until 2026-12-14), answering
 // in the same shapes: what tells one refusal from another is each
 // provider's own, and stays in its file. What they share is here: one
@@ -27,6 +27,11 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+)
+
+const (
+	cloudHourMS = 3600000
+	cloudDayMS  = 86400000
 )
 
 // restCallMS: one request, as the libraries' CALL_TIMEOUT_MS; restLongMS:
@@ -186,37 +191,6 @@ func jsEncOf(s string) string { e, _ := jsEnc(s); return e }
 // jsIsNum: a number that is finite (typeof v === "number"), JSON's numbers.
 func jsIsNum(v any) bool { _, ok := jNum(v); return ok }
 
-// jsNumOrText: a number, or a string parseFloat finds a finite number at
-// the start of (hetzner.js and linode.js num).
-func jsNumOrText(v any) bool {
-	if jsIsNum(v) {
-		return true
-	}
-	s, ok := v.(string)
-	if !ok {
-		return false
-	}
-	m := jsFloatRe.FindString(strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }))
-	if m == "" {
-		return false
-	}
-	f, err := strconv.ParseFloat(m, 64)
-	return err == nil && !math.IsInf(f, 0)
-}
-
-// jsID: String(v) of an ID that is a number or a string, "" for anything
-// else.
-func jsID(v any) string {
-	switch v.(type) {
-	case string:
-		return v.(string)
-	}
-	if jsIsNum(v) {
-		return jsStringOf(v)
-	}
-	return ""
-}
-
 // jsTrue: what JavaScript takes as true, an object or a list among it.
 func jsTrue(v any) bool { return alTruthy(v) }
 
@@ -266,8 +240,7 @@ func cloudSig(proto string, from, to any, src string) string {
 	return proto + "|" + strconv.Itoa(f) + "-" + strconv.Itoa(t) + "|" + src
 }
 
-// cloudRef4in6: an address block as hetzner.js and linode.js wrote it: as
-// cloudCIDR, and an IPv6 one may end in an IPv4 address (::ffff:192.0.2.1),
+// cloudCIDR46: an address block as cloudCIDR writes it, and an IPv6 one may end in an IPv4 address (::ffff:192.0.2.1),
 // which is two groups.
 var (
 	cloud4in6Re  = regexp.MustCompile(`^([0-9a-f:.]+)(?:/(\d{1,3}))?$`)
@@ -574,3 +547,53 @@ func jsLen(s string) int {
 	}
 	return n
 }
+
+var (
+	jsDecRe = regexp.MustCompile(`^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$`)
+	jsHexRe = regexp.MustCompile(`^0[xX][0-9a-fA-F]+$|^0[oO][0-7]+$|^0[bB][01]+$`)
+)
+
+// jsNumber: Number(s) of a string, and whether it is a finite number.
+func jsNumber(s string) (float64, bool) {
+	t := jsTrim(s)
+	if t == "" {
+		return 0, true
+	}
+	if jsDecRe.MatchString(t) {
+		f, err := strconv.ParseFloat(t, 64)
+		if err != nil && !strings.Contains(err.Error(), "range") {
+			return 0, false
+		}
+		return f, !math.IsInf(f, 0)
+	}
+	if jsHexRe.MatchString(t) {
+		base := map[byte]int{'x': 16, 'X': 16, 'o': 8, 'O': 8, 'b': 2, 'B': 2}[t[1]]
+		f := 0.0
+		for _, c := range t[2:] {
+			d, _ := strconv.ParseInt(string(c), 16, 8)
+			f = f*float64(base) + float64(d)
+		}
+		return f, !math.IsInf(f, 0)
+	}
+	return 0, false
+}
+
+// cloudSlice16: s.slice(0, n) as JavaScript counts characters (one past
+// U+FFFF is two), never half of one.
+func cloudSlice16(s string, n int) string {
+	units := 0
+	for i, r := range s {
+		w := 1
+		if r > 0xffff {
+			w = 2
+		}
+		if units+w > n {
+			return s[:i]
+		}
+		units += w
+	}
+	return s
+}
+
+// cloudISOs: a moment in seconds as ISO 8601 writes it, in UTC.
+func cloudISOs(sec int64) string { return time.Unix(sec, 0).UTC().Format("2006-01-02T15:04:05Z") }
