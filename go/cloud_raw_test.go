@@ -289,3 +289,49 @@ func TestCloudRawOfAProvider(t *testing.T) {
 		t.Errorf("%s", b)
 	}
 }
+
+// A text that is JSON itself is told field by field, and what is secret in
+// it is hidden there as anywhere; one that only looks like it stays a text.
+func TestCloudRawReadsJSONInText(t *testing.T) {
+	inner := `[{"at":1,"avg":2.5},{"at":2,"clientSecret":"hush-hush-hush"}]`
+	wrap := func(s string, n int) string {
+		for ; n > 0; n-- {
+			b, _ := json.Marshal(map[string]string{"in": s})
+			s = string(b)
+		}
+		return s
+	}
+	b, _ := json.Marshal(map[string]any{
+		"points": inner, "password": `{"a":"hush-hush-hush"}`, "none": "[]", "addr": "[::]:22", "id": "{not json}", "after": `{"a":1} {"b":2}`,
+		"list": []string{`{"x":1}`, "plain"}, "more": wrap(`{"deep":"end"}`, 1),
+		"far": wrap(`{"password":"hush-hush-hush"}`, 3), "steep": strings.Repeat(`{"a":`, 70) + `{"password":"hush-hush-hush"}` + strings.Repeat("}", 70),
+		"long": `{"password":"hush-hush-hush","b":"` + strings.Repeat("x", cloudRawInnerMax) + `"}`, "link": `{"https://example.com/?sig=hush-hush-hush":1}`,
+		"own":      `{"extendedMetadata":{"nested":{"key":"hush-hush-hush","value":"b"}}}`,
+		"metadata": map[string]any{"mine": []any{"hush-hush-hush", `{"y":"hush-hush-hush"}`, map[string]string{"z": "hush-hush-hush"}}},
+	})
+	f := &cloudRawFlat{w: &cloudRaw{}}
+	f.walk(cloudRawRead(b), "", false)
+	got := map[string]string{}
+	for _, r := range f.rows {
+		v := r.val
+		if r.hid {
+			v = "?"
+		}
+		got[r.path] = v
+		if strings.Contains(r.path+r.val, "hush") {
+			t.Errorf("told: %s %s", r.path, r.val)
+		}
+	}
+	for k, v := range map[string]string{
+		"points[0].at": "1", "points[0].avg": "2.5", "points[1].at": "2", "points[1].clientSecret": "?", "password": "?", "addr": "[::]:22",
+		"id": "{not json}", "after": `{"a":1} {"b":2}`, "list[0].x": "1", "list[1]": "plain", "more.in.deep": "end", "metadata.mine[0]": "?",
+		"far.in.in.in": "?", "steep": "?", "long": "?", "link.…": "?",
+	} {
+		if got[k] != v {
+			t.Errorf("%s: %q, not %q", k, got[k], v)
+		}
+	}
+	if _, ok := got["none"]; ok {
+		t.Error("an empty list is told")
+	}
+}

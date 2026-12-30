@@ -50,6 +50,11 @@ const (
 	cloudRawItems = 1000
 	// cloudRawText: a value's length, in characters.
 	cloudRawText = 300
+	// cloudRawDeep: JSON written as text inside JSON written as text, and so
+	// on, is read this far down.
+	cloudRawDeep = 3
+	// cloudRawInnerMax: the longest of such texts read.
+	cloudRawInnerMax = 1 << 20
 )
 
 var (
@@ -61,6 +66,8 @@ var (
 	cloudRawPageRe = regexp.MustCompile(`^(?:next|prev|previous|last|first|continuation)(?:page)?(?:token|marker|cursor)$|^(?:page)?(?:marker|cursor)$|^pagetoken$`)
 	// a link that opens by what is in it
 	cloudRawSignedRe = regexp.MustCompile(`(?i)[?&](?:sig|signature|token|x-amz-signature|x-goog-signature|x-amz-security-token)=`)
+	// one of the items of Google Cloud's metadata
+	cloudRawItemRe = regexp.MustCompile(`(?i)metadata\.items\[\d+\]$`)
 	// a name kept as one field, and its value as another beside it
 	cloudRawPairs = map[string]string{"key": "value", "name": "value", "tagkey": "tagvalue", "headername": "headervalue"}
 )
@@ -345,6 +352,30 @@ func cloudRawJSON(dec *json.Decoder, deep int) (*cloudRawNode, bool) {
 	return &cloudRawNode{leaf: true}, true
 }
 
+// cloudRawWrapped: s may be a list or a thing with fields, written as JSON.
+func cloudRawWrapped(s string) bool {
+	s = strings.TrimSpace(s)
+	return len(s) > 1 && (s[0] == '{' && s[len(s)-1] == '}' || s[0] == '[' && s[len(s)-1] == ']')
+}
+
+// cloudRawInner: a text that is itself JSON (Alibaba Cloud's Datapoints), as
+// a tree: what it holds is told, and hidden, field by field. is: it is JSON;
+// with no tree, too long or too deep to be read here.
+func cloudRawInner(s string) (n *cloudRawNode, is bool) {
+	if !json.Valid([]byte(s)) {
+		return nil, false
+	}
+	if len(s) > cloudRawInnerMax {
+		return nil, true
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	if n, ok := cloudRawJSON(dec, 0); ok {
+		return n, true
+	}
+	return nil, true
+}
+
 // cloudRawXML: an element whose children all go by one name that is only a
 // list's (EC2's item, the Query APIs' member) is the list itself; children
 // of one name among others are a list of that name.
@@ -391,15 +422,21 @@ type cloudRawFlat struct {
 	w          *cloudRaw
 	rows       []cloudRawRow
 	left, size int
+	// in: how many texts that are JSON themselves this is inside of
+	in int
+}
+
+// shut: s holds what is not told, wherever it stands: a key kept here, a link
+// that opens by what is in it, a private key.
+func (f *cloudRawFlat) shut(s string) bool {
+	return f.w.holds(s) || cloudRawSignedRe.MatchString(s) || strings.Contains(s, "PRIVATE KEY-----")
 }
 
 func (f *cloudRawFlat) put(path, val string, hid bool) {
 	if val == "" && !hid {
 		return
 	}
-	if !hid && (f.w.holds(val) || cloudRawSignedRe.MatchString(val) || strings.Contains(val, "PRIVATE KEY-----")) {
-		hid = true
-	}
+	hid = hid || f.shut(val)
 	if hid {
 		val = ""
 	}
@@ -417,13 +454,26 @@ func (f *cloudRawFlat) put(path, val string, hid bool) {
 // values are its owner's own to tell.
 func (f *cloudRawFlat) walk(n *cloudRawNode, path string, meta bool) {
 	if n.leaf {
+		if !meta && cloudRawWrapped(n.val) {
+			if in, is := cloudRawInner(n.val); is {
+				if in == nil || f.in >= cloudRawDeep {
+					// what it holds was not looked at name by name
+					f.put(path, "", true)
+					return
+				}
+				f.in++
+				f.walk(in, path, false)
+				f.in--
+				return
+			}
+		}
 		f.put(path, n.val, false)
 		return
 	}
 	if n.list {
 		plain := true
 		for _, k := range n.kids {
-			plain = plain && k.leaf
+			plain = plain && k.leaf && (meta || !cloudRawWrapped(k.val))
 		}
 		if plain {
 			vals := []string{}
@@ -438,6 +488,12 @@ func (f *cloudRawFlat) walk(n *cloudRawNode, path string, meta bool) {
 		for i, k := range n.kids {
 			if i >= cloudRawItems {
 				f.left += cloudRawCount(k)
+				continue
+			}
+			if meta && k.leaf {
+				if k.val != "" {
+					f.put(path+"["+strconv.Itoa(i)+"]", "", true)
+				}
 				continue
 			}
 			f.walk(k, path+"["+strconv.Itoa(i)+"]", meta)
@@ -462,12 +518,17 @@ func (f *cloudRawFlat) walk(n *cloudRawNode, path string, meta bool) {
 		if cloudRawPageRe.MatchString(l) {
 			continue
 		}
+		if f.shut(k.name) {
+			// a map whose names are such themselves
+			f.put(strings.TrimPrefix(path+".…", "."), "", true)
+			continue
+		}
 		at := k.name
 		if path != "" {
 			at = path + "." + k.name
 		}
 		in := meta || ((l == "metadata" || l == "extendedmetadata") && !metric)
-		secret := cloudRawSecretRe.MatchString(l) || pair[l] || (ext && l == "settings") || (in && k.leaf && !cloudRawMetaTold(l, has))
+		secret := cloudRawSecretRe.MatchString(l) || pair[l] || (ext && l == "settings") || (in && k.leaf && !cloudRawMetaTold(l, path, has))
 		if secret {
 			if cloudRawCount(k) > 0 {
 				f.put(at, "", true)
@@ -482,11 +543,11 @@ func (f *cloudRawFlat) walk(n *cloudRawNode, path string, meta bool) {
 // a value there anything, so a name is told only where the provider's own
 // form has it: the names of Google Cloud's items, that list's own two fields,
 // and the public keys that may sign in (Oracle Cloud's).
-func cloudRawMetaTold(l string, has map[string]string) bool {
+func cloudRawMetaTold(l, path string, has map[string]string) bool {
 	switch l {
 	case "key":
 		_, ok := has["value"]
-		return ok
+		return ok && cloudRawItemRe.MatchString(path)
 	case "kind", "fingerprint":
 		return has["kind"] == "compute#metadata"
 	case "sshauthorizedkeys":

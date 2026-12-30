@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -201,6 +202,8 @@ type alyX struct {
 	region string
 	now    time.Time
 	wait   time.Duration
+	// far: the region's CloudMonitor did not answer (metrics)
+	far atomic.Bool
 }
 
 func alyAt(ctx context.Context, k alyKey, region string, now time.Time) *alyX {
@@ -272,7 +275,12 @@ func (x *alyX) call(host, version, action string, params map[string]string, ms t
 		return alyR{fail: cloudFail("unreachable")}
 	}
 	var j any
-	if raw, err := io.ReadAll(io.LimitReader(res.Body, awsBodyMax+1)); err == nil && len(raw) <= awsBodyMax {
+	raw, err := io.ReadAll(io.LimitReader(res.Body, awsBodyMax+1))
+	if err != nil {
+		// it began and did not come to its end
+		return alyR{fail: cloudFail("unreachable")}
+	}
+	if len(raw) <= awsBodyMax {
 		j = alyJSON(raw)
 	}
 	m, isMap := j.(map[string]any)
@@ -313,6 +321,29 @@ func (x *alyX) calm(host, version, action string, params map[string]string, sas 
 	}
 	cloudPause(x.ctx, x.wait)
 	return x.call(host, version, action, params, alyCallMS, sas)
+}
+
+// alyMetricsFar: CloudMonitor's host in Singapore answers for every region
+// (2026-12-30: 480 hours of a Shanghai instance, the same from both), and is
+// asked where a region's own does not answer: the mainland's often do not
+// answer a network abroad.
+const (
+	alyMetricsFar  = "metrics.ap-southeast-1.aliyuncs.com"
+	alyMetricsNear = 5 * time.Second
+)
+
+// metrics: one reading of CloudMonitor. Once the region's own host has not
+// answered, the rest of what this operation asks goes to the other.
+func (x *alyX) metrics(params map[string]string) alyR {
+	near := "metrics." + x.region + ".aliyuncs.com"
+	if near != alyMetricsFar && !x.far.Load() {
+		r := x.call(near, "2019-01-01", "DescribeMetricList", params, alyMetricsNear, false)
+		if r.fail == nil || r.fail["error"] != "unreachable" || x.ctx.Err() != nil {
+			return r
+		}
+		x.far.Store(true)
+	}
+	return x.call(alyMetricsFar, "2019-01-01", "DescribeMetricList", params, alyCallMS, false)
 }
 
 func (x *alyX) ecs(action string, params map[string]string) alyR {
@@ -822,7 +853,11 @@ func alyTraffic(x *alyX, list []alyIns) (map[string][]any, map[string]any) {
 			if token != "" {
 				p["NextToken"] = token
 			}
-			r := x.calm("metrics."+x.region+".aliyuncs.com", "2019-01-01", "DescribeMetricList", p, false)
+			r := x.metrics(p)
+			if r.fail != nil && r.fail["error"] == "rate-limited" {
+				cloudPause(x.ctx, x.wait)
+				r = x.metrics(p)
+			}
 			if r.fail != nil {
 				if len(pts) == 0 {
 					mu.Lock()
@@ -1473,13 +1508,14 @@ func alyLastDay(x *alyX, id string, vpc bool, from int64) (map[string]any, strin
 			name = m.classic
 		}
 		// asked once, not again when throttled: six of these after the
-		// instance's three reads stay within twelve requests
-		r := x.call("metrics."+x.region+".aliyuncs.com", "2019-01-01", "DescribeMetricList", map[string]string{
+		// instance's three reads stay within twelve requests, unless the
+		// region's own host does not answer
+		r := x.metrics(map[string]string{
 			"Namespace": "acs_ecs_dashboard", "MetricName": name, "Period": "3600",
 			// the interval is open at its start: from a second before the
 			// first hour, so that hour is in
 			"StartTime": strconv.FormatInt(from*1000-1000, 10), "EndTime": strconv.FormatInt(now, 10), "Dimensions": alyDims(id), "Length": "1000",
-		}, alyCallMS, false)
+		})
 		mu.Lock()
 		defer mu.Unlock()
 		if r.fail != nil {

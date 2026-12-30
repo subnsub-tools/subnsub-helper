@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -411,5 +412,69 @@ func TestAlibabaCloudFromAbroad(t *testing.T) {
 	}
 	if alyRefusal("InvalidAccessKeyId.NotFound", 404, false) != "bad-key" {
 		t.Error("a key that is not known")
+	}
+}
+
+// A region's CloudMonitor out of reach: Singapore's is asked for the same,
+// and the region's own not again in that reading. A refusal is an answer.
+func TestAlibabaCloudMetricsWhereTheRegionsHostIsOutOfReach(t *testing.T) {
+	passkeyHome(t)
+	var mu sync.Mutex
+	asked := []string{}
+	var refuse, stall atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stall.Load() && strings.HasPrefix(r.URL.Path, "/near") {
+			// it begins, and does not come to its end
+			w.Header().Set("Content-Length", "100")
+			w.Write([]byte(`{"Success":`))
+			return
+		}
+		if refuse.Load() {
+			w.WriteHeader(403)
+			w.Write([]byte(`{"Code":"Forbidden.RAM"}`))
+			return
+		}
+		w.Write([]byte(`{"Success":true,"Datapoints":"[]"}`))
+	}))
+	t.Cleanup(srv.Close)
+	was := alyURL
+	alyURL = func(host, pq string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, host)
+		if strings.Contains(host, "cn-shanghai") {
+			if stall.Load() {
+				return srv.URL + "/near" + pq
+			}
+			return "http://127.0.0.1:1" + pq
+		}
+		return srv.URL + pq
+	}
+	t.Cleanup(func() { alyURL = was })
+	k := alyKey{"LTAI" + strings.Repeat("x", 16), strings.Repeat("y", 30)}
+	x := alyAt(context.Background(), k, "cn-shanghai", time.Now())
+	for i := 0; i < 2; i++ {
+		if r := x.metrics(map[string]string{"MetricName": "CPUUtilization"}); r.fail != nil || r.data["Datapoints"] != "[]" {
+			t.Fatalf("not read: %v", r)
+		}
+	}
+	if got := strings.Join(asked, " "); got != "metrics.cn-shanghai.aliyuncs.com metrics.ap-southeast-1.aliyuncs.com metrics.ap-southeast-1.aliyuncs.com" {
+		t.Errorf("asked %s", got)
+	}
+	asked = nil
+	stall.Store(true)
+	if r := alyAt(context.Background(), k, "cn-shanghai", time.Now()).metrics(nil); r.fail != nil || len(asked) != 2 {
+		t.Errorf("an answer cut off: %v, asked %v", r, asked)
+	}
+	stop, cancel := context.WithCancel(context.Background())
+	cancel()
+	asked = nil
+	if r := alyAt(stop, k, "cn-shanghai", time.Now()).metrics(nil); r.fail == nil || len(asked) != 1 {
+		t.Errorf("given up on: %v, asked %v", r, asked)
+	}
+	asked = nil
+	refuse.Store(true)
+	if r := alyAt(context.Background(), k, "cn-hongkong", time.Now()).metrics(nil); r.fail == nil || len(asked) != 1 {
+		t.Errorf("a refusal: %v, asked %v", r, asked)
 	}
 }
