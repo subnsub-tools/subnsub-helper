@@ -895,3 +895,92 @@ func TestHistoryArchiveFilesCommand(t *testing.T) {
 		t.Fatalf("a bad id: %+v", res)
 	}
 }
+
+// A Mac whose clock is ahead (the date set forward) clears: nothing made
+// after the clear is covered, here or by its saying so again.
+func TestHistoryArchiveClearFromAClockAhead(t *testing.T) {
+	at, ok, memo := harchClearTime(4600, 4600, 1000, nil)
+	if !ok || at != 1000 || len(memo) != 1 {
+		t.Fatalf("a clear made now on a Mac an hour ahead: %v %v %v", at, ok, memo)
+	}
+	if _, ok, memo = harchClearTime(4600, 4700, 1100, memo); ok || len(memo) != 1 {
+		t.Fatalf("said again: %v %v", ok, memo)
+	}
+	if _, ok, _ = harchClearTime(4600, 0, 5000, memo); ok {
+		t.Fatal("said again with no clock, once its time has come")
+	}
+	if at, ok, _ = harchClearTime(4600, 5001, 5000, memo); !ok || at != 4600 {
+		t.Fatalf("from a Mac whose clock is like this one: %v %v", at, ok)
+	}
+	if at, ok, m := harchClearTime(900, 1001, 1000, nil); !ok || at != 900 || len(m) != 0 {
+		t.Fatalf("a clear from a clock like this one: %v %v %v", at, ok, m)
+	}
+	if at, ok, m := harchClearTime(900, 100, 1000, nil); !ok || at != 900 || len(m) != 0 {
+		t.Fatalf("a clear from a clock behind: %v %v %v", at, ok, m)
+	}
+	if at, ok, _ := harchClearTime(4600, 8200, 4600, nil); !ok || at != 1000 {
+		t.Fatalf("a clear heard an hour late: %v %v", at, ok)
+	}
+	if at, ok, m := harchClearTime(4600, 0, 1000, nil); !ok || at != 1000 || len(m) != 1 {
+		t.Fatalf("a clear ahead with no clock said: %v %v %v", at, ok, m)
+	}
+
+	f := newPrimaryFixture(t)
+	hostReset(t)
+	f.primaryOn(t)
+	now := func() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+	num := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	began := now()
+	if _, code := harchPutRecord(t, harchA, harchRecord("copy", began-100, began-100, false, "before", []harchPart{})); code != "" {
+		t.Fatalf("put: %q", code)
+	}
+	ahead := began + 86400
+	clear := url.Values{"what": {"copies"}, "at": {num(ahead)}, "now": {num(ahead)}}
+	if a, _ := harchDo(t, http.MethodPost, harchClearPath, clear, nil); a.code != "" {
+		t.Fatalf("clear: %q", a.code)
+	}
+	harchState.Lock()
+	cleared, _, kept := harchState.cleared.Copies, harchState.cleared.Voice, harchState.items[harchA] != nil
+	harchState.Unlock()
+	if cleared < began-1 || cleared > now() || kept {
+		t.Fatalf("cleared up to %v (now %v), the copy from before kept: %v", cleared, now(), kept)
+	}
+	made := now() + 1
+	if _, code := harchPutRecord(t, harchB, harchRecord("copy", made, made, false, "after", []harchPart{})); code != "" {
+		t.Fatalf("a copy made after the clear: %q", code)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	for _, q := range []url.Values{clear, {"what": {"copies"}, "at": {num(ahead)}}} {
+		if a, _ := harchDo(t, http.MethodPost, harchClearPath, q, nil); a.code != "" {
+			t.Fatalf("clear again: %q", a.code)
+		}
+	}
+	harchState.Lock()
+	again, kept := harchState.cleared.Copies, harchState.items[harchB] != nil
+	harchState.Unlock()
+	if again != cleared || !kept {
+		t.Fatalf("said again: cleared up to %v, was %v; the copy made since kept: %v", again, cleared, kept)
+	}
+	// It is remembered over a start, and the list says the times alone.
+	var saved harchCleared
+	if err := readJSONFile(filepath.Join(harchDir(), harchClearedName), &saved); err != nil || len(saved.Adjusted) != 1 || saved.Copies != cleared {
+		t.Fatalf("as saved: %+v %v", saved, err)
+	}
+	_, out := harchDo(t, http.MethodGet, harchListPath, url.Values{}, nil)
+	var listed struct {
+		Cleared map[string]float64 `json:"cleared"`
+	}
+	if json.Unmarshal(out, &listed) != nil || len(listed.Cleared) != 2 || listed.Cleared["copies"] != cleared {
+		t.Fatalf("the list: %s", out)
+	}
+	// A Mac from before this, which says no clock.
+	if a, _ := harchDo(t, http.MethodPost, harchClearPath, url.Values{"what": {"voice"}, "at": {num(ahead + 7)}}, nil); a.code != "" {
+		t.Fatalf("clear with no clock: %q", a.code)
+	}
+	harchState.Lock()
+	voice := harchState.cleared.Voice
+	harchState.Unlock()
+	if voice < began || voice > now() {
+		t.Fatalf("voice records cleared up to %v, now %v", voice, now())
+	}
+}

@@ -1164,6 +1164,9 @@ type putAsk struct {
 	N    int     `json:"n,omitempty"`
 	What string  `json:"what,omitempty"`
 	At   float64 `json:"at,omitempty"`
+	// Now: out's clock as it asks for a clear, by which one that is ahead
+	// is told (harchClearTime).
+	Now float64 `json:"now,omitempty"`
 	// shelf-list (shelf_list.go): when the item put was last locked or
 	// unlocked; On: locked, What: what for.
 	LockAt int64 `json:"lockAt,omitempty"`

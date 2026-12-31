@@ -168,6 +168,55 @@ type harchMeta struct {
 type harchCleared struct {
 	Voice  float64 `json:"voice"`
 	Copies float64 `json:"copies"`
+	// Adjusted: clear times that came from a clock ahead of this one, each
+	// with what it was taken as (harchClearTime), the latest last.
+	Adjusted [][2]float64 `json:"adjusted,omitempty"`
+}
+
+const (
+	// Two clocks this close are one.
+	harchClockSlack = 5.0
+	// So many clear times brought back are remembered.
+	harchAdjustedMax = 64
+)
+
+// harchClearTime: a clear time as a Mac says it, in this machine's clock.
+// Records are told from cleared ones by when they last changed, so a clear
+// from a Mac whose clock is ahead (the date set forward) reached past now:
+// until 2026-12-31 every record made until that time came was answered
+// "gone", and out removed it on every Mac. It never reaches past now here,
+// and where the Mac says what its clock shows (theirNow, 0 for none), the
+// time is brought back by as much as that clock is ahead. memo: the times
+// brought back before; one said again does nothing (the Mac that made it
+// says it at every pass), also after its time has come, unless the one
+// saying it shows a clock like this one. ok false: nothing to do.
+func harchClearTime(raw, theirNow, now float64, memo [][2]float64) (at float64, ok bool, out [][2]float64) {
+	out = append([][2]float64(nil), memo...)
+	known := theirNow > 0 && !math.IsNaN(theirNow) && !math.IsInf(theirNow, 0)
+	at = raw
+	if known && theirNow-now > harchClockSlack {
+		at -= theirNow - now
+	}
+	if at > now {
+		at = now
+	}
+	if known && at == raw {
+		return raw, true, out
+	}
+	for i, m := range out {
+		if math.Abs(m[0]-raw) < 0.0005 {
+			out = append(append(out[:i:i], out[i+1:]...), m)
+			return 0, false, out
+		}
+	}
+	if at == raw {
+		return raw, true, out
+	}
+	out = append(out, [2]float64{raw, at})
+	if len(out) > harchAdjustedMax {
+		out = out[len(out)-harchAdjustedMax:]
+	}
+	return at, true, out
 }
 
 var harchState struct {
@@ -460,7 +509,9 @@ func harchServeAsk(method, path string, q url.Values, body io.Reader, size int64
 		if err != nil {
 			return harchAnswer{code: "bad-args"}
 		}
-		if code := harchClear(q.Get("what"), at); code != "" {
+		// The clock of the Mac that asks, when it says it.
+		theirNow, _ := strconv.ParseFloat(q.Get("now"), 64)
+		if code := harchClearAsOf(q.Get("what"), at, theirNow); code != "" {
 			return harchAnswer{code: code}
 		}
 		return harchJSON(map[string]bool{"ok": true})
@@ -514,7 +565,8 @@ func harchList() harchAnswer {
 	total := harchState.total
 	harchState.Unlock()
 	sort.Strings(gone)
-	return harchJSON(map[string]any{"items": items, "gone": gone, "cleared": cleared, "used": total, "max": harchMaxBytes()})
+	return harchJSON(map[string]any{"items": items, "gone": gone, "cleared": map[string]float64{"voice": cleared.Voice, "copies": cleared.Copies},
+		"used": total, "max": harchMaxBytes()})
 }
 
 func harchEntry(id string) harchAnswer {
@@ -933,8 +985,12 @@ func harchRemoveAsOf(ids []string, by map[string]float64) (kept []string, code s
 }
 
 // harchClear: the voice records or the copies, up to then, as out clears them.
-func harchClear(what string, at float64) string {
-	if (what != "voice" && what != "copies") || math.IsNaN(at) || math.IsInf(at, 0) {
+func harchClear(what string, at float64) string { return harchClearAsOf(what, at, 0) }
+
+// harchClearAsOf does it for a Mac that says what its clock shows (theirNow,
+// 0 for none): see harchClearTime.
+func harchClearAsOf(what string, raw, theirNow float64) string {
+	if (what != "voice" && what != "copies") || math.IsNaN(raw) || math.IsInf(raw, 0) {
 		return "bad-args"
 	}
 	harchState.Lock()
@@ -943,21 +999,31 @@ func harchClear(what string, at float64) string {
 		return "failed"
 	}
 	c := harchState.cleared
-	if what == "voice" {
-		if at <= c.Voice {
-			return ""
-		}
-		c.Voice = at
-	} else {
-		if at <= c.Copies {
-			return ""
-		}
-		c.Copies = at
+	at, ok, memo := harchClearTime(raw, theirNow, float64(time.Now().UnixNano())/1e9, c.Adjusted)
+	if !ok {
+		harchState.cleared.Adjusted = memo
+		return ""
+	}
+	if at != raw {
+		warnf("history archive: a clear of the %s up to %.0f came from a clock ahead of this one: taken as up to %.0f", what, raw, at)
+	}
+	c.Adjusted = memo
+	raised := false
+	if what == "voice" && at > c.Voice {
+		c.Voice, raised = at, true
+	} else if what == "copies" && at > c.Copies {
+		c.Copies, raised = at, true
+	}
+	if !raised && at == raw {
+		return ""
 	}
 	if err := writeJSONFile(filepath.Join(harchState.dir, harchClearedName), c); err != nil {
 		return "failed"
 	}
 	harchState.cleared = c
+	if !raised {
+		return ""
+	}
 	for id, m := range harchState.items {
 		if harchCoveredLocked(m.Kind, m.Changed, m.Pinned) {
 			harchDeleteLocked(id)
@@ -1113,6 +1179,9 @@ func harchLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 		path, method = harchClearPath, http.MethodPost
 		q["what"] = []string{ask.What}
 		q["at"] = []string{strconv.FormatFloat(ask.At, 'f', -1, 64)}
+		if ask.Now > 0 {
+			q["now"] = []string{strconv.FormatFloat(ask.Now, 'f', -1, 64)}
+		}
 	case "backup":
 		path, q["what"] = hbackPath, []string{ask.What}
 	case "backup-set", "backup-restore", "backup-delete", "backup-take":
