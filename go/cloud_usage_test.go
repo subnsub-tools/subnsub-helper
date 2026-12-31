@@ -136,32 +136,6 @@ func TestUsageKeysAreNamedByTheirMark(t *testing.T) {
 	}
 }
 
-// A provider that is only read takes no change and no power action, whatever
-// key it names.
-func TestUsageProvidersAreOnlyRead(t *testing.T) {
-	for _, p := range []string{"cf", "ai", "gh"} {
-		for _, q := range []string{
-			`{"id":"c1","p":"` + p + `","op":"power","acct":"k","ref":"r","action":"stop"}`,
-			`{"id":"c1","p":"` + p + `","op":"change","changes":[{"acct":"k","set":"s","kind":"x","remove":["a"]}]}`,
-		} {
-			if r, _ := runCloudChange(context.Background(), "c1", `{"q":`+q+`}`, time.Now()).(map[string]any); r["error"] != "bad-request" {
-				t.Errorf("%s %s: %v", p, q, r)
-			}
-		}
-		if r, _ := cloudProviders[p].Read(context.Background(), cloudKey{P: p, F: map[string]string{"token": "x"}}, cloudQuery{P: p, Op: "firewall"}).(map[string]any); r["error"] != "bad-request" {
-			t.Errorf("%s firewall: %v", p, r)
-		}
-	}
-	for _, of := range []string{"not-an-id", useID + "/x", "../" + useID} {
-		if r, _ := cloudProviders["cf"].Read(context.Background(), cloudKey{P: "cf", F: map[string]string{"token": useCF}}, cloudQuery{P: "cf", Op: "summary", Of: of}).(map[string]any); r["error"] != "bad-request" {
-			t.Errorf("cf of %q: %v", of, r)
-		}
-		if r, _ := cloudProviders["gh"].Read(context.Background(), cloudKey{P: "gh", F: map[string]string{"token": useGH}}, cloudQuery{P: "gh", Op: "summary", Of: of + "?"}).(map[string]any); r["error"] != "bad-request" {
-			t.Errorf("gh of %q: %v", of, r)
-		}
-	}
-}
-
 func useCFDays(from, to string, f func(day string) string) string {
 	a, _ := time.Parse("2006-01-02", from)
 	b, _ := time.Parse("2006-01-02", to)
@@ -578,5 +552,21 @@ func TestGitHubAddsAMonthUp(t *testing.T) {
 	left = "0"
 	if r = useRead(t, "gh", gh, cloudQuery{Op: "summary", Of: "octo"}); r["error"] != "rate-limited" {
 		t.Errorf("%v", r)
+	}
+}
+
+func TestUsageProvidersAreOnlyRead(t *testing.T) {
+	for _, p := range []string{"cf", "ai", "gh"} {
+		if r, _ := cloudProviders[p].Read(context.Background(), cloudKey{P: p, F: map[string]string{"token": "x"}}, cloudQuery{P: p, Op: "firewall"}).(map[string]any); r["error"] != "bad-request" {
+			t.Errorf("%s firewall: %v", p, r)
+		}
+	}
+	for _, of := range []string{"not-an-id", useID + "/x", "../" + useID} {
+		if r, _ := cloudProviders["cf"].Read(context.Background(), cloudKey{P: "cf", F: map[string]string{"token": useCF}}, cloudQuery{P: "cf", Op: "summary", Of: of}).(map[string]any); r["error"] != "bad-request" {
+			t.Errorf("cf of %q: %v", of, r)
+		}
+		if r, _ := cloudProviders["gh"].Read(context.Background(), cloudKey{P: "gh", F: map[string]string{"token": useGH}}, cloudQuery{P: "gh", Op: "summary", Of: of + "?"}).(map[string]any); r["error"] != "bad-request" {
+			t.Errorf("gh of %q: %v", of, r)
+		}
 	}
 }

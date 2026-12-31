@@ -14,12 +14,9 @@ import (
 	"encoding/pem"
 	"io"
 	"math"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -238,159 +235,9 @@ func restCheckJWT(body string, pub *rsa.PublicKey) string {
 	return ""
 }
 
-// restParts: the calls of a batch request, each its request line and body.
-func restParts(t *testing.T, s restSeen) [][2]string {
-	_, params, err := mime.ParseMediaType(s.ctype)
-	if err != nil || !regexp.MustCompile(`^batch_[0-9a-f]{24}$`).MatchString(params["boundary"]) {
-		t.Fatalf("batch content type %q", s.ctype)
-	}
-	r := multipart.NewReader(strings.NewReader(s.body), params["boundary"])
-	out := [][2]string{}
-	for {
-		p, err := r.NextPart()
-		if err != nil {
-			break
-		}
-		b, _ := io.ReadAll(p)
-		line, rest, _ := strings.Cut(string(b), "\r\n")
-		_, body, _ := strings.Cut(rest, "\r\n\r\n")
-		out = append(out, [2]string{line, strings.TrimSpace(body)})
-	}
-	return out
-}
-
-func restBatchAnswer(parts []string) (int, string, map[string]string) {
-	var b strings.Builder
-	for _, p := range parts {
-		// no Content-ID: each part is taken by its place
-		b.WriteString("--batch_ans\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + p + "\r\n")
-	}
-	b.WriteString("--batch_ans--\r\n")
-	return 200, b.String(), map[string]string{"content-type": "multipart/mixed; boundary=batch_ans"}
-}
-
-// A Google Cloud change goes through the batch endpoint: what is added
-// first, waited for, then what is taken away, each with a request ID.
-func TestGoogleCloudChangesGoThroughTheBatchEndpoint(t *testing.T) {
-	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
-	clean, _, _ := cloudProviders["gcp"].Check(map[string]string{"email": "dash-reader@my-proj-123.iam.gserviceaccount.com", "project": "my-proj-123", "key": restPEM(t, rk)})
-	rule := map[string]any{"id": "111", "name": "r1", "network": "https://www.googleapis.com/compute/v1/projects/my-proj-123/global/networks/default", "priority": json.Number("1000"), "direction": "INGRESS",
-		"sourceRanges": []any{"1.2.3.4/32"}, "allowed": []any{map[string]any{"IPProtocol": "tcp", "ports": []any{"22"}}}}
-	rb, _ := json.Marshal(map[string]any{"items": []any{rule}})
-	var batches [][][2]string
-	f := withREST(t, func(s restSeen) (int, string, map[string]string) {
-		switch {
-		case s.host == "oauth2.googleapis.com":
-			return 200, `{"access_token":"ya29.c.TEST-access-token-0123456789"}`, nil
-		case s.path == "/compute/v1/projects/my-proj-123/global/firewalls":
-			return 200, string(rb), nil
-		case s.path == "/batch/compute/v1":
-			parts := restParts(t, s)
-			batches = append(batches, parts)
-			if strings.HasPrefix(parts[0][0], "POST ") {
-				return restBatchAnswer([]string{`{"name":"operation-1","status":"RUNNING"}`})
-			}
-			return restBatchAnswer([]string{`{"name":"operation-2","status":"DONE"}`})
-		}
-		return 404, `{}`, nil
-	})
-	add, _ := json.Marshal(map[string]any{"proto": "tcp", "from": 443, "to": 443, "src": "5.6.7.8/32", "note": "web"})
-	out := cloudProviders["gcp"].Change(context.Background(), cloudKey{P: "gcp", ID: "k", F: clean}, cloudChange{Acct: "k", Set: "projects/my-proj-123/global/networks/default", Kind: "net", Add: []json.RawMessage{add}, Remove: []string{"id:111~" + gcpMark(rule)}})
-	if out["ok"] != true || out["added"] != 1 || out["removed"] != 1 {
-		t.Fatalf("change: %v (%d requests)", out, len(f.all()))
-	}
-	if len(batches) != 3 {
-		t.Fatalf("%d batches", len(batches))
-	}
-	uuid := `requestId=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
-	if !regexp.MustCompile(`^POST /compute/v1/projects/my-proj-123/global/firewalls\?` + uuid).MatchString(batches[0][0][0]) {
-		t.Errorf("insert: %q", batches[0][0][0])
-	}
-	var ins map[string]any
-	json.Unmarshal([]byte(batches[0][0][1]), &ins)
-	if !regexp.MustCompile(`^dash-[0-9a-f]{16}$`).MatchString(ins["name"].(string)) || ins["network"] != "projects/my-proj-123/global/networks/default" || ins["description"] != "web" || ins["priority"] != 1000.0 ||
-		restJSON(ins["sourceRanges"]) != `["5.6.7.8/32"]` || restJSON(ins["allowed"]) != `[{"IPProtocol":"tcp","ports":["443"]}]` {
-		t.Errorf("insert body: %s", batches[0][0][1])
-	}
-	if batches[1][0][0] != "GET /compute/v1/projects/my-proj-123/global/operations/operation-1" {
-		t.Errorf("waited with %q", batches[1][0][0])
-	}
-	if !regexp.MustCompile(`^DELETE /compute/v1/projects/my-proj-123/global/firewalls/r1\?` + uuid).MatchString(batches[2][0][0]) {
-		t.Errorf("delete: %q", batches[2][0][0])
-	}
-}
-
 func restJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-// An Azure group is written back as it was read, under If-Match: a change
-// made elsewhere in between is refused, and nothing is written.
-func TestAzureWritesAGroupBackAsRead(t *testing.T) {
-	const sub = "1f2e3d4c-5b6a-4789-8abc-def012345678"
-	clean, _, _ := cloudProviders["az"].Check(map[string]string{"tenant": "72f988bf-86f1-41af-91ab-2d7cd011db47", "client": "aaaaaaaa-0000-4000-8000-000000000001", "secret": "Qx8~Z.secret_value*1234", "sub": sub})
-	k := cloudKey{P: "az", ID: "k", F: clean}
-	nsgID := "/subscriptions/" + sub + "/resourceGroups/rg-web/providers/Microsoft.Network/networkSecurityGroups/nsg-web"
-	ssh := map[string]any{"protocol": "Tcp", "sourceAddressPrefix": "1.2.3.4/32", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "22", "access": "Allow", "priority": json.Number("100"), "direction": "Inbound", "provisioningState": "Succeeded"}
-	group := map[string]any{"id": nsgID, "name": "nsg-web", "etag": `W/"7"`, "location": "eastus", "tags": map[string]any{"env": "web"},
-		"properties": map[string]any{"flushConnection": false, "provisioningState": "Succeeded", "securityRules": []any{
-			map[string]any{"name": "ssh", "etag": `W/"7"`, "type": "Microsoft.Network/networkSecurityGroups/securityRules", "properties": ssh},
-			map[string]any{"name": "out", "etag": `W/"7"`, "properties": map[string]any{"protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "*", "access": "Allow", "priority": json.Number("100"), "direction": "Outbound", "provisioningState": "Succeeded"}},
-		}}}
-	gb, _ := json.Marshal(group)
-	put := 200
-	var written map[string]any
-	var tokenBody string
-	f := withREST(t, func(s restSeen) (int, string, map[string]string) {
-		switch {
-		case s.host == "login.microsoftonline.com":
-			tokenBody = s.body
-			return 200, `{"token_type":"Bearer","access_token":"eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.test"}`, nil
-		case s.method == "GET":
-			return 200, string(gb), nil
-		case s.method == "PUT":
-			json.Unmarshal([]byte(s.body), &written)
-			if put != 200 {
-				return put, `{"error":{"code":"PreconditionFailed"}}`, nil
-			}
-			return 200, `{"properties":{"provisioningState":"Succeeded"}}`, nil
-		}
-		return 404, `{}`, nil
-	})
-	add, _ := json.Marshal(map[string]any{"proto": "tcp", "from": 443, "to": 443, "src": "5.6.7.8"})
-	ch := cloudChange{Acct: "k", Set: nsgID, Kind: "nsg", Add: []json.RawMessage{add}, Remove: []string{"id:ssh~" + azMark(ssh)}}
-	out := cloudProviders["az"].Change(context.Background(), k, ch)
-	if out["ok"] != true || out["added"] != 1 || out["removed"] != 1 {
-		t.Fatalf("change: %v", out)
-	}
-	if tokenBody != "client_id=aaaaaaaa-0000-4000-8000-000000000001&scope=https%3A%2F%2Fmanagement.azure.com%2F.default&client_secret=Qx8%7EZ.secret_value*1234&grant_type=client_credentials" {
-		t.Errorf("token body: %s", tokenBody)
-	}
-	var w restSeen
-	for _, s := range f.all() {
-		if s.method == "PUT" {
-			w = s
-		}
-	}
-	if w.ifMatch != `W/"7"` || w.path != "/subscriptions/"+sub+"/resourceGroups/rg-web/providers/Microsoft.Network/networkSecurityGroups/nsg-web" || w.query != "api-version=2026-03-01" {
-		t.Errorf("written with %+v", w)
-	}
-	rules := written["properties"].(map[string]any)["securityRules"].([]any)
-	if written["location"] != "eastus" || written["id"] != nsgID || restJSON(written["tags"]) != `{"env":"web"}` || written["properties"].(map[string]any)["flushConnection"] != false || len(rules) != 2 {
-		t.Fatalf("body: %s", restJSON(written))
-	}
-	if restJSON(rules[0]) != `{"name":"out","properties":{"access":"Allow","destinationAddressPrefix":"*","destinationPortRange":"*","direction":"Outbound","priority":100,"protocol":"*","sourceAddressPrefix":"*","sourcePortRange":"*"}}` {
-		t.Errorf("a rule kept: %s", restJSON(rules[0]))
-	}
-	nr := rules[1].(map[string]any)
-	if !regexp.MustCompile(`^dash-[0-9a-f]{12}$`).MatchString(nr["name"].(string)) || restJSON(nr["properties"]) != `{"access":"Allow","destinationAddressPrefix":"*","destinationPortRange":"443","direction":"Inbound","priority":100,"protocol":"Tcp","sourceAddressPrefix":"5.6.7.8/32","sourcePortRange":"*"}` {
-		t.Errorf("the rule added: %s", restJSON(nr))
-	}
-	put = 412
-	if out := cloudProviders["az"].Change(context.Background(), k, ch); out["error"] != "changed" || out["added"] != nil {
-		t.Errorf("a stale etag: %v", out)
-	}
 }
 
 // An Azure operation tries a throttled call again only while its calls stay

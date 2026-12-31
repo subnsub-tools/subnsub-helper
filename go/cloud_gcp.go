@@ -1,6 +1,6 @@
 package main
 
-/* ── Google Cloud (Compute Engine), read and changed with a service account's JSON key ──
+/* ── Google Cloud (Compute Engine), read with a service account's JSON key ──
 
    A port of the site's functions/_lib/gcp.js (2026-11-30 to 2026-12-14),
    answering in its shapes. Two cards use it: Google Cloud (the project's
@@ -31,25 +31,17 @@ package main
    No bill and no balance: Google Cloud gives what a project has cost only
    through a billing export to BigQuery.
 
-   What is changed: the rules of one network that apply to every instance on
-   it. A rule added is a firewall rule of its own (firewalls.insert); one
-   taken away is deleted (firewalls.delete) after its mark is checked. They
-   go through Compute Engine's batch endpoint, every insert in one request
-   and every delete in a second, and the operations are waited for. An
-   instance is started, stopped or reset (instances.start, stop, reset, each
-   with a requestId) once instances.get finds it still under its name. */
+   Nothing is changed (user 2026-12-31): no firewall rule is inserted or
+   deleted, no instance started, stopped or reset. */
 
 import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"io"
 	"math"
 	"net/http"
@@ -90,44 +82,24 @@ var (
 	gcpNameRe   = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
 	gcpZoneRe   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,4}$`)
 	gcpIDRe     = regexp.MustCompile(`^\d{1,20}$`)
-	gcpSetRe    = regexp.MustCompile(`^projects/([a-z][a-z0-9-]{4,28}[a-z0-9])/global/networks/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)$`)
 	gcpNetURLRe = regexp.MustCompile(`(?:^|/)projects/([a-z][a-z0-9-]{4,28}[a-z0-9])/global/networks/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)$`)
-	gcpRemoveRe = regexp.MustCompile(`^id:(\d{1,20})~([0-9a-f]{18})$`)
-	// an instance as detail and power name it: its zone (63 characters at
+	// an instance as detail names it: its zone (63 characters at
 	// most), its name and its id
-	gcpVMRe = regexp.MustCompile(`^([a-z][a-z0-9]*(?:-[a-z0-9]+){1,4})/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)/(\d{1,20})$`)
-	// an operation's name, as Compute Engine gives it
-	gcpOpRe       = regexp.MustCompile(`^[A-Za-z0-9][-A-Za-z0-9_]{0,99}$`)
+	gcpVMRe       = regexp.MustCompile(`^([a-z][a-z0-9]*(?:-[a-z0-9]+){1,4})/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)/(\d{1,20})$`)
 	gcpTokenOKRe  = regexp.MustCompile(`^[\x21-\x7e]+$`)
 	gcpCustomRe   = regexp.MustCompile(`^(?:[a-z0-9]+-)?custom-(\d{1,3})-(\d{3,7})(?:-ext)?$`)
 	gcpSpanRe     = regexp.MustCompile(`^(\d{1,5})(?:-(\d{1,5}))?$`)
-	gcpSrcRe      = regexp.MustCompile(`^[0-9a-fA-F.:]+/\d{1,3}$`)
 	gcpProtoNumRe = regexp.MustCompile(`^\d{1,3}$`)
 	gcpArchRe     = regexp.MustCompile(`^[A-Z0-9_]{1,20}$`)
 	gcpDiskTypeRe = regexp.MustCompile(`^[A-Z_]{1,20}$`)
 	gcpGBRe       = regexp.MustCompile(`^\d{1,9}$`)
-	gcpPrioRe     = regexp.MustCompile(`^\d{1,5}$`)
-	gcpBoundRe    = regexp.MustCompile(`(?i)boundary=(?:"([^"]{1,100})"|([^\s;]{1,100}))`)
-	gcpPartIDRe   = regexp.MustCompile(`(?i)content-id:\s*<response-([A-Za-z0-9_-]{1,40})>`)
-	gcpPartStRe   = regexp.MustCompile(`HTTP/\d(?:\.\d)?\s+(\d{3})`)
-	gcpGapRe      = regexp.MustCompile(`\r?\n\r?\n`)
-	gcpNotNowRe   = regexp.MustCompile(`^(?:resourceNotReady|RESOURCE_NOT_READY|RESOURCE_NOT_READY_WITH_DETAILS|INCOMPATIBLE_INSTANCE_STATUS|conditionNotMet|CONDITION_NOT_MET)$`)
-	// how an operation is waited for: asked after this many times at most, so
-	// many milliseconds apart (at a wait of 900)
-	gcpSettle = []int{1000, 1500, 2000, 3000, 4000, 5000}
 	// Google Cloud's protocol numbers a rule may name; ICMPv6 has only its
 	// number, 58
 	gcpProtoNum = map[int]string{1: "icmp", 6: "tcp", 17: "udp", 58: "icmp6"}
-	gcpVerbs    = map[string]string{"start": "start", "stop": "stop", "reset": "reset"}
 	// gcpClock: when a JWT is signed, as Google checks it, whatever moment a
 	// reading is for; gcpRand: the random bytes of a request ID, a rule's
 	// name and a batch's boundary. The tests set both.
 	gcpClock = time.Now
-	gcpRand  = func(n int) []byte {
-		b := make([]byte, n)
-		rand.Read(b)
-		return b
-	}
 	// the RSA OID, as PKCS#8 names the key's algorithm
 	gcpRSAOID = []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01}
 )
@@ -158,26 +130,6 @@ func init() {
 				return cloudTold(cloudBare(gcpDetail(x, q.Ref)))
 			}
 			return cloudFail("bad-request")
-		},
-		Change: func(ctx context.Context, k cloudKey, c cloudChange) map[string]any {
-			if c.Svc != "" || c.Region != "" {
-				return cloudFail("bad-request")
-			}
-			x := gcpAt(ctx, k)
-			if x == nil {
-				return cloudFail("bad-key")
-			}
-			return cloudTold(gcpChange(x, c.Set, c.Kind, c.Add, c.Remove))
-		},
-		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
-			if q.Svc != "" || q.Region != "" || !cloudPowerAction[q.Action] || !cloudRefOK(q.Ref) {
-				return cloudFail("bad-request")
-			}
-			x := gcpAt(ctx, k)
-			if x == nil {
-				return cloudFail("bad-key")
-			}
-			return cloudTold(gcpPower(x, q.Ref, q.Action))
 		},
 	}
 }
@@ -561,7 +513,7 @@ func gcpNetOf(v any) *gcpNet {
 	return &gcpNet{m[1], m[2], "projects/" + m[1] + "/global/networks/" + m[2]}
 }
 
-// gcpVM: an instance as detail and power name it, its zone 63 characters at
+// gcpVM: an instance as detail names it, its zone 63 characters at
 // most; nil where it is not one.
 func gcpVM(ref string) []string {
 	m := gcpVMRe.FindStringSubmatch(ref)
@@ -618,7 +570,7 @@ func gcpOne(o map[string]any) *gcpIns {
 		}
 	}
 	i.id = o["id"].(string)
-	// ref: its zone, name and id, as detail and power take them; "" where
+	// ref: its zone, name and id, as detail takes them; "" where
 	// one is not as Compute Engine gives it
 	if name, ok := o["name"].(string); ok {
 		if ref := gcpLast(o["zone"]) + "/" + name + "/" + i.id; gcpVM(ref) != nil {
@@ -1304,541 +1256,6 @@ func gcpFirewall(x *gcpX) map[string]any {
 	return map[string]any{"ok": true, "region": "", "captured_at": x.now.Unix(), "machines": ms, "sets": outSets, "partial": partial, "count": len(ins), "more": insMore || len(ins) > gcpInstancesMax}
 }
 
-// gcpRule: a rule from the card, as firewalls.insert takes it (without its
-// name and network); nil when it is not one this card makes. A VPC firewall
-// rule takes no ICMP type, and its icmp is IPv4's alone (ICMPv6 is protocol
-// 58).
-func gcpRule(raw json.RawMessage) map[string]any {
-	x, ok := cloudRuleOf(raw)
-	if !ok {
-		return nil
-	}
-	proto, _ := x.Proto.(string)
-	P := map[string]string{"tcp": "tcp", "udp": "udp", "icmp": "icmp", "icmp6": "58", "all": "all"}[proto]
-	if P == "" {
-		return nil
-	}
-	s, _ := x.Src.(string)
-	src := ""
-	if gcpSrcRe.MatchString(jsTrim(s)) {
-		src = cloudCIDR(s)
-	}
-	if src == "" {
-		return nil
-	}
-	v6 := strings.Contains(src, ":")
-	if (proto == "icmp" && v6) || (proto == "icmp6" && !v6) {
-		return nil
-	}
-	if l, ok := x.Icmp.([]any); ok {
-		for _, v := range l {
-			if v != nil {
-				return nil
-			}
-		}
-	}
-	e := map[string]any{"IPProtocol": P}
-	// no ports named is every port, as a rule with no ports is
-	if (proto == "tcp" || proto == "udp") && !(x.From == nil && x.To == nil) {
-		f, fok := jsPlus(x.From)
-		t, tok := jsPlus(x.To)
-		if !fok || !tok || !(f >= 1 && t >= f && t <= 65535) || f != math.Trunc(f) || t != math.Trunc(t) {
-			return nil
-		}
-		if f == t {
-			e["ports"] = []any{jsNum(f)}
-		} else {
-			e["ports"] = []any{jsNum(f) + "-" + jsNum(t)}
-		}
-	}
-	// a copied rule keeps its priority; a new one takes Google Cloud's
-	// default, 1000 (lower is stronger)
-	prio := 1000.0
-	if x.Prio != nil {
-		if f, ok := jNum(x.Prio); ok {
-			prio = f
-		} else if s, ok := x.Prio.(string); ok && gcpPrioRe.MatchString(s) {
-			prio, _ = strconv.ParseFloat(s, 64)
-		} else {
-			return nil
-		}
-	}
-	if !(prio >= 0 && prio <= 65535) || prio != math.Trunc(prio) {
-		return nil
-	}
-	r := map[string]any{"direction": "INGRESS", "priority": prio, "sourceRanges": []any{src}, "allowed": []any{e}}
-	note, _ := x.Note.(string)
-	if n := cloudCut16(note, 200); n != "" {
-		r["description"] = n
-	}
-	return r
-}
-
-// gcpLets: an enforced rule there that lets in what one being added would,
-// and no less: the same protocol and ports from the same address block
-// (among others, if it names more), allowed, held to no destination, at a
-// priority as strong.
-func gcpLets(f, w map[string]any) bool {
-	if f == nil || !gcpIngress(f) || f["disabled"] == true || gcpTargeted(f) || len(jArr(f["denied"])) > 0 || len(jArr(f["destinationRanges"])) > 0 || gcpPrio(f) > jFin(w["priority"]) {
-		return false
-	}
-	want := jArr(w["sourceRanges"])[0]
-	from := false
-	for _, s := range gcpSources(f) {
-		if gcpCIDR(s) == want {
-			from = true
-		}
-	}
-	if !from {
-		return false
-	}
-	a := jObj(jArr(w["allowed"])[0])
-	p := gcpProto(a["IPProtocol"])
-	var wa, wb any
-	if ps := jArr(a["ports"]); len(ps) > 0 {
-		wa, wb, _ = gcpSpan(ps[0])
-	}
-	for _, ev := range jArr(f["allowed"]) {
-		e := jObj(ev)
-		if e == nil || gcpProto(e["IPProtocol"]) != p {
-			continue
-		}
-		if ps := jArr(e["ports"]); len(ps) > 0 {
-			for _, x := range ps {
-				if a, b, ok := gcpSpan(x); ok && a == wa && b == wb {
-					return true
-				}
-			}
-		} else if wa == nil {
-			return true
-		}
-	}
-	return false
-}
-
-func gcpUUID() string {
-	b := gcpRand(16)
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	h := hex.EncodeToString(b)
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
-
-// gcpPart: one answer of a batch.
-type gcpPart struct {
-	status int
-	j      any
-}
-
-// gcpUnbatch: the parts of a batch's answer by their Content-ID
-// (response-<id>), or by their place when they carry none. nil when it is
-// no multipart answer.
-func gcpUnbatch(raw, ctype string) map[string]gcpPart {
-	b := gcpBoundRe.FindStringSubmatch(ctype)
-	if b == nil {
-		return nil
-	}
-	bound := b[1]
-	if bound == "" {
-		bound = b[2]
-	}
-	out := map[string]gcpPart{}
-	for n, chunk := range strings.Split(raw, "--"+bound) {
-		if n == 0 || strings.HasPrefix(chunk, "--") {
-			continue
-		}
-		id := gcpPartIDRe.FindStringSubmatch(chunk)
-		st := gcpPartStRe.FindStringSubmatchIndex(chunk)
-		if st == nil {
-			continue
-		}
-		code, _ := strconv.Atoi(chunk[st[2]:st[3]])
-		rest := chunk[st[0]:]
-		var j any
-		if g := gcpGapRe.FindStringIndex(rest); g != nil {
-			j = alyJSON([]byte(jsTrim(rest[g[1]:])))
-		}
-		key := "#" + strconv.Itoa(n-1)
-		if id != nil {
-			key = id[1]
-		}
-		out[key] = gcpPart{code, j}
-	}
-	return out
-}
-
-// gcpCall: one call of a batch.
-type gcpCall struct {
-	id, method, path string
-	body             map[string]any
-}
-
-// viaBatch: calls as one body for the batch endpoint, each named by its id.
-func (x *gcpX) viaBatch(calls []gcpCall) gcpRes {
-	B := "batch_" + hex.EncodeToString(gcpRand(12))
-	var b strings.Builder
-	for _, c := range calls {
-		b.WriteString("--" + B + "\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\nContent-ID: <" + c.id + ">\r\n\r\n" + c.method + " " + c.path + "\r\n")
-		if c.body != nil {
-			j, _ := ociJSON(c.body)
-			b.WriteString("Content-Type: application/json; charset=UTF-8\r\n\r\n" + string(j))
-		}
-		b.WriteString("\r\n")
-	}
-	b.WriteString("--" + B + "--\r\n")
-	return x.send("POST", gcpBatch, map[string]string{"authorization": "Bearer " + x.token, "content-type": "multipart/mixed; boundary=" + B, "accept": "multipart/mixed"}, b.String(), true)
-}
-
-// batch: calls sent together in one request to the batch endpoint. done:
-// "done", "gone" or "" each; run: an operation still being carried out, by
-// its name, or "". A call is done when it is answered with an operation that
-// is DONE without errors, or one still PENDING or RUNNING (named in run); an
-// answer that is no operation, or one with errors, is a refusal. A part
-// refused for its rate is sent again once, a little later (with its
-// requestId, so an insert is not made twice); any other refusal ends it,
-// what was done before kept. A delete of a rule no longer there is "gone".
-func (x *gcpX) batch(calls []gcpCall, del bool) ([]string, []string, map[string]any) {
-	done, run := make([]string, len(calls)), make([]string, len(calls))
-	todo := make([]int, len(calls))
-	for n := range todo {
-		todo[n] = n
-	}
-	var fail map[string]any
-	for round := 0; round < 2 && len(todo) > 0; round++ {
-		if round > 0 {
-			cloudPause(x.ctx, restWait)
-		}
-		send := make([]gcpCall, len(todo))
-		for k, n := range todo {
-			send[k] = calls[n]
-		}
-		r := x.viaBatch(send)
-		if r.fail {
-			return done, run, cloudFail("unreachable")
-		}
-		if r.status < 200 || r.status >= 300 {
-			fail = cloudFail(gcpWhy(r.status, r.j))
-			if fail["error"] == "rate-limited" {
-				continue
-			}
-			return done, run, fail
-		}
-		parts := gcpUnbatch(r.raw, r.ctype)
-		if parts == nil {
-			return done, run, cloudFail("refused")
-		}
-		again := []int{}
-		fail = nil
-		for k, n := range todo {
-			p, ok := parts[calls[n].id]
-			if !ok {
-				p, ok = parts["#"+strconv.Itoa(k)]
-			}
-			if !ok {
-				if fail == nil {
-					fail = cloudFail("refused")
-				}
-				continue
-			}
-			op := jObj(p.j)
-			erred := len(jArr(jObj(op["error"])["errors"])) > 0
-			if p.status >= 200 && p.status < 300 {
-				name, _ := op["name"].(string)
-				switch {
-				case !erred && op["status"] == "DONE":
-					done[n] = "done"
-				case !erred && (op["status"] == "PENDING" || op["status"] == "RUNNING") && gcpOpRe.MatchString(name):
-					done[n], run[n] = "done", name
-				default:
-					if fail == nil {
-						fail = cloudFail("refused")
-					}
-				}
-				continue
-			}
-			if del && p.status == 404 {
-				done[n] = "gone"
-				continue
-			}
-			e := gcpWhy(p.status, p.j)
-			// an insert refused as written: the rule could not be written as
-			// given
-			if e == "rate-limited" {
-				again = append(again, n)
-			} else if fail == nil {
-				if !del && p.status == 400 {
-					e = "bad-rule"
-				}
-				fail = cloudFail(e)
-			}
-		}
-		if fail != nil {
-			return done, run, fail
-		}
-		todo = again
-		if len(todo) > 0 {
-			fail = cloudFail("rate-limited")
-		}
-	}
-	if len(todo) == 0 {
-		fail = nil
-	}
-	return done, run, fail
-}
-
-// settle: operations being carried out, asked after until each is DONE, at
-// most len(gcpSettle) times: "done", "bad" or "run" each. One DONE with
-// errors is bad: what it was to do was not done.
-func (x *gcpX) settle(names []string) (map[string]string, map[string]any) {
-	state := map[string]string{}
-	for _, n := range names {
-		state[n] = "run"
-	}
-	for _, ms := range gcpSettle {
-		run := []string{}
-		for _, n := range names {
-			if state[n] == "run" {
-				run = append(run, n)
-			}
-		}
-		if len(run) == 0 {
-			break
-		}
-		cloudPause(x.ctx, time.Duration(ms)*restWait/900)
-		calls := make([]gcpCall, len(run))
-		for k, n := range run {
-			calls[k] = gcpCall{id: "o" + strconv.Itoa(k), method: "GET", path: "/compute/v1/projects/" + x.project + "/global/operations/" + n}
-		}
-		r := x.viaBatch(calls)
-		if r.fail {
-			return nil, cloudFail("unreachable")
-		}
-		if r.status < 200 || r.status >= 300 {
-			e := gcpWhy(r.status, r.j)
-			if e == "rate-limited" {
-				continue
-			}
-			return nil, cloudFail(e)
-		}
-		parts := gcpUnbatch(r.raw, r.ctype)
-		for k, n := range run {
-			p, ok := parts["o"+strconv.Itoa(k)]
-			if !ok {
-				p, ok = parts["#"+strconv.Itoa(k)]
-			}
-			if !ok || p.status < 200 || p.status >= 300 || !jsObjLike(p.j) {
-				continue
-			}
-			if op := jObj(p.j); op["status"] == "DONE" {
-				state[n] = "done"
-				if len(jArr(jObj(op["error"])["errors"])) > 0 {
-					state[n] = "bad"
-				}
-			}
-		}
-	}
-	return state, nil
-}
-
-// gcpChange: rules added to one network's own set and others taken from
-// it. A rule to be taken is named by what it let in when it was read: one
-// changed in place since is not taken, and nothing is written (changed); one
-// disabled since lets nothing in, and is gone. The ones added are written
-// first, and waited for until Compute Engine has carried them out. One that
-// ended in errors is not done (refused); ones still being carried out when
-// the waiting stops leave what was to go where it is (changed).
-func gcpChange(x *gcpX, set, kind string, add []json.RawMessage, remove []string) map[string]any {
-	sm := gcpSetRe.FindStringSubmatch(set)
-	if kind != "net" || sm == nil || sm[1] != x.project || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 {
-		return cloudFail("bad-request")
-	}
-	want := make([]map[string]any, len(add))
-	for i, a := range add {
-		if want[i] = gcpRule(a); want[i] == nil {
-			return cloudFail("bad-rule")
-		}
-	}
-	named := make([][]string, len(remove))
-	for i, r := range remove {
-		if named[i] = gcpRemoveRe.FindStringSubmatch(r); named[i] == nil {
-			return cloudFail("bad-request")
-		}
-	}
-	if f := x.buy(); f != nil {
-		return f
-	}
-	cur, more, fail := gcpFirewalls(x)
-	if fail != nil {
-		return fail
-	}
-	net := &gcpNet{sm[1], sm[2], set}
-	mine := map[int]bool{}
-	for k, f := range cur {
-		if gcpIngress(f) && !gcpTargeted(f) && gcpSameNet(net, f) {
-			mine[k] = true
-		}
-	}
-	didAdd, didRm := make([]string, len(want)), make([]string, len(remove))
-	type hit struct {
-		i, k int
-		f    map[string]any
-	}
-	here := []hit{}
-	for i, m := range named {
-		k := -1
-		for n, f := range cur {
-			if f["id"] == m[1] {
-				k = n
-				break
-			}
-		}
-		dup := false
-		for _, h := range here {
-			if h.k == k {
-				dup = true
-			}
-		}
-		// a rule disabled lets nothing in: as good as gone, whatever mark it
-		// was read with
-		if k < 0 || cur[k]["disabled"] == true || dup {
-			// not found where the list was not read to its end: not known to
-			// be gone
-			if k < 0 && more {
-				return cloudFail("refused")
-			}
-			didRm[i] = "gone"
-			continue
-		}
-		if gcpMark(cur[k]) != m[2] {
-			return cloudFail("changed")
-		}
-		// a rule of another set, or one the card shows but does not change
-		if !mine[k] || !gcpEditable(cur[k]) {
-			return cloudFail("bad-request")
-		}
-		here = append(here, hit{i, k, cur[k]})
-	}
-	// a rule taken away and the same let back in, in one request, is not a
-	// change this makes
-	for _, w := range want {
-		for _, h := range here {
-			if gcpLets(h.f, w) {
-				return cloudFail("bad-request")
-			}
-		}
-	}
-	type fr struct {
-		i int
-		w map[string]any
-	}
-	fresh := []fr{}
-	for i, w := range want {
-		has := false
-		for k, f := range cur {
-			if mine[k] && gcpLets(f, w) {
-				has = true
-			}
-		}
-		for _, f := range fresh {
-			if gcpLets(f.w, w) {
-				has = true
-			}
-		}
-		if has {
-			didAdd[i] = "existed"
-		} else {
-			fresh = append(fresh, fr{i, w})
-		}
-	}
-	base := "/compute/v1/projects/" + x.project + "/global/firewalls"
-	// the operations a batch left running, waited for: what each became
-	waited := func(run []string, slot []string, at []int, add bool) map[string]any {
-		names := []string{}
-		for _, n := range run {
-			if n != "" {
-				names = append(names, n)
-			}
-		}
-		if len(names) == 0 {
-			return nil
-		}
-		state, f := x.settle(names)
-		if f != nil {
-			return f
-		}
-		bad, left := false, false
-		for n, i := range at {
-			v := ""
-			if run[n] != "" {
-				v = state[run[n]]
-			}
-			if v == "bad" {
-				slot[i] = ""
-				bad = true
-			} else if v == "run" {
-				left = true
-			}
-		}
-		if bad {
-			return cloudFail("refused")
-		}
-		if left && add {
-			return cloudFail("changed")
-		}
-		return nil
-	}
-	if len(fresh) > 0 {
-		calls := make([]gcpCall, len(fresh))
-		at := make([]int, len(fresh))
-		for n, f := range fresh {
-			path := base + "?requestId=" + gcpUUID()
-			body := map[string]any{"name": "dash-" + hex.EncodeToString(gcpRand(8)), "network": "projects/" + x.project + "/global/networks/" + net.name}
-			for k, v := range f.w {
-				body[k] = v
-			}
-			calls[n] = gcpCall{id: "a" + strconv.Itoa(n), method: "POST", path: path, body: body}
-			at[n] = f.i
-		}
-		done, run, f := x.batch(calls, false)
-		for n, fx := range fresh {
-			if done[n] != "" {
-				didAdd[fx.i] = "added"
-			}
-		}
-		if f != nil {
-			return cloudFailed(f, didAdd, didRm)
-		}
-		// what is added is in force before anything goes
-		if w := waited(run, didAdd, at, true); w != nil {
-			return cloudFailed(w, didAdd, didRm)
-		}
-	}
-	if len(here) > 0 {
-		calls := make([]gcpCall, len(here))
-		at := make([]int, len(here))
-		for n, h := range here {
-			calls[n] = gcpCall{id: "r" + strconv.Itoa(n), method: "DELETE", path: base + "/" + jStr(h.f["name"]) + "?requestId=" + gcpUUID()}
-			at[n] = h.i
-		}
-		done, run, f := x.batch(calls, true)
-		for n, h := range here {
-			switch done[n] {
-			case "gone":
-				didRm[h.i] = "gone"
-			case "done":
-				didRm[h.i] = "removed"
-			}
-		}
-		if f != nil {
-			return cloudFailed(f, didAdd, didRm)
-		}
-		if w := waited(run, didRm, at, false); w != nil {
-			return cloudFailed(w, didAdd, didRm)
-		}
-	}
-	return cloudTally(didAdd, didRm, nil)
-}
-
 // ── one instance ──
 
 // what detail reads of an instance from Cloud Monitoring: its key in
@@ -2138,26 +1555,6 @@ func gcpGone(status int, j any) string {
 	return gcpWhy(status, j)
 }
 
-// gcpActions: what may be asked of an instance now: one stopped
-// (TERMINATED) started, one running stopped or reset; none while it is
-// changing, nor while it is suspended. One with a Local SSD is not stopped
-// from here: Compute Engine stops it only when told whether to keep that
-// disk's data, which this does not decide.
-func gcpActions(state string, disks []any) []string {
-	switch state {
-	case "running":
-		for _, d := range disks {
-			if jObj(d)["type"] == "SCRATCH" {
-				return []string{"reset"}
-			}
-		}
-		return []string{"stop", "reset"}
-	case "terminated":
-		return []string{"start"}
-	}
-	return []string{}
-}
-
 // gcpGet: instances.get, with its text (for the order of its labels).
 func (x *gcpX) gcpGet(at string) (map[string]any, []byte, map[string]any) {
 	r, f := x.calmRaw(at, gcpGone)
@@ -2200,81 +1597,11 @@ func gcpDetail(x *gcpX, ref string) map[string]any {
 	if name == "" {
 		name = m[2]
 	}
-	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": name, "state": state, "actions": gcpActions(state, disks), "info": gcpAbout(o, raw, disks)}
+	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": name, "state": state, "info": gcpAbout(o, raw, disks)}
 	series, e := gcpReadings(x, m[3])
 	out["series"] = series
 	if e != "" {
 		out["series_error"] = e
 	}
 	return out
-}
-
-// gcpPowerWhy: a start, stop or reset refused: no such instance (gone), one
-// its state does not allow now (conflict), else as gcpWhy.
-func gcpPowerWhy(status int, j any) string {
-	if status == 404 {
-		return "gone"
-	}
-	e := jObj(jObj(j)["error"])
-	for _, l := range [][]any{jArr(e["errors"]), jArr(e["details"])} {
-		for _, v := range l {
-			if r, ok := jObj(v)["reason"].(string); ok && gcpNotNowRe.MatchString(r) {
-				return "conflict"
-			}
-		}
-	}
-	if status == 409 || e["status"] == "FAILED_PRECONDITION" || e["status"] == "ABORTED" {
-		return "conflict"
-	}
-	return gcpWhy(status, j)
-}
-
-// gcpPower: an instance started, stopped or reset (ref as for detail), done
-// once Compute Engine accepts it, the operation it answers with not waited
-// for. It is read first: its name held by another instance since (another
-// id) is gone, and nothing is asked of that one. An operation that has
-// already ended in errors is a refusal of the kind they name. A second try
-// after a throttle carries the same requestId.
-func gcpPower(x *gcpX, ref, action string) map[string]any {
-	m, verb := gcpVM(ref), gcpVerbs[action]
-	if m == nil || verb == "" {
-		return cloudFail("bad-request")
-	}
-	if f := x.buy(); f != nil {
-		return f
-	}
-	at := gcpCompute + x.project + "/zones/" + m[1] + "/instances/" + m[2]
-	g, f := x.calm("GET", at, gcpGone)
-	if f != nil {
-		return f
-	}
-	if jObj(g)["id"] != m[3] {
-		return cloudFail("gone")
-	}
-	d, f := x.calm("POST", at+"/"+verb+"?requestId="+gcpUUID(), gcpPowerWhy)
-	if f != nil {
-		return f
-	}
-	op := jObj(d)
-	if l, ok := jObj(op["error"])["errors"].([]any); ok && len(l) > 0 {
-		codes := []string{}
-		for _, e := range l {
-			c, _ := jObj(e)["code"].(string)
-			codes = append(codes, c)
-		}
-		if cloudHas(codes, "RESOURCE_NOT_FOUND") {
-			return cloudFail("gone")
-		}
-		for _, c := range codes {
-			if gcpNotNowRe.MatchString(c) {
-				return cloudFail("conflict")
-			}
-		}
-		return cloudFail("refused")
-	}
-	switch jsS(op, "status") {
-	case "PENDING", "RUNNING", "DONE":
-		return map[string]any{"ok": true, "state": ""}
-	}
-	return cloudFail("refused")
 }

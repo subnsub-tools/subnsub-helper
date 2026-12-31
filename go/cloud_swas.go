@@ -2,7 +2,7 @@ package main
 
 // ── Alibaba Cloud Simple Application Server (SWAS-OPEN) ──
 //
-// Read and changed with the Alibaba Cloud card's pair (cloud_aly.go, whose
+// Read with the Alibaba Cloud card's pair (cloud_aly.go, whose
 // signer this uses and which finds the regions), as
 // functions/_lib/aliyun-swas.js answered until 2026-12-14. API version
 // 2020-06-01, on swas.<region>.aliyuncs.com alone:
@@ -13,16 +13,12 @@ package main
 //                                 what went past it, in bytes
 //   ListPlans                     the region's plans, for each one's price
 //   ListFirewallRules             each server's firewall rules
-// What is changed: rules added with CreateFirewallRules, taken away with
-// DeleteFirewallRules by their IDs. Each write carries a ClientToken of its
-// own, so the one retry after throttling cannot apply it twice.
 // One server opened (sasDetail): ListInstances of that server alone and
-// DescribeMonitorData for its last 24 hours. What is done to it (sasPower):
-// StartInstance, StopInstance and RebootInstance; StopInstances with
-// ForceStop and RebootInstances with ForceReboot for at once.
+// DescribeMonitorData for its last 24 hours. Nothing is changed (user
+// 2026-12-31): no rule is created or deleted, no server started, stopped or
+// rebooted.
 
 import (
-	"encoding/json"
 	"math"
 	"regexp"
 	"strconv"
@@ -38,19 +34,14 @@ const (
 	// throttled once
 	sasRulesMax = 16
 	sasAtOnce   = 4
-	// rules written in one call: they travel in the query
-	sasWriteMax = 10
 )
 
 var (
 	sasInsRe    = regexp.MustCompile(`^[A-Za-z0-9]{8,64}$`)
 	sasRuleIDRe = regexp.MustCompile(`^[A-Za-z0-9]{8,64}$`)
-	sasRemoveRe = regexp.MustCompile(`^id:([A-Za-z0-9]{8,64})~([0-9a-f]{18})$`)
 	sasV4Re     = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d{1,2}))?$`)
 	sasSpanRe   = regexp.MustCompile(`^(-?\d{1,5})(?:/(-?\d{1,5}))?$`)
 	sasCurRe    = regexp.MustCompile(`^[A-Z]{3}$`)
-	sasLateRe   = regexp.MustCompile(`(?i)^(?:expired|overdue)$`)
-	sasStateRe  = regexp.MustCompile(`^Incorrect(?:Instance|Disk)?Status`)
 	sasNotWord  = regexp.MustCompile(`[^a-z0-9]`)
 )
 
@@ -411,190 +402,6 @@ func sasFirewall(x *alyX) map[string]any {
 	return map[string]any{"ok": true, "region": x.region, "captured_at": x.now.Unix(), "machines": machines, "sets": l, "partial": partial, "count": len(list), "more": more || len(list) > sasRulesMax}
 }
 
-// sasRule: a rule from the card, as CreateFirewallRules takes it; nil when
-// it is not one this card makes. The firewall lets in TCP, UDP or ICMP
-// (every type) from an IPv4 block; it has no priorities, so one copied from
-// another provider's rule is let go.
-func sasRule(raw json.RawMessage) map[string]any {
-	x, ok := cloudRuleOf(raw)
-	if !ok {
-		return nil
-	}
-	proto, _ := x.Proto.(string)
-	P, ok := map[string]string{"tcp": "TCP", "udp": "UDP", "icmp": "ICMP"}[proto]
-	if !ok {
-		return nil
-	}
-	src := ""
-	if s, ok := x.Src.(string); ok && alyCidr4Re.MatchString(strings.TrimSpace(s)) {
-		src = sasV4(s)
-	}
-	if src == "" {
-		return nil
-	}
-	port := "-1/-1"
-	switch {
-	case P == "ICMP":
-		if l, ok := x.Icmp.([]any); ok {
-			for _, v := range l {
-				if f, fok := jsPlus(v); v != nil && (!fok || f != -1) {
-					return nil
-				}
-			}
-		}
-	case x.From == nil && x.To == nil:
-		// no ports named is every port
-		port = "1/65535"
-	default:
-		from, fok := jsPlus(x.From)
-		to, tok := jsPlus(x.To)
-		if !fok || !tok || !(from >= 1 && to >= from && to <= 65535) || from != math.Trunc(from) || to != math.Trunc(to) {
-			return nil
-		}
-		port = jsNum(from) + "/" + jsNum(to)
-	}
-	r := map[string]any{"RuleProtocol": P, "Port": port, "SourceCidrIp": src}
-	if s, ok := x.Note.(string); ok {
-		if note := cloudCut(s, 200); note != "" {
-			r["Remark"] = note
-		}
-	}
-	return r
-}
-
-// sasSame: a rule there already that lets in what one being added would:
-// accepting, the same protocol (one for both TCP and UDP lets in either),
-// the same ports, the same source.
-func sasSame(p, w map[string]any) bool {
-	P, W := sasProto(p), sasProto(w)
-	if sasPolicy(p) != "accept" || !(P == W || (P == "TCP+UDP" && (W == "TCP" || W == "UDP"))) {
-		return false
-	}
-	var a0, a1, b0, b1 any
-	aok, bok := true, true
-	if W != "ICMP" {
-		a0, a1, aok = sasSpan(p["Port"])
-		b0, b1, bok = sasSpan(w["Port"])
-	}
-	return aok && bok && a0 == b0 && a1 == b1 && sasV4(sasSrc(p)) == sasV4(sasSrc(w))
-}
-
-// sasWritten: a part of the rules being added, as CreateFirewallRules takes
-// them (JSON, each rule's names in the order the card's were).
-func sasWritten(part []alyFresh) string {
-	type rule struct {
-		RuleProtocol string `json:"RuleProtocol"`
-		Port         string `json:"Port"`
-		SourceCidrIp string `json:"SourceCidrIp"`
-		Remark       string `json:"Remark,omitempty"`
-	}
-	l := make([]rule, len(part))
-	for i, f := range part {
-		l[i] = rule{jStr(f.w["RuleProtocol"]), jStr(f.w["Port"]), jStr(f.w["SourceCidrIp"]), jStr(f.w["Remark"])}
-	}
-	b, _ := ociJSON(l)
-	return string(b)
-}
-
-// sasChange: rules added to one server's firewall and others taken from it,
-// as alyChange answers.
-func sasChange(x *alyX, set, kind string, add []json.RawMessage, remove []string) map[string]any {
-	if !sasInsRe.MatchString(set) || (kind != "" && kind != "sas") || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 {
-		return cloudFail("bad-request")
-	}
-	want := make([]map[string]any, len(add))
-	for i, a := range add {
-		if want[i] = sasRule(a); want[i] == nil {
-			return cloudFail("bad-rule")
-		}
-	}
-	named := make([][]string, len(remove))
-	for i, r := range remove {
-		if named[i] = sasRemoveRe.FindStringSubmatch(r); named[i] == nil {
-			return cloudFail("bad-request")
-		}
-	}
-	cur, fail := sasRules(x, set)
-	if fail != nil {
-		return fail
-	}
-	addDid, rmDid := make([]string, len(want)), make([]string, len(named))
-	here := []alyHeld{}
-	for i, n := range named {
-		var p map[string]any
-		for _, c := range cur {
-			if c["RuleId"] == n[1] {
-				p = c
-				break
-			}
-		}
-		dup := false
-		for _, h := range here {
-			dup = dup || h.id == n[1]
-		}
-		if p == nil || dup {
-			rmDid[i] = "gone"
-			continue
-		}
-		if sasMark(p) != n[2] {
-			return cloudFail("changed")
-		}
-		// a rule the card shows as limited, one that drops or one from what is
-		// not an address block is not one it takes away
-		if sasLimited(p) || sasPolicy(p) != "accept" || sasV4(sasSrc(p)) == "" {
-			return cloudFail("bad-request")
-		}
-		here = append(here, alyHeld{i, n[1], p})
-	}
-	for _, w := range want {
-		for _, h := range here {
-			if sasSame(h.p, w) {
-				return cloudFail("bad-request")
-			}
-		}
-	}
-	fresh := []alyFresh{}
-	for i, w := range want {
-		there := false
-		for _, p := range cur {
-			there = there || sasSame(p, w)
-		}
-		for _, f := range fresh {
-			there = there || sasSame(f.w, w)
-		}
-		if there {
-			addDid[i] = "existed"
-		} else {
-			fresh = append(fresh, alyFresh{i, w})
-		}
-	}
-	// what is added first: a source moved to a new address keeps its way in
-	// until the old one goes
-	for k := 0; k < len(fresh); k += sasWriteMax {
-		part := fresh[k:min(len(fresh), k+sasWriteMax)]
-		if a := x.sas("CreateFirewallRules", map[string]string{"InstanceId": set, "FirewallRules": sasWritten(part), "ClientToken": alyNonce()}); a.fail != nil {
-			return cloudFailed(a.fail, addDid, rmDid)
-		}
-		for _, f := range part {
-			addDid[f.i] = "added"
-		}
-	}
-	for k := 0; k < len(here); k += sasWriteMax {
-		part := here[k:min(len(here), k+sasWriteMax)]
-		ids := make([]string, len(part))
-		for i, h := range part {
-			ids[i] = h.id
-		}
-		if d := x.sas("DeleteFirewallRules", map[string]string{"InstanceId": set, "RuleIds": strings.Join(ids, ","), "ClientToken": alyNonce()}); d.fail != nil {
-			return cloudFailed(d.fail, addDid, rmDid)
-		}
-		for _, h := range part {
-			rmDid[h.i] = "removed"
-		}
-	}
-	return cloudTally(addDid, rmDid, nil)
-}
-
 // ── one server ──
 
 // sasDay: what the service keeps of a server (DescribeMonitorData): its CPU
@@ -728,50 +535,9 @@ func sasDetail(x *alyX, ref string) map[string]any {
 		info["tags"] = tags
 	}
 	state := strings.ToLower(jText(o["Status"], 20))
-	locked := jText(o["DisableReason"], 20) != "" || sasLateRe.MatchString(alyOrS(o["BusinessStatus"]))
-	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": alyOr(jText(o["InstanceName"], 80), ref), "state": state, "actions": alyActions(state, locked, "running", "stopped"), "info": info, "series": series}
+	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": alyOr(jText(o["InstanceName"], 80), ref), "state": state, "info": info, "series": series}
 	if serr != "" {
 		out["series_error"] = serr
 	}
 	return out
-}
-
-// sasPowerCall: StartInstance, StopInstance and RebootInstance name one
-// server and shut it down in order; at once is only offered by
-// StopInstances (ForceStop) and RebootInstances (ForceReboot), which name a
-// list of servers, here of one.
-var sasPowerCall = map[string][3]string{
-	"start":    {"StartInstance", "", ""},
-	"stop":     {"StopInstance", "", ""},
-	"reboot":   {"RebootInstance", "", ""},
-	"poweroff": {"StopInstances", "ForceStop", "true"},
-	"reset":    {"RebootInstances", "ForceReboot", "true"},
-}
-
-// sasPower: a server started, stopped or restarted, as alyPower answers. Its
-// ClientToken keeps the one retry after throttling from asking twice.
-func sasPower(x *alyX, ref, action string) map[string]any {
-	how, ok := sasPowerCall[action]
-	if !sasInsRe.MatchString(ref) || !ok {
-		return cloudFail("bad-request")
-	}
-	p := map[string]string{"ClientToken": alyNonce()}
-	if how[1] != "" {
-		ids, _ := ociJSON([]string{ref})
-		p["InstanceIds"], p[how[1]] = string(ids), how[2]
-	} else {
-		p["InstanceId"] = ref
-	}
-	r := x.sas(how[0], p)
-	if r.fail != nil {
-		e := r.fail["error"].(string)
-		switch {
-		case sasStateRe.MatchString(r.code):
-			e = "conflict"
-		case r.code == "InvalidInstanceId.NotFound":
-			e = "gone"
-		}
-		return cloudFail(e)
-	}
-	return map[string]any{"ok": true, "state": ""}
 }

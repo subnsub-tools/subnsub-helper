@@ -24,8 +24,8 @@ package main
 //   where   the regions one service (svc: ec2 or ls) has instances in
 //   list    what else the account has, a kind at a time (cloud_awslist.go)
 // and of one service in one region (svc, region): summary, firewall,
-// detail, a change of one set's rules, an action asked of an instance
-// (cloud_ec2.go, cloud_lightsail.go).
+// detail (cloud_ec2.go, cloud_lightsail.go). Nothing is changed (user
+// 2026-12-31).
 
 import (
 	"bytes"
@@ -80,32 +80,6 @@ func init() {
 		Check:     awsCheck,
 		Public:    []string{"keyId"},
 		Read:      awsRead,
-		Change: func(ctx context.Context, k cloudKey, c cloudChange) map[string]any {
-			key := awsKeyOf(k)
-			if !awsRegionOK(c.Region) {
-				return cloudFail("bad-request")
-			}
-			switch c.Svc {
-			case "ec2":
-				return cloudTold(ec2Change(awsAt(ctx, key, c.Region, awsNow(), awsCallMS), c.Set, c.Kind, c.Add, c.Remove))
-			case "ls":
-				return cloudTold(lsChange(awsAt(ctx, key, c.Region, awsNow(), awsCallMS), c.Set, c.Add, c.Remove))
-			}
-			return cloudFail("bad-request")
-		},
-		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
-			key := awsKeyOf(k)
-			if !awsRegionOK(q.Region) || !cloudPowerAction[q.Action] || !cloudRefOK(q.Ref) {
-				return cloudFail("bad-request")
-			}
-			switch q.Svc {
-			case "ec2":
-				return cloudTold(ec2Power(awsAt(ctx, key, q.Region, awsNow(), awsCallMS), q.Ref, q.Action))
-			case "ls":
-				return cloudTold(lsPower(awsAt(ctx, key, q.Region, awsNow(), awsCallMS), q.Ref, q.Action))
-			}
-			return cloudFail("bad-request")
-		},
 	}
 }
 
@@ -181,8 +155,6 @@ func awsRead(ctx context.Context, k cloudKey, q cloudQuery) any {
 var (
 	cloudOwnerRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	cloudDid     = map[string]bool{"added": true, "existed": true, "removed": true, "gone": true, "": true}
-	// cloudPowerAction: what a card may ask of an instance.
-	cloudPowerAction = map[string]bool{"start": true, "stop": true, "reboot": true, "poweroff": true, "reset": true}
 )
 
 // cloudRefOK: the shape any instance's ref has before its provider's code
@@ -199,9 +171,8 @@ func cloudRefOK(s string) bool {
 	return true
 }
 
-// cloudTold: a refusal says its kind alone, never the provider's words;
-// once part of a change was written, also what became of each rule asked
-// for; and whose the key is, where that was found.
+// cloudTold: a refusal says its kind alone, never the provider's words; and
+// whose the key is, where that was found.
 func cloudTold(out map[string]any) map[string]any {
 	if out == nil {
 		return cloudFail("refused")

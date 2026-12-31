@@ -32,26 +32,17 @@ package main
                           the same account replaces it; with keep, only where
                           none or this very key is), { op: rm, id, mark? }
                           one forgotten.
-     command cloud        { q, ok? }: a change, q the request (written into
-                          the line as it was hashed), with the id of the
-                          command that carries it: rules added to a
-                          provider's firewalls or taken from them (change,
-                          a list of them, one set each), an instance started,
-                          stopped or restarted (power).
-   Both commands are signed by a pinned dashboard key (signing.go), come by
-   the tunnel alone (console.go mailboxRefusal), and are never a portable
+   The command is signed by a pinned dashboard key (signing.go), comes by
+   the tunnel alone (console.go mailboxRefusal), and is never a portable
    copy's or a delegated key's.
 
-   What widens: a change that lets anything in, and any power action, waits
-   for the owner's passkey as well (2026-12-13: a rule change that widens
-   access, and starting or stopping a machine). The passkey is asked on
-   approve.subnsub.com, over SHA-256 of a version line of this file's own and
-   the hash of q (cloudOkChallenge); q holds the command's id, which a
-   command may use once, so an approval answers one press. A browser's key
-   is used by whatever runs in the Dashboard's page; a press on the approving
-   page's button is not. Only a passkey pinned at this machine counts, as for
-   the helper network (net.go netOkBy): one a browser's key added from afar
-   could be that key's own approver. Taking a rule away needs no passkey.
+   Nothing is changed at a provider (user 2026-12-31: the Dashboard shows
+   and changes nothing; what is to be changed is changed in the provider's
+   own console, which the page links to). From 2026-12-13 until then a
+   command named cloud added and took away firewall rules and started and
+   stopped instances, the widening ones on the owner's passkey: there is no
+   such command any more, and no provider here has a call that changes
+   anything.
 
    What is sent where: each provider's requests go to its own API's hosts,
    built here from what the key names (an Oracle Cloud region is checked for
@@ -64,7 +55,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -82,20 +72,14 @@ import (
 
 const (
 	cloudKeysFile = "cloud-keys.json"
-	// cloudOkVersion: the version line of an approval of a cloud change.
-	// approve-page.js hashes under it when told v "cloud"; the helper
-	// network's (net.go netOkSigVersion) and an enrolment's are others, so
-	// no approval can be shown as another.
-	cloudOkVersion = "subnsub-cloud-ok-v1"
 	// cloudCmdMax: a cloud command's line. A key's private half in PEM is
-	// some 1.7 KB (RSA 2048) to 3.3 KB (RSA 4096); a change of 40 rules with
-	// its approval is about as much. Under the command frame's own ceiling.
+	// some 1.7 KB (RSA 2048) to 3.3 KB (RSA 4096). Under the command frame's own ceiling.
 	cloudCmdMax = 12 << 10
 	// cloudReadMax: a reading's body.
 	cloudReadMax = 4 << 10
 	// cloudKeysMax: every key of every provider kept here.
 	cloudKeysMax = 64
-	// cloudAtOnce: readings and changes asked of the providers at one time.
+	// cloudAtOnce: readings asked of the providers at one time.
 	cloudAtOnce = 4
 	// cloudPerMinute: readings of one account a minute; the page reads when
 	// a card is drawn and on a press, so this is a guard, not a pace.
@@ -117,16 +101,15 @@ type cloudFile struct {
 	Keys []cloudKey `json:"keys"`
 }
 
-// cloudQuery is what the page asks: a reading's body, or a change's q.
+// cloudQuery is what the page asks: a reading's body.
 type cloudQuery struct {
-	// The id of the command that carries a change (it is what its approval
-	// answers); empty in a reading.
-	ID     string `json:"id,omitempty"`
-	P      string `json:"p"`
-	Op     string `json:"op"`
-	Acct   string `json:"acct,omitempty"`
-	Ref    string `json:"ref,omitempty"`
-	Action string `json:"action,omitempty"`
+	// ID: what a change carried while there were changes; a reading with
+	// one is refused (cloudAnswer).
+	ID   string `json:"id,omitempty"`
+	P    string `json:"p"`
+	Op   string `json:"op"`
+	Acct string `json:"acct,omitempty"`
+	Ref  string `json:"ref,omitempty"`
 	// Svc and Region: which of a provider's services, and where, for those
 	// that have more than one (AWS: ec2, ls; Alibaba Cloud: ecs, sas).
 	Svc    string `json:"svc,omitempty"`
@@ -152,39 +135,6 @@ type cloudQuery struct {
 	// Raw: what the provider answered the reading with, field by field, in
 	// place of what the card is told (cloud_raw.go).
 	Raw bool `json:"raw,omitempty"`
-	// Changes: what a change does, a set at a time, in order. The Firewalls
-	// card applies all it has staged with one press, and one passkey
-	// answers for all of them.
-	Changes []cloudChange `json:"changes,omitempty"`
-}
-
-// cloudChange: rules added to one set of a key's account, others taken from it.
-type cloudChange struct {
-	Acct   string            `json:"acct"`
-	Svc    string            `json:"svc,omitempty"`
-	Region string            `json:"region,omitempty"`
-	Set    string            `json:"set"`
-	Kind   string            `json:"kind"`
-	Add    []json.RawMessage `json:"add,omitempty"`
-	Remove []string          `json:"remove,omitempty"`
-}
-
-// cloudChangesMax: the sets one change may touch.
-const cloudChangesMax = 24
-
-// cloudWidens: q lets something in that was not, or acts on an instance.
-// Every provider is held to the same: taking a rule away is all that needs
-// no passkey.
-func cloudWidens(q cloudQuery) bool {
-	if q.Op != "change" {
-		return true
-	}
-	for _, c := range q.Changes {
-		if len(c.Add) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // cloudProvider is what one provider is here.
@@ -205,11 +155,6 @@ type cloudProvider struct {
 	// Read answers the readings the provider has, and bad-request to any
 	// other.
 	Read func(ctx context.Context, k cloudKey, q cloudQuery) any
-	// Change: one set's rules; Power: an instance's action (q's Ref and
-	// Action, and its Svc and Region where the provider has them). Neither
-	// where a provider is only read.
-	Change func(ctx context.Context, k cloudKey, c cloudChange) map[string]any
-	Power  func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any
 }
 
 // cloudProviders: every provider this helper asks. One added here is
@@ -447,7 +392,7 @@ func cloudAnswer(ctx context.Context, q cloudQuery, now time.Time) any {
 	default:
 		return cloudFail("bad-request")
 	}
-	if q.ID != "" || len(q.Changes) > 0 {
+	if q.ID != "" {
 		return cloudFail("bad-request")
 	}
 	prov := cloudProviders[q.P]
@@ -495,30 +440,10 @@ type cloudKeyCmd struct {
 	Mark string `json:"mark,omitempty"`
 }
 
-// cloudCmd is cloud's line: the request, and the passkey's word on it where
-// it widens. Q is kept as it is written in the line, the bytes the page
-// hashed and the approval is over.
-type cloudCmd struct {
-	Q  json.RawMessage `json:"q"`
-	Ok *cloudOkAs      `json:"ok,omitempty"`
-}
-
-// cloudOkAs: an assertion, as the approving page answers it.
-type cloudOkAs struct {
-	AD  string `json:"ad"`
-	CD  string `json:"cd"`
-	Sig string `json:"sig"`
-}
-
-// runCloudCommand runs cloud and cloud-key, verified already (direct.go).
+// runCloudCommand runs cloud-key, verified already (direct.go).
 func runCloudCommand(ctx context.Context, c consoleCmd) consoleResult {
 	res := consoleResult{ID: c.ID, Kind: c.Kind, Code: -1}
-	var data any
-	if c.Kind == "cloud-key" {
-		data = runCloudKey(c.Cmd)
-	} else {
-		data = runCloudChange(ctx, c.ID, c.Cmd, time.Now())
-	}
+	data := runCloudKey(c.Cmd)
 	if m, ok := data.(map[string]any); ok {
 		if v, _ := m["ok"].(bool); v {
 			res.Code = 0
@@ -601,139 +526,6 @@ func runCloudKey(line string) any {
 		return cloudKeysView()
 	}
 	return cloudFail("bad-request")
-}
-
-func runCloudChange(ctx context.Context, cid, line string, now time.Time) any {
-	var c cloudCmd
-	dec := json.NewDecoder(strings.NewReader(line))
-	dec.DisallowUnknownFields()
-	if line == "" || len(line) > cloudCmdMax || dec.Decode(&c) != nil || len(c.Q) == 0 || c.Q[0] != '{' {
-		return cloudFail("bad-request")
-	}
-	var q cloudQuery
-	qd := json.NewDecoder(strings.NewReader(string(c.Q)))
-	qd.DisallowUnknownFields()
-	if qd.Decode(&q) != nil {
-		return cloudFail("bad-request")
-	}
-	// The request names the command that carries it: an approval of it is
-	// good for this command, which runs once (signing.go rememberCommand).
-	if q.ID == "" || q.ID != cid {
-		return cloudFail("bad-request")
-	}
-	prov := cloudProviders[q.P]
-	if prov == nil || prov.Change == nil || prov.Power == nil {
-		return cloudFail("bad-request")
-	}
-	// what readings alone are asked with
-	if len(q.Known) > 0 || len(q.Not) > 0 || q.What != "" || len(q.Regions) > 0 || q.From != 0 || q.Of != "" || q.Org != nil || q.Mark != "" {
-		return cloudFail("bad-request")
-	}
-	switch q.Op {
-	case "power":
-		if q.Acct == "" || q.Ref == "" || q.Action == "" || len(q.Changes) > 0 {
-			return cloudFail("bad-request")
-		}
-	case "change":
-		if len(q.Changes) == 0 || len(q.Changes) > cloudChangesMax || q.Acct != "" || q.Ref != "" || q.Action != "" || q.Svc != "" || q.Region != "" {
-			return cloudFail("bad-request")
-		}
-	default:
-		return cloudFail("bad-request")
-	}
-	if cloudWidens(q) {
-		if c.Ok == nil {
-			return cloudFail("needs-passkey")
-		}
-		if !cloudOkBy(string(c.Q), *c.Ok) {
-			return cloudFail("passkey-refused")
-		}
-	}
-	// Every key the request names, before anything is asked: one no longer
-	// kept here stops the whole of it.
-	keys := map[string]cloudKey{}
-	accts := []string{q.Acct}
-	if q.Op == "change" {
-		accts = accts[:0]
-		for _, ch := range q.Changes {
-			accts = append(accts, ch.Acct)
-		}
-	}
-	for _, a := range accts {
-		k, ok := cloudKeyFor(q.P, a)
-		if !ok {
-			return cloudFail("no-key")
-		}
-		keys[a] = k
-	}
-	if !cloudSlot(ctx) {
-		return cloudFail("busy")
-	}
-	defer func() { <-cloudSlots }()
-	// Not the request's context: a change once begun is carried to its end
-	// though the page that asked has gone, so what was written is all known
-	// here and none of it half.
-	cx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	if q.Op == "power" {
-		return cloudPlainZero(prov.Power(cx, keys[q.Acct], q))
-	}
-	// One set after another, as the card staged them. A set that refused
-	// part of its changes is not sent the rest: what follows for it is
-	// answered as not tried.
-	results := make([]map[string]any, len(q.Changes))
-	failed := map[string]bool{}
-	all := true
-	for i, ch := range q.Changes {
-		set := ch.Acct + "\n" + ch.Svc + "\n" + ch.Region + "\n" + ch.Set
-		if failed[set] {
-			results[i] = map[string]any{"ok": false, "error": "skipped"}
-			all = false
-			continue
-		}
-		r := prov.Change(cx, keys[ch.Acct], ch)
-		if r == nil {
-			r = cloudFail("refused")
-		}
-		if v, _ := r["ok"].(bool); !v {
-			failed[set] = true
-			all = false
-		}
-		results[i] = cloudPlainZero(r).(map[string]any)
-	}
-	return map[string]any{"ok": all, "results": results}
-}
-
-// cloudOkChallenge is the 32 bytes the passkey must have been asked to sign
-// for a change asked as q: q's hash, in base64 as the approving page is
-// handed it, as one length-prefixed field under the version line.
-func cloudOkChallenge(q string) []byte {
-	d := sha256.Sum256([]byte(q))
-	f := base64.StdEncoding.EncodeToString(d[:])
-	sum := sha256.Sum256([]byte(cloudOkVersion + "\n" + strconv.Itoa(len(f)) + ":" + f + "\n"))
-	return sum[:]
-}
-
-// cloudOkBy: a passkey pinned at this machine, and not removed, signed this
-// approval of q.
-func cloudOkBy(q string, ok cloudOkAs) bool {
-	ad := exactBase64(ok.AD, enrollAuthDataMax)
-	cd := exactBase64(ok.CD, enrollClientDataMax)
-	sig := exactBase64(ok.Sig, 1024)
-	if ad == nil || cd == nil || sig == nil {
-		return false
-	}
-	var pinned []passkey
-	for _, p := range loadPasskeys() {
-		if !p.byKey && !passkeyRevoked(p.fp) {
-			pinned = append(pinned, p)
-		}
-	}
-	if len(pinned) == 0 {
-		return false
-	}
-	_, why := assertedBy(ad, cd, sig, cloudOkChallenge(q), pinned)
-	return why == ""
 }
 
 // ── what every provider shares ─────────────────────────────────────────

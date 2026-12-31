@@ -446,34 +446,6 @@ func jsKeysWalk(dec *json.Decoder, path []string) []string {
 	return keys
 }
 
-// cloudCut16: a note as a provider keeps it: no control characters, at most
-// n characters as JavaScript counts them (a character past U+FFFF is two),
-// no half of a pair cut off.
-func cloudCut16(s string, n int) string {
-	t := jsTrim(strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == '<' || r == '>' {
-			return ' '
-		}
-		return r
-	}, s))
-	units, cut := 0, -1
-	for i, r := range t {
-		w := 1
-		if r > 0xffff {
-			w = 2
-		}
-		if units+w > n {
-			cut = i
-			break
-		}
-		units += w
-	}
-	if cut < 0 {
-		return t
-	}
-	return jsTrim(t[:cut])
-}
-
 // jsTrim: String.prototype.trim: JavaScript's white space and line ends
 // (U+FEFF among them, U+0085 not).
 func jsTrim(s string) string {

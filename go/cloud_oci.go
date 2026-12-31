@@ -25,10 +25,8 @@ package main
      detail    one instance, named by its OCID: the instance, its image, its
                boot volume and the backup policy on it, and its last 24 hours
                as the Compute Instance Monitoring plugin reported them.
-   What is changed: one ingress rule added to, or taken from, one security
-   list (read again first and written with its etag, so a list changed in
-   between is not overwritten) or one network security group; and an
-   instance started, stopped, restarted or powered off (InstanceAction).
+   Nothing is changed (user 2026-12-31): no rule is written to a security
+   list or a network security group, and no InstanceAction is asked.
 
    A rule's ref is computed here as oci.js computed it (the same text hashed
    the same way), so a ref the card kept from before still names its rule. */
@@ -38,7 +36,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/md5"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -79,8 +76,6 @@ var (
 	ociInstanceRe = regexp.MustCompile(`^ocid1\.instance\.oc1\.[a-z0-9-]{1,40}\.[a-z0-9]{20,100}$`)
 	ociADRe       = regexp.MustCompile(`^[A-Za-z0-9]{1,20}:[A-Za-z0-9-]{1,60}$`)
 	ociSrcRe      = regexp.MustCompile(`(?i)^(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}$|^[0-9a-f:]+/\d{1,3}$`)
-	ociSeclistRef = regexp.MustCompile(`^h:([0-9a-f]{18})$`)
-	ociNSGRef     = regexp.MustCompile(`^id:([\w.-]{1,80})~([0-9a-f]{18})$`)
 	ociMailRe     = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
 	ociADPrefix   = regexp.MustCompile(`^[A-Za-z0-9]+:`)
 )
@@ -95,26 +90,6 @@ func init() {
 		Check:  ociCheck,
 		Public: []string{"tenancy", "user", "fingerprint", "region"},
 		Read:   ociRead,
-		Change: func(ctx context.Context, k cloudKey, c cloudChange) map[string]any {
-			s := ociSignerOf(k)
-			if s == nil {
-				return cloudFail("bad-key-file")
-			}
-			if c.Svc != "" || c.Region != "" {
-				return cloudFail("bad-request")
-			}
-			return ociChange(ctx, s, c.Set, c.Kind, c.Add, c.Remove)
-		},
-		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
-			s := ociSignerOf(k)
-			if s == nil {
-				return cloudFail("bad-key-file")
-			}
-			if q.Svc != "" || q.Region != "" {
-				return cloudFail("bad-request")
-			}
-			return ociPower(ctx, s, q.Ref, q.Action)
-		},
 	}
 }
 
@@ -1174,271 +1149,7 @@ type ociSubnet struct {
 	res  ociRes
 }
 
-// ociTally: what became of each rule asked for.
-func ociTally(add, rm []string, out map[string]any) map[string]any {
-	n := func(list []string, v string) int {
-		c := 0
-		for _, x := range list {
-			if x == v {
-				c++
-			}
-		}
-		return c
-	}
-	out["added"] = n(add, "added")
-	out["existed"] = n(add, "existed")
-	out["removed"] = n(rm, "removed")
-	out["gone"] = n(rm, "gone")
-	out["did"] = map[string]any{"add": add, "rm": rm}
-	return out
-}
-
-// ociRefused: a refusal once part of a change was written: its kind, and
-// what became of each rule as far as it went (as the site's
-// functions/_lib/cloudep.js told it until 2026-12-14: the counts above zero,
-// and did).
-func ociRefused(code string, add, rm []string) map[string]any {
-	o := map[string]any{"ok": false, "error": code}
-	t := ociTally(add, rm, map[string]any{})
-	for _, k := range []string{"added", "existed", "removed", "gone"} {
-		if t[k].(int) > 0 {
-			o[k] = t[k]
-		}
-	}
-	o["did"] = t["did"]
-	return o
-}
-
-// ociChange: rules added to one set and others taken from it. A security
-// list is written whole, once: read now, changed by these rules, written back
-// only if no one has written it since (its etag). A network security group
-// takes the added ones first, then the removed ones, so a source moved to a
-// new address keeps its way in. A rule to be taken is named by what it let
-// in when it was read: an NSG rule changed since in place, or a list rule no
-// longer there while others are added (a source moved), writes nothing.
-func ociChange(ctx context.Context, s *ociSigner, set, kind string, add []json.RawMessage, remove []string) map[string]any {
-	if !ociOCIDRe.MatchString(set) || (kind != "seclist" && kind != "nsg") || len(add)+len(remove) < 1 || len(add) > 40 || len(remove) > 40 {
-		return cloudFail("bad-request")
-	}
-	nsg := kind == "nsg"
-	want := make([]map[string]any, len(add))
-	for i, a := range add {
-		if want[i] = ociRule(a, nsg); want[i] == nil {
-			return cloudFail("bad-rule")
-		}
-	}
-	ref := ociSeclistRef
-	if nsg {
-		ref = ociNSGRef
-	}
-	for _, r := range remove {
-		if !ref.MatchString(r) {
-			return cloudFail("bad-request")
-		}
-	}
-	base := "/20160918/securityLists/" + url.PathEscape(set)
-	if nsg {
-		base = "/20160918/networkSecurityGroups/" + url.PathEscape(set)
-	}
-	didAdd, didRm := make([]string, len(want)), make([]string, len(remove))
-	if nsg {
-		got, _, f := s.pages(ctx, base+"/securityRules", 3, "direction", "INGRESS")
-		if f != nil {
-			return ociFailOut(f)
-		}
-		var have []map[string]any
-		for _, x := range got {
-			if o := ociObj(x); ociStr(o["direction"]) == "INGRESS" {
-				have = append(have, o)
-			}
-		}
-		marks := make([]string, len(have))
-		for i, x := range have {
-			marks[i] = ociHash(ociCanon(x, false))
-		}
-		type rmAt struct {
-			i  int
-			id string
-			at int
-		}
-		var ids []rmAt
-		for i, r := range remove {
-			m := ociNSGRef.FindStringSubmatch(r)
-			id, mark := m[1], m[2]
-			at := -1
-			for k, x := range have {
-				if ociStr(x["id"]) == id {
-					at = k
-					break
-				}
-			}
-			dup := false
-			for _, x := range ids {
-				if x.id == id {
-					dup = true
-				}
-			}
-			if at < 0 || dup {
-				didRm[i] = "gone"
-				continue
-			}
-			if marks[at] != mark {
-				return cloudFail("changed")
-			}
-			ids = append(ids, rmAt{i, id, at})
-		}
-		// a rule taken away and the same let back in, in one request, is not
-		// a change this makes
-		leaving := map[string]bool{}
-		for _, x := range ids {
-			leaving[ociCanon(have[x.at], false)] = true
-		}
-		for _, w := range want {
-			if leaving[ociCanon(w, false)] {
-				return cloudFail("bad-request")
-			}
-		}
-		type freshAt struct {
-			i int
-			w map[string]any
-		}
-		var fresh []freshAt
-		for i, w := range want {
-			bw := ociCanon(w, false)
-			found := false
-			for _, x := range have {
-				if ociCanon(x, false) == bw {
-					found = true
-				}
-			}
-			for _, f := range fresh {
-				if ociCanon(f.w, false) == bw {
-					found = true
-				}
-			}
-			if found {
-				didAdd[i] = "existed"
-			} else {
-				fresh = append(fresh, freshAt{i, w})
-			}
-		}
-		for k := 0; k < len(fresh); k += ociNSGBatch {
-			part := fresh[k:min(k+ociNSGBatch, len(fresh))]
-			rules := make([]map[string]any, len(part))
-			for j, f := range part {
-				rules[j] = f.w
-			}
-			a := s.calm(ctx, http.MethodPost, "iaas", base+"/actions/addSecurityRules", map[string]any{"securityRules": rules}, nil)
-			if a.Fail != nil {
-				return ociRefused(a.Fail.Error, didAdd, didRm)
-			}
-			for _, f := range part {
-				didAdd[f.i] = "added"
-			}
-		}
-		for k := 0; k < len(ids); k += ociNSGBatch {
-			part := ids[k:min(k+ociNSGBatch, len(ids))]
-			rid := make([]string, len(part))
-			for j, x := range part {
-				rid[j] = x.id
-			}
-			d := s.calm(ctx, http.MethodPost, "iaas", base+"/actions/removeSecurityRules", map[string]any{"securityRuleIds": rid}, nil)
-			if d.Fail != nil {
-				return ociRefused(d.Fail.Error, didAdd, didRm)
-			}
-			for _, x := range part {
-				didRm[x.i] = "removed"
-			}
-		}
-		return ociTally(didAdd, didRm, map[string]any{"ok": true})
-	}
-	g := s.calm(ctx, http.MethodGet, "iaas", base, nil, nil)
-	if g.Fail != nil {
-		return ociFailOut(g.Fail)
-	}
-	// the list as it is, or nothing is written: a security list always says
-	// its ingress rules, even when there are none
-	rules, listed := ociObj(g.Data)["ingressSecurityRules"].([]any)
-	if !listed {
-		return cloudFail("unreachable")
-	}
-	hashes := make([]string, len(rules))
-	for i, x := range rules {
-		hashes[i] = ociHash(ociCanon(ociObj(x), true))
-	}
-	drop := map[int]bool{}
-	lost := false
-	for i, r := range remove {
-		h := r[2:]
-		at := -1
-		for k, x := range hashes {
-			if x == h {
-				at = k
-				break
-			}
-		}
-		switch {
-		case at < 0:
-			didRm[i] = "gone"
-			lost = true
-		case drop[at]:
-			didRm[i] = "gone"
-		default:
-			drop[at] = true
-			didRm[i] = "removed"
-		}
-	}
-	if lost && len(want) > 0 {
-		return cloudFail("changed")
-	}
-	next := []any{}
-	for i, x := range rules {
-		if !drop[i] {
-			next = append(next, x)
-		}
-	}
-	for i, w := range want {
-		bw := ociCanon(w, false)
-		found := false
-		for _, x := range next {
-			if ociCanon(ociObj(x), false) == bw {
-				found = true
-				break
-			}
-		}
-		if found {
-			didAdd[i] = "existed"
-		} else {
-			next = append(next, w)
-			didAdd[i] = "added"
-		}
-	}
-	t := ociTally(didAdd, didRm, map[string]any{"ok": true})
-	if t["added"].(int) == 0 && t["removed"].(int) == 0 {
-		return t
-	}
-	if len(next) > 200 {
-		return cloudFail("full")
-	}
-	if g.ETag == "" {
-		return cloudFail("refused")
-	}
-	u := s.call(ctx, http.MethodPut, "iaas", base, map[string]any{"ingressSecurityRules": next}, map[string]string{"if-match": g.ETag})
-	if u.Fail != nil {
-		return ociFailOut(u.Fail)
-	}
-	return t
-}
-
-// ── one instance: what Oracle says of it, its last 24 hours, its power ──
-
-// ociActions: what a card may ask of an instance in each state: nothing
-// while it is starting, stopping, moving, being imaged or terminated.
-var ociActions = map[string][]string{"RUNNING": {"stop", "reboot", "poweroff", "reset"}, "STOPPED": {"start"}}
-
-// ociAction: each as InstanceAction names it. stop and reboot ask the
-// operating system to shut down first; poweroff and reset do not ask.
-var ociAction = map[string]string{"start": "START", "stop": "SOFTSTOP", "reboot": "SOFTRESET", "poweroff": "STOP", "reset": "RESET"}
+// ── one instance: what Oracle says of it, its last 24 hours ──
 
 func ociVPUs(n float64) string {
 	switch {
@@ -1813,41 +1524,9 @@ func ociDetail(ctx context.Context, s *ociSigner, ref string, now time.Time) any
 	if name == "" {
 		name = ref[len(ref)-8:]
 	}
-	acts := append([]string{}, ociActions[state]...)
-	out := map[string]any{"ok": true, "captured_at": now.Unix(), "ref": ref, "name": name, "state": state, "actions": acts, "info": info, "series": series}
+	out := map[string]any{"ok": true, "captured_at": now.Unix(), "ref": ref, "name": name, "state": state, "info": info, "series": series}
 	if errText != "" {
 		out["series_error"] = errText
 	}
 	return out
-}
-
-// ociPower: an instance started, stopped, restarted, powered off or reset.
-// Oracle answers 404 both for an instance it does not have and for one the
-// key may not act on, so a 404 is followed by reading the instance.
-func ociPower(ctx context.Context, s *ociSigner, ref, action string) map[string]any {
-	act, ok := ociAction[action]
-	if !ociInstanceRe.MatchString(ref) || !ok {
-		return cloudFail("bad-request")
-	}
-	tok := make([]byte, 16)
-	rand.Read(tok)
-	path := "/20160918/instances/" + url.PathEscape(ref)
-	r := s.calm(ctx, http.MethodPost, "iaas", path+"?action="+act, "", map[string]string{"opc-retry-token": hex.EncodeToString(tok)})
-	if r.Fail == nil {
-		return map[string]any{"ok": true, "state": cloudText(ociObj(r.Data)["lifecycleState"], 20)}
-	}
-	if r.Fail.Status != 404 {
-		return ociFailOut(r.Fail)
-	}
-	g := s.calm(ctx, http.MethodGet, "iaas", path, nil, nil)
-	if g.Fail == nil {
-		if ociStr(ociObj(g.Data)["lifecycleState"]) == "TERMINATED" {
-			return cloudFail("gone")
-		}
-		return cloudFail("no-access")
-	}
-	if g.Fail.Status == 404 {
-		return cloudFail("gone")
-	}
-	return ociFailOut(g.Fail)
 }

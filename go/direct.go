@@ -1156,10 +1156,10 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 	}
 	// The id is the signature's anchor and the replay guard's key; a command
 	// with none is not one that can be judged. Bounded like the relay bounds it.
-	// A cloud command (cloud.go) carries a provider's key or a change with
-	// its approval, and is given the room for one.
+	// A cloud command (cloud.go) carries a provider's key, and is given the
+	// room for one.
 	cmdMax := 2000
-	if cmd.Kind == "cloud" || cmd.Kind == "cloud-key" {
+	if cmd.Kind == "cloud-key" {
 		cmdMax = cloudCmdMax
 	}
 	if f.ID == "" || len(f.ID) > 40 || len(cmd.Cmd) > cmdMax || len(cmd.Target) > 80 {
@@ -1298,8 +1298,8 @@ func (h *directHandler) command(w http.ResponseWriter, r *http.Request) {
 			// Not a portable copy's: its certificate names nothing of it.
 			releaseCmd()
 			res = consoleResult{ID: c.ID, Kind: c.Kind, Code: -1, Error: "not-allowed"}
-		} else if c.Kind == "cloud" || c.Kind == "cloud-key" {
-			// The cloud cards' keys and changes (cloud.go): this road's
+		} else if c.Kind == "cloud-key" {
+			// The cloud cards' keys (cloud.go): this road's
 			// alone, and not a portable copy's. A provider is asked over
 			// the internet and changes nothing on this machine, so the gate
 			// goes once the command is verified, as a terminal's does.

@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -48,18 +46,6 @@ func TestOCIRuleRefsAreTheSitesRefs(t *testing.T) {
 		if got := ociHash(ociCanon(r, false)); got != c.mark {
 			t.Errorf("rule %d: mark %s, the site made %s", i, got, c.mark)
 		}
-	}
-}
-
-// The approving page hashes q's hash under the version line as it hashes a
-// network's list (approve-page.js hashOf): the same 32 bytes, computed there.
-func TestTheCloudChallengeIsWhatThePageSigns(t *testing.T) {
-	q := `{"id":"c1","p":"oci","op":"power","acct":"abc","ref":"x","action":"start"}`
-	if got := hex.EncodeToString(cloudOkChallenge(q)); got != "7039dc626ebbef4b3e4f38e978f6b9f7053aed01c258c5c9bc56f5b43fffda9f" {
-		t.Fatalf("the challenge is %s", got)
-	}
-	if hex.EncodeToString(cloudOkChallenge(q)) == hex.EncodeToString(netOkChallenge(q)) {
-		t.Fatal("an approval of a cloud change could be shown as one of the network")
 	}
 }
 
@@ -455,155 +441,34 @@ func TestOCIFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// cloudApprove is the owner's passkey approving q, as the approving page has
-// it signed.
-func cloudApprove(t *testing.T, p testPasskey, q string, a assertion) *cloudOkAs {
-	t.Helper()
-	ch := a.challenge
-	if ch == nil {
-		ch = cloudOkChallenge(q)
+// Nothing is changed at a provider (user 2026-12-31: the Dashboard shows, and
+// what is to be changed is changed in the provider's own console): there is
+// no command that changes, no reading that does, and no provider is anything
+// but read.
+func TestNothingIsChangedAtAProvider(t *testing.T) {
+	passkeyHome(t)
+	if res, _ := runCommand(consoleCmd{ID: "c1", Kind: "cloud", Cmd: `{"q":{"id":"c1","p":"oci","op":"power","acct":"k","ref":"r","action":"stop"}}`}); res.Error != "unknown-kind" || res.Code != -1 {
+		t.Fatalf("the command that changed: %+v", res)
 	}
-	fields := map[string]any{"type": a.typ, "challenge": base64.RawURLEncoding.EncodeToString(ch), "origin": a.origin, "crossOrigin": a.crossOrigin}
-	if a.topOrigin != "" {
-		fields["topOrigin"] = a.topOrigin
-	}
-	cd, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rp := sha256.Sum256([]byte(a.rp))
-	ad := append(append([]byte{}, rp[:]...), a.flags, 0, 0, 0, 7)
-	cdh := sha256.Sum256(cd)
-	digest := sha256.Sum256(append(append([]byte{}, ad...), cdh[:]...))
-	return &cloudOkAs{AD: base64.StdEncoding.EncodeToString(ad), CD: base64.StdEncoding.EncodeToString(cd), Sig: base64.StdEncoding.EncodeToString(p.sign(digest[:]))}
-}
-
-func TestACloudChangeThatWidensWaitsForThePasskey(t *testing.T) {
-	f, id := ociFake(t)
-	pk := newP256Passkey(t, elliptic.P256())
-	if err := pinPasskey(pk.line); err != nil {
-		t.Fatal(err)
-	}
-	set := "ocid1.securitylist.oc1.ap-osaka-1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	old := map[string]any{"protocol": "6", "source": "0.0.0.0/0", "sourceType": "CIDR_BLOCK", "isStateless": false, "tcpOptions": map[string]any{"destinationPortRange": map[string]any{"min": 22, "max": 22}}}
-	f.rules = []any{old}
-	oldRef := "h:" + ociHash(ociCanon(map[string]any{"protocol": "6", "source": "0.0.0.0/0", "sourceType": "CIDR_BLOCK", "isStateless": false, "tcpOptions": map[string]any{"destinationPortRange": map[string]any{"min": json.Number("22"), "max": json.Number("22")}}}, true))
-	qOf := func(cid string, add bool) string {
-		ch := map[string]any{"acct": id, "set": set, "kind": "seclist", "remove": []string{oldRef}}
-		if add {
-			ch["add"] = []any{map[string]any{"proto": "tcp", "from": 22, "to": 22, "src": "203.0.113.7/32", "note": "SSH from home"}}
-		}
-		return cloudKeyLine(t, map[string]any{"id": cid, "p": "oci", "op": "change", "changes": []any{ch}})
-	}
-	run := func(cid, q string, ok *cloudOkAs) map[string]any {
-		t.Helper()
-		line := cloudKeyLine(t, cloudCmd{Q: json.RawMessage(q), Ok: ok})
-		return runCloudChange(context.Background(), cid, line, time.Now()).(map[string]any)
-	}
-	// the result of the one set changed
-	one := func(out map[string]any) map[string]any {
-		t.Helper()
-		rs, _ := out["results"].([]map[string]any)
-		if len(rs) != 1 {
-			t.Fatalf("results: %v", out)
-		}
-		return rs[0]
-	}
-	q := qOf("c1", true)
-	if out := run("c1", q, nil); out["error"] != "needs-passkey" {
-		t.Fatalf("let in with no passkey: %v", out)
-	}
-	if f.put != nil {
-		t.Fatal("written with no passkey")
-	}
-	// Approved for another request, or made on another page: refused.
-	if out := run("c1", q, cloudApprove(t, pk, qOf("c2", true), goodAssertion())); out["error"] != "passkey-refused" {
-		t.Fatalf("another request's approval: %v", out)
-	}
-	elsewhere := goodAssertion()
-	elsewhere.origin = "https://dashboard.subnsub.com"
-	if out := run("c1", q, cloudApprove(t, pk, q, elsewhere)); out["error"] != "passkey-refused" {
-		t.Fatalf("an approval made on the Dashboard itself: %v", out)
-	}
-	// Carried by a command of another id: refused whatever it holds.
-	if out := run("c9", q, cloudApprove(t, pk, q, goodAssertion())); out["error"] != "bad-request" {
-		t.Fatalf("a request under another command: %v", out)
-	}
-	out := run("c1", q, cloudApprove(t, pk, q, goodAssertion()))
-	if r := one(out); out["ok"] != true || r["added"] != 1 || r["removed"] != 1 {
-		t.Fatalf("approved: %v", out)
-	}
-	if f.ifm != "e1" {
-		t.Fatalf("written over %q, not the list as read", f.ifm)
-	}
-	rules, _ := f.put["ingressSecurityRules"].([]any)
-	if len(rules) != 1 || ociObj(rules[0])["source"] != "203.0.113.7/32" || ociObj(rules[0])["description"] != "SSH from home" {
-		t.Fatalf("written: %v", f.put)
-	}
-	// Taking a rule away needs no passkey.
-	f.put = nil
-	f.rules = []any{old}
-	if out := run("c3", qOf("c3", false), nil); out["ok"] != true || one(out)["removed"] != 1 || f.put == nil {
-		t.Fatalf("taken away: %v", out)
-	}
-	// A set that refused is not sent the rest of its changes.
-	f.put = nil
-	f.rules = []any{old}
-	two := cloudKeyLine(t, map[string]any{"id": "c4", "p": "oci", "op": "change", "changes": []any{
-		map[string]any{"acct": id, "set": set, "kind": "seclist", "remove": []string{"h:" + strings.Repeat("0", 18)}, "add": []any{map[string]any{"proto": "tcp", "from": 80, "to": 80, "src": "198.51.100.0/24"}}},
-		map[string]any{"acct": id, "set": set, "kind": "seclist", "remove": []string{oldRef}},
-	}})
-	out = run("c4", two, cloudApprove(t, pk, two, goodAssertion()))
-	rs, _ := out["results"].([]map[string]any)
-	if out["ok"] != false || len(rs) != 2 || rs[0]["error"] != "changed" || rs[1]["error"] != "skipped" || f.put != nil {
-		t.Fatalf("a set that refused: %v", out)
-	}
-	// A list read cut short, or one that does not name its rules, is never
-	// written over with only what is added.
-	for _, cut := range []string{"short", "bare"} {
-		f.put, f.cut = nil, cut
-		cq := qOf("c6"+cut, true)
-		out := run("c6"+cut, cq, cloudApprove(t, pk, cq, goodAssertion()))
-		if r := one(out); out["ok"] != false || r["error"] != "unreachable" || f.put != nil {
-			t.Fatalf("a list read %s: %v, wrote %v", cut, out, f.put)
+	for p := range cloudProviders {
+		for _, op := range []string{"change", "power", "start", "stop", "reboot", "add", "remove"} {
+			if r, _ := cloudAnswer(context.Background(), cloudQuery{P: p, Op: op, Acct: "0123456789abcdef", Ref: "r"}, time.Now()).(map[string]any); r["error"] != "bad-request" {
+				t.Errorf("%s %s: %v", p, op, r)
+			}
 		}
 	}
-	f.cut = ""
-	// A key no longer kept stops the whole request.
-	gone := cloudKeyLine(t, map[string]any{"id": "c5", "p": "oci", "op": "change", "changes": []any{map[string]any{"acct": "0000000000000000", "set": set, "kind": "seclist", "remove": []string{oldRef}}}})
-	if out := run("c5", gone, nil); out["error"] != "no-key" {
-		t.Fatalf("a key not kept: %v", out)
-	}
-	// A passkey a browser's key added from afar approves nothing.
-	if err := os.WriteFile(passkeysPath(), []byte(pk.line+" "+passkeyByKeyMark+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if cloudOkBy(q, *cloudApprove(t, pk, q, goodAssertion())) {
-		t.Fatal("a passkey added from afar approved a change")
-	}
-}
-
-func TestAPowerActionWaitsForThePasskey(t *testing.T) {
-	f, id := ociFake(t)
-	pk := newP256Passkey(t, elliptic.P256())
-	if err := pinPasskey(pk.line); err != nil {
-		t.Fatal(err)
-	}
-	inst := "ocid1.instance.oc1.ap-osaka-1.anvwsljrabcdefghijklmnopqrstuvwxyz"
-	q := cloudKeyLine(t, map[string]any{"id": "p1", "p": "oci", "op": "power", "acct": id, "ref": inst, "action": "start"})
-	if out := runCloudChange(context.Background(), "p1", cloudKeyLine(t, cloudCmd{Q: json.RawMessage(q)}), time.Now()).(map[string]any); out["error"] != "needs-passkey" || f.act != "" {
-		t.Fatalf("started with no passkey: %v", out)
-	}
-	// The line as the page writes it: q as it was hashed, written in.
-	line := `{"q":` + q + `,"ok":` + cloudKeyLine(t, cloudApprove(t, pk, q, goodAssertion())) + `}`
-	out := runCloudChange(context.Background(), "p1", line, time.Now()).(map[string]any)
-	if out["ok"] != true || out["state"] != "STARTING" || f.act != "START" {
-		t.Fatalf("started: %v, action %q", out, f.act)
+	for _, line := range []string{
+		`{"op":"change","p":"oci","changes":[{"acct":"k","set":"s","kind":"x","remove":["a"]}]}`,
+		`{"op":"power","p":"oci","acct":"k","ref":"r","action":"stop"}`,
+	} {
+		if r, _ := runCloudKey(line).(map[string]any); r["error"] != "bad-request" {
+			t.Errorf("a change sent as a key's command: %v", r)
+		}
 	}
 }
 
 func TestCloudCommandsTravelTheTunnelAlone(t *testing.T) {
-	for _, k := range []string{"cloud", "cloud-key"} {
+	for _, k := range []string{"cloud-key"} {
 		if why := mailboxRefusal(consoleCmd{Kind: k}); why != "tunnel-only" {
 			t.Errorf("%s through the relay: %q", k, why)
 		}

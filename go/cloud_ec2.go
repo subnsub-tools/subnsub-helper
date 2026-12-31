@@ -9,10 +9,9 @@ package main
 // and inbound rules); for one instance opened on its card, DescribeInstances
 // for it alone, DescribeVolumes, DescribeImages, DescribeInstanceAttribute
 // and CloudWatch's GetMetricStatistics (which has a free allowance;
-// GetMetricData is charged for from the first). What is changed: rules added
-// to one security group with AuthorizeSecurityGroupIngress (an existing one is not
-// added twice), or taken away with RevokeSecurityGroupIngress by their IDs
-// (those still there); an instance started, stopped or rebooted.
+// GetMetricData is charged for from the first). Nothing is changed (user
+// 2026-12-31): no rule is authorized or revoked, no instance started, stopped
+// or rebooted.
 //
 // EC2 is asked through its Query API (Version 2016-11-15), answered in XML
 // whose lists are <item> elements; CloudWatch through its own (2010-08-01),
@@ -32,7 +31,6 @@ var (
 	ec2InstanceRe = regexp.MustCompile(`^i-[0-9a-f]{8,17}$`)
 	ec2SGRe       = regexp.MustCompile(`^sg-[0-9a-f]{8,17}$`)
 	ec2RuleIDRe   = regexp.MustCompile(`^sgr-[0-9a-f]{8,17}$`)
-	ec2RefRe      = regexp.MustCompile(`^id:(sgr-[0-9a-f]{8,17})~([0-9a-f]{18})$`)
 	ec2VolumeRe   = regexp.MustCompile(`^vol-[0-9a-f]{8,17}$`)
 	ec2ImageRe    = regexp.MustCompile(`^ami-[0-9a-f]{8,17}$`)
 	ec2TypeRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}\.[a-z0-9][a-z0-9-]{0,30}$`)
@@ -472,32 +470,6 @@ func ec2Summary(x *awsX) map[string]any {
 
 // ── rules ──
 
-// cloudTally: what became of each rule asked for: add[i] is 'added' or
-// 'existed', rm[i] 'removed' or 'gone', "" when it was not reached.
-func cloudTally(add, rm []string, out map[string]any) map[string]any {
-	n := func(l []string, v string) int {
-		c := 0
-		for _, s := range l {
-			if s == v {
-				c++
-			}
-		}
-		return c
-	}
-	if out == nil {
-		out = map[string]any{"ok": true}
-	}
-	out["added"], out["existed"], out["removed"], out["gone"] = n(add, "added"), n(add, "existed"), n(rm, "removed"), n(rm, "gone")
-	out["did"] = map[string]any{"add": append([]string{}, add...), "rm": append([]string{}, rm...)}
-	return out
-}
-
-// cloudFailed: a refusal with what became of each rule as far as it went.
-func cloudFailed(f map[string]any, add, rm []string) map[string]any {
-	o := map[string]any{"ok": false, "error": f["error"]}
-	return cloudTally(add, rm, o)
-}
-
 // what a rule lets in, as AWS keeps it: a rule edited in place keeps its ID,
 // so a removal names this too; its description is not part of it
 var ec2Access = []string{"isEgress", "ipProtocol", "fromPort", "toPort", "cidrIpv4", "cidrIpv6", "prefixListId"}
@@ -515,7 +487,6 @@ func ec2Mark(p *axNode) string {
 
 var (
 	ec2Proto = map[string]string{"tcp": "tcp", "6": "tcp", "udp": "udp", "17": "udp", "icmp": "icmp", "1": "icmp", "icmpv6": "icmp6", "58": "icmp6", "-1": "all"}
-	ec2Wire  = map[string]string{"tcp": "tcp", "6": "tcp", "udp": "udp", "17": "udp", "icmp": "icmp", "1": "icmp", "icmpv6": "icmpv6", "58": "icmpv6", "-1": "-1"}
 	ec2Add   = map[string]string{"tcp": "tcp", "udp": "udp", "icmp": "icmp", "icmp6": "icmpv6", "all": "-1"}
 )
 
@@ -769,14 +740,6 @@ type ec2Want struct {
 	note     string
 }
 
-func (w ec2Want) lets() string {
-	s := w.proto + "|"
-	if w.proto != "-1" {
-		s += strconv.Itoa(w.from) + "/" + strconv.Itoa(w.to)
-	}
-	return s + "|" + w.cidr
-}
-
 // cloudRuleIn: a rule as the card writes it.
 type cloudRuleIn struct {
 	Proto any `json:"proto"`
@@ -891,178 +854,6 @@ func ec2Rule(raw json.RawMessage) (ec2Want, bool) {
 		w.note = n
 	}
 	return w, true
-}
-
-// ec2Held: what a rule lets in, in the terms ec2Rule writes; "" for a rule
-// whose source is no address range.
-func ec2Held(p *axNode) string {
-	P, ok := ec2Wire[strings.ToLower(axVal(p, "ipProtocol"))]
-	src := axVal(p, "cidrIpv4")
-	if src == "" {
-		src = axVal(p, "cidrIpv6")
-	}
-	src = cloudCIDR(src)
-	if !ok || src == "" {
-		return ""
-	}
-	s := P + "|"
-	if P != "-1" {
-		s += ec2PortText(axVal(p, "fromPort")) + "/" + ec2PortText(axVal(p, "toPort"))
-	}
-	return s + "|" + src
-}
-
-// ec2PortText: a port as the site's held() wrote it: the number, or null.
-func ec2PortText(s string) string {
-	if n, ok := ec2Port(s); ok {
-		return strconv.Itoa(n)
-	}
-	return "null"
-}
-
-// Rules added to one security group and others taken from it: { ok, added,
-// existed, removed, gone, did } or a refusal (with did, as far as it went,
-// once something was written). A rule to be taken is named by its ID and
-// what it let in when it was read: one changed in place since is not taken,
-// and nothing is written (changed). New rules are added in one request, old
-// ones taken by their IDs in another.
-func ec2Change(x *awsX, set, kind string, add []json.RawMessage, remove []string) map[string]any {
-	if kind != "sg" || !ec2SGRe.MatchString(set) || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 {
-		return cloudFail("bad-request")
-	}
-	want := make([]ec2Want, len(add))
-	for i, a := range add {
-		w, ok := ec2Rule(a)
-		if !ok {
-			return cloudFail("bad-rule")
-		}
-		want[i] = w
-	}
-	named := make([][]string, len(remove))
-	for i, r := range remove {
-		m := ec2RefRe.FindStringSubmatch(r)
-		if m == nil {
-			return cloudFail("bad-request")
-		}
-		named[i] = m
-	}
-	cur, more, fail := ec2Rules(x, []string{set})
-	if fail != nil {
-		return fail
-	}
-	// more rules than were read: what the group holds is not known well
-	// enough to change it
-	if more {
-		return cloudFail("refused")
-	}
-	didAdd, didRm := make([]string, len(want)), make([]string, len(remove))
-	type here struct {
-		i  int
-		id string
-		p  *axNode
-	}
-	heres := []here{}
-	for i, nm := range named {
-		var p *axNode
-		for _, r := range cur {
-			if axVal(r, "securityGroupRuleId") == nm[1] {
-				p = r
-				break
-			}
-		}
-		dup := false
-		for _, h := range heres {
-			dup = dup || h.id == nm[1]
-		}
-		if p == nil || dup {
-			didRm[i] = "gone"
-			continue
-		}
-		if ec2Mark(p) != nm[2] {
-			return cloudFail("changed")
-		}
-		heres = append(heres, here{i, nm[1], p})
-	}
-	// a rule taken away and the same let back in, in one request, is not a
-	// change this makes
-	for _, w := range want {
-		for _, h := range heres {
-			if ec2Held(h.p) == w.lets() {
-				return cloudFail("bad-request")
-			}
-		}
-	}
-	type fresh struct {
-		i int
-		w ec2Want
-	}
-	fr := []fresh{}
-	for i, w := range want {
-		there := false
-		for _, p := range cur {
-			there = there || ec2Held(p) == w.lets()
-		}
-		for _, f := range fr {
-			there = there || f.w.lets() == w.lets()
-		}
-		if there {
-			didAdd[i] = "existed"
-		} else {
-			fr = append(fr, fresh{i, w})
-		}
-	}
-	// what is added first: a source moved to a new address keeps its way in
-	// until the old one goes
-	if len(fr) > 0 {
-		params := map[string]string{"GroupId": set}
-		for n, f := range fr {
-			k := "IpPermissions." + strconv.Itoa(n+1) + "."
-			rng := k + "IpRanges.1."
-			if f.w.v6 {
-				rng = k + "Ipv6Ranges.1."
-			}
-			params[k+"IpProtocol"] = f.w.proto
-			if f.w.ports {
-				params[k+"FromPort"] = strconv.Itoa(f.w.from)
-				params[k+"ToPort"] = strconv.Itoa(f.w.to)
-			}
-			if f.w.v6 {
-				params[rng+"CidrIpv6"] = f.w.cidr
-			} else {
-				params[rng+"CidrIp"] = f.w.cidr
-			}
-			if f.w.note != "" {
-				params[rng+"Description"] = f.w.note
-			}
-		}
-		a := x.ec2("AuthorizeSecurityGroupIngress", params)
-		if a.fail != nil {
-			return cloudFailed(a.fail, didAdd, didRm)
-		}
-		if axVal(a.doc, "return") == "false" {
-			return cloudFailed(cloudFail("refused"), didAdd, didRm)
-		}
-		for _, f := range fr {
-			didAdd[f.i] = "added"
-		}
-	}
-	if len(heres) > 0 {
-		params := map[string]string{"GroupId": set}
-		for n, h := range heres {
-			params["SecurityGroupRuleId."+strconv.Itoa(n+1)] = h.id
-		}
-		d := x.ec2("RevokeSecurityGroupIngress", params)
-		if d.fail != nil {
-			return cloudFailed(d.fail, didAdd, didRm)
-		}
-		if axVal(d.doc, "return") == "false" {
-			return cloudFailed(cloudFail("refused"), didAdd, didRm)
-		}
-		for _, h := range heres {
-			didRm[h.i] = "removed"
-		}
-	}
-	return cloudTally(didAdd, didRm, nil)
 }
 
 // ── one instance: what its card shows when it is opened, and an action asked of it ──
@@ -1247,9 +1038,7 @@ func ec2Readings(x *awsX, id string, vols []string) (map[string]any, string) {
 // platform as EC2 names it for billing), arch, host (its private DNS name
 // where its name is something else), net (its VPC's ID), disks (its EBS
 // volumes by device name, their size in GiB, volume type, boot for the root
-// device), tags, protect (termination protection). actions: start when
-// stopped; stop, reboot and poweroff when running, reboot alone for an
-// instance store-backed one; poweroff while it is stopping.
+// device), tags, protect (termination protection).
 func ec2Detail(x *awsX, ref string) map[string]any {
 	if !ec2InstanceRe.MatchString(ref) {
 		return cloudFail("bad-request")
@@ -1398,61 +1187,9 @@ func ec2Detail(x *awsX, ref string) map[string]any {
 			info["protect"] = g == "true"
 		}
 	}
-	stops := axVal(n, "rootDeviceType") != "instance-store"
-	actions := []string{}
-	switch {
-	case i.state == "running" && stops:
-		actions = []string{"stop", "reboot", "poweroff"}
-	case i.state == "running":
-		actions = []string{"reboot"}
-	case i.state == "stopped":
-		actions = []string{"start"}
-	case i.state == "stopping":
-		actions = []string{"poweroff"}
-	}
-	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": i.name, "state": i.state, "actions": actions, "info": info, "series": series}
+	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": i.name, "state": i.state, "info": info, "series": series}
 	if serr != "" {
 		out["series_error"] = serr
 	}
 	return out
-}
-
-// What each action asks of EC2: start StartInstances; stop StopInstances,
-// which shuts the OS down first; poweroff StopInstances with SkipOsShutdown
-// and Force, stopped at once; reboot RebootInstances. EC2 has no reset of
-// its own.
-var ec2Switch = map[string][2]any{
-	"start":    {"StartInstances", map[string]string{}},
-	"stop":     {"StopInstances", map[string]string{}},
-	"poweroff": {"StopInstances", map[string]string{"Force": "true", "SkipOsShutdown": "true"}},
-	"reboot":   {"RebootInstances", map[string]string{}},
-}
-
-// An action asked of one instance: { ok: true, state } once EC2 has taken
-// it (the state StartInstances or StopInstances says it went into; "" for a
-// reboot), or a refusal: gone, conflict, bad-request.
-func ec2Power(x *awsX, ref, action string) map[string]any {
-	how, ok := ec2Switch[action]
-	if !ok || !ec2InstanceRe.MatchString(ref) {
-		return cloudFail("bad-request")
-	}
-	params := map[string]string{"InstanceId.1": ref}
-	for k, v := range how[1].(map[string]string) {
-		params[k] = v
-	}
-	r := x.ec2(how[0].(string), params)
-	if r.fail != nil {
-		return ec2About(r)
-	}
-	if axVal(r.doc, "return") == "false" {
-		return cloudFail("refused")
-	}
-	state := ""
-	for _, m := range axItems(r.doc, "instancesSet") {
-		if axVal(m, "instanceId") == ref {
-			state = strings.ToLower(cloudCut(axVal(axKid(m, "currentState"), "name"), 20))
-			break
-		}
-	}
-	return map[string]any{"ok": true, "state": state}
 }

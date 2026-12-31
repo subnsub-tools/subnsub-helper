@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/elliptic"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -58,164 +57,6 @@ func TestCloudNumbersAreReadAsTheSiteReadThem(t *testing.T) {
 		if cloudRefOK(in) != want {
 			t.Errorf("cloudRefOK(%q) != %v", in, want)
 		}
-	}
-}
-
-// fakeAly answers as Alibaba Cloud's ECS, CloudMonitor and STS do, and
-// checks each request's signature.
-type fakeAly struct {
-	t    *testing.T
-	key  alyKey
-	mu   sync.Mutex
-	seen []string
-	last map[string]map[string]string
-	gone bool
-}
-
-func (f *fakeAly) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	q := map[string]string{}
-	for k := range r.URL.Query() {
-		q[k] = r.URL.Query().Get(k)
-	}
-	action := r.Header.Get("x-acs-action")
-	want, _ := alySign(f.key.id, f.key.secret, "POST", r.Host, action, r.Header.Get("x-acs-version"), q, r.Header.Get("x-acs-date"), r.Header.Get("x-acs-signature-nonce"), "")
-	f.mu.Lock()
-	f.seen = append(f.seen, r.Host+" "+action)
-	if f.last == nil {
-		f.last = map[string]map[string]string{}
-	}
-	f.last[action] = q
-	f.mu.Unlock()
-	if r.Header.Get("authorization") != want["authorization"] || r.Method != "POST" {
-		w.WriteHeader(400)
-		w.Write([]byte(`{"Code":"SignatureDoesNotMatch"}`))
-		return
-	}
-	body := `{"RequestId":"r"}`
-	switch action {
-	case "DescribeInstances":
-		if f.gone {
-			w.Header().Set("Location", "https://example.com/")
-			w.WriteHeader(302)
-			return
-		}
-		body = `{"Instances":{"Instance":[{"InstanceId":"i-abcdefgh1234","InstanceName":"web","HostName":"web-1","Status":"Running","InstanceType":"ecs.t6","InstanceChargeType":"PostPaid","InternetChargeType":"PayByTraffic","Cpu":2,"Memory":4096,"ZoneId":"cn-hangzhou-k","PublicIpAddress":{"IpAddress":["203.0.113.5"]},"SecurityGroupIds":{"SecurityGroupId":["sg-abcdefgh1234"]},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.0.0.5"]}}}]}}`
-	case "DescribeMetricList":
-		// one hour at 8,000 bits a second, the month's first
-		b, _ := json.Marshal(map[string]any{"Datapoints": `[{"timestamp":1796054400000,"Average":8000,"instanceId":"i-abcdefgh1234"}]`})
-		body = string(b)
-	case "DescribeSecurityGroupAttribute":
-		body = `{"SecurityGroupName":"default","Permissions":{"Permission":[{"SecurityGroupRuleId":"sgr-abcdefgh1234","Direction":"ingress","IpProtocol":"TCP","PortRange":"22/22","SourceCidrIp":"0.0.0.0/0","Policy":"Accept","Priority":"1","Description":"ssh"}]}}`
-	}
-	w.Header().Set("content-type", "application/json")
-	w.Write([]byte(body))
-}
-
-func alyFake(t *testing.T) (*fakeAly, string) {
-	t.Helper()
-	passkeyHome(t)
-	k := alyKey{id: "LTAI5tAbCdEfGhIjKlMnOp", secret: "abcdefghijABCDEFGHIJ0123456789"}
-	out := runCloudKey(cloudKeyLine(t, map[string]any{"op": "add", "p": "aly", "name": "home", "f": map[string]string{"keyId": k.id, "secret": k.secret}})).(map[string]any)
-	id, _ := out["id"].(string)
-	if id == "" {
-		t.Fatalf("not kept: %v", out)
-	}
-	f := &fakeAly{t: t, key: k}
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
-	wasURL, wasNow := alyURL, alyNow
-	alyURL = func(host, pq string) string { return srv.URL + pq }
-	// 2026-12-01 01:00 in Beijing, an hour after the month's first reading
-	alyNow = func() time.Time { return time.UnixMilli(1796054400000 + 3600000) }
-	t.Cleanup(func() { alyURL, alyNow = wasURL, wasNow })
-	return f, id
-}
-
-func TestAlibabaCloudIsReadAndChangedThroughTheHelper(t *testing.T) {
-	f, id := alyFake(t)
-	ask := func(q cloudQuery) map[string]any {
-		t.Helper()
-		q.P, q.Acct = "aly", id
-		out, _ := cloudAnswer(context.Background(), q, time.Now()).(map[string]any)
-		return out
-	}
-	out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "cn-hangzhou"})
-	ins, _ := out["instances"].([]any)
-	if out["ok"] != true || len(ins) != 1 {
-		t.Fatalf("summary: %v (asked %v)", out, f.seen)
-	}
-	i := ins[0].(alyIns)
-	if i["ref"] != "i-abcdefgh1234" || i["mem"] != 4.0 || i["net"] != "traffic" || i["out"] != 3600000.0 || out["month"] != 12 {
-		t.Fatalf("instance: %v", i)
-	}
-	if f.last["DescribeInstances"]["RegionId"] != "cn-hangzhou" {
-		t.Fatalf("asked of %v", f.last["DescribeInstances"])
-	}
-	out = ask(cloudQuery{Op: "firewall", Svc: "ecs", Region: "cn-hangzhou"})
-	sets, _ := out["sets"].([]any)
-	if out["ok"] != true || len(sets) != 1 {
-		t.Fatalf("firewall: %v", out)
-	}
-	rules, _ := sets[0].(map[string]any)["rules"].([]any)
-	rule, _ := rules[0].(map[string]any)
-	if rule["proto"] != "tcp" || rule["from"] != 22.0 || rule["src"] != "0.0.0.0/0" || !strings.HasPrefix(rule["ref"].(string), "id:sgr-abcdefgh1234~") {
-		t.Fatalf("rule: %v", rule)
-	}
-	// What only a reading is asked with is no part of a change, nor a
-	// change of a reading; a region outside Alibaba Cloud's shape names no host.
-	if out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "../x"}); out["error"] != "bad-request" {
-		t.Fatalf("a region of another shape: %v", out)
-	}
-	if out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "cn-hangzhou", Changes: []cloudChange{{Acct: id}}}); out["error"] != "bad-request" {
-		t.Fatalf("a reading with changes: %v", out)
-	}
-
-	pk := newP256Passkey(t, elliptic.P256())
-	if err := pinPasskey(pk.line); err != nil {
-		t.Fatal(err)
-	}
-	run := func(cid string, q map[string]any, approve bool) map[string]any {
-		t.Helper()
-		ql := cloudKeyLine(t, q)
-		c := cloudCmd{Q: json.RawMessage(ql)}
-		if approve {
-			c.Ok = cloudApprove(t, pk, ql, goodAssertion())
-		}
-		return runCloudChange(context.Background(), cid, cloudKeyLine(t, c), time.Now()).(map[string]any)
-	}
-	ch := map[string]any{"acct": id, "svc": "ecs", "region": "cn-hangzhou", "set": "sg-abcdefgh1234", "kind": "sg", "add": []any{map[string]any{"proto": "tcp", "from": 443, "to": 443, "src": "198.51.100.0/24", "note": "web"}}, "remove": []string{rule["ref"].(string)}}
-	q := map[string]any{"id": "c1", "p": "aly", "op": "change", "changes": []any{ch}}
-	if out := run("c1", q, false); out["error"] != "needs-passkey" || f.last["AuthorizeSecurityGroup"] != nil {
-		t.Fatalf("let in with no passkey: %v", out)
-	}
-	stray := map[string]any{"id": "c2", "p": "aly", "op": "change", "region": "cn-hangzhou", "changes": []any{ch}}
-	if out := run("c2", stray, true); out["error"] != "bad-request" {
-		t.Fatalf("a change with a region of its own: %v", out)
-	}
-	out = run("c1", q, true)
-	rs, _ := out["results"].([]map[string]any)
-	if out["ok"] != true || len(rs) != 1 || rs[0]["added"] != 1 || rs[0]["removed"] != 1 {
-		t.Fatalf("approved: %v", out)
-	}
-	a := f.last["AuthorizeSecurityGroup"]
-	if a["Permissions.1.SourceCidrIp"] != "198.51.100.0/24" || a["Permissions.1.PortRange"] != "443/443" || a["Permissions.1.Description"] != "web" || a["SecurityGroupId"] != "sg-abcdefgh1234" {
-		t.Fatalf("authorized: %v", a)
-	}
-	if f.last["RevokeSecurityGroup"]["SecurityGroupRuleId.1"] != "sgr-abcdefgh1234" {
-		t.Fatalf("revoked: %v", f.last["RevokeSecurityGroup"])
-	}
-	// An instance restarted at once, approved.
-	p := map[string]any{"id": "p1", "p": "aly", "op": "power", "acct": id, "svc": "ecs", "region": "cn-hangzhou", "ref": "i-abcdefgh1234", "action": "reset"}
-	if out := run("p1", p, false); out["error"] != "needs-passkey" || f.last["RebootInstance"] != nil {
-		t.Fatalf("restarted with no passkey: %v", out)
-	}
-	if out := run("p1", p, true); out["ok"] != true || f.last["RebootInstance"]["ForceStop"] != "true" || f.last["RebootInstance"]["InstanceId"] != "i-abcdefgh1234" {
-		t.Fatalf("restarted: %v, %v", out, f.last["RebootInstance"])
-	}
-	// A redirect is not followed.
-	f.gone = true
-	if out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "cn-hangzhou"}); out["error"] != "unreachable" {
-		t.Fatalf("a redirect: %v", out)
 	}
 }
 
@@ -476,5 +317,130 @@ func TestAlibabaCloudMetricsWhereTheRegionsHostIsOutOfReach(t *testing.T) {
 	refuse.Store(true)
 	if r := alyAt(context.Background(), k, "cn-hongkong", time.Now()).metrics(nil); r.fail == nil || len(asked) != 1 {
 		t.Errorf("a refusal: %v, asked %v", r, asked)
+	}
+}
+
+// fakeAly answers as Alibaba Cloud's ECS, CloudMonitor and STS do, and
+// checks each request's signature.
+type fakeAly struct {
+	t    *testing.T
+	key  alyKey
+	mu   sync.Mutex
+	seen []string
+	last map[string]map[string]string
+	gone bool
+}
+
+func (f *fakeAly) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := map[string]string{}
+	for k := range r.URL.Query() {
+		q[k] = r.URL.Query().Get(k)
+	}
+	action := r.Header.Get("x-acs-action")
+	want, _ := alySign(f.key.id, f.key.secret, "POST", r.Host, action, r.Header.Get("x-acs-version"), q, r.Header.Get("x-acs-date"), r.Header.Get("x-acs-signature-nonce"), "")
+	f.mu.Lock()
+	f.seen = append(f.seen, r.Host+" "+action)
+	if f.last == nil {
+		f.last = map[string]map[string]string{}
+	}
+	f.last[action] = q
+	f.mu.Unlock()
+	if r.Header.Get("authorization") != want["authorization"] || r.Method != "POST" {
+		w.WriteHeader(400)
+		w.Write([]byte(`{"Code":"SignatureDoesNotMatch"}`))
+		return
+	}
+	body := `{"RequestId":"r"}`
+	switch action {
+	case "DescribeInstances":
+		if f.gone {
+			w.Header().Set("Location", "https://example.com/")
+			w.WriteHeader(302)
+			return
+		}
+		body = `{"Instances":{"Instance":[{"InstanceId":"i-abcdefgh1234","InstanceName":"web","HostName":"web-1","Status":"Running","InstanceType":"ecs.t6","InstanceChargeType":"PostPaid","InternetChargeType":"PayByTraffic","Cpu":2,"Memory":4096,"ZoneId":"cn-hangzhou-k","PublicIpAddress":{"IpAddress":["203.0.113.5"]},"SecurityGroupIds":{"SecurityGroupId":["sg-abcdefgh1234"]},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.0.0.5"]}}}]}}`
+	case "DescribeMetricList":
+		// one hour at 8,000 bits a second, the month's first
+		b, _ := json.Marshal(map[string]any{"Datapoints": `[{"timestamp":1796054400000,"Average":8000,"instanceId":"i-abcdefgh1234"}]`})
+		body = string(b)
+	case "DescribeSecurityGroupAttribute":
+		body = `{"SecurityGroupName":"default","Permissions":{"Permission":[{"SecurityGroupRuleId":"sgr-abcdefgh1234","Direction":"ingress","IpProtocol":"TCP","PortRange":"22/22","SourceCidrIp":"0.0.0.0/0","Policy":"Accept","Priority":"1","Description":"ssh"}]}}`
+	}
+	w.Header().Set("content-type", "application/json")
+	w.Write([]byte(body))
+}
+
+func alyFake(t *testing.T) (*fakeAly, string) {
+	t.Helper()
+	passkeyHome(t)
+	k := alyKey{id: "LTAI5tAbCdEfGhIjKlMnOp", secret: "abcdefghijABCDEFGHIJ0123456789"}
+	out := runCloudKey(cloudKeyLine(t, map[string]any{"op": "add", "p": "aly", "name": "home", "f": map[string]string{"keyId": k.id, "secret": k.secret}})).(map[string]any)
+	id, _ := out["id"].(string)
+	if id == "" {
+		t.Fatalf("not kept: %v", out)
+	}
+	f := &fakeAly{t: t, key: k}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	wasURL, wasNow := alyURL, alyNow
+	alyURL = func(host, pq string) string { return srv.URL + pq }
+	// 2026-12-01 01:00 in Beijing, an hour after the month's first reading
+	alyNow = func() time.Time { return time.UnixMilli(1796054400000 + 3600000) }
+	t.Cleanup(func() { alyURL, alyNow = wasURL, wasNow })
+	return f, id
+}
+
+func TestAlibabaCloudIsReadThroughTheHelper(t *testing.T) {
+	f, id := alyFake(t)
+	ask := func(q cloudQuery) map[string]any {
+		t.Helper()
+		q.P, q.Acct = "aly", id
+		out, _ := cloudAnswer(context.Background(), q, time.Now()).(map[string]any)
+		return out
+	}
+	out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "cn-hangzhou"})
+	ins, _ := out["instances"].([]any)
+	if out["ok"] != true || len(ins) != 1 {
+		t.Fatalf("summary: %v (asked %v)", out, f.seen)
+	}
+	i := ins[0].(alyIns)
+	if i["ref"] != "i-abcdefgh1234" || i["mem"] != 4.0 || i["net"] != "traffic" || i["out"] != 3600000.0 || out["month"] != 12 {
+		t.Fatalf("instance: %v", i)
+	}
+	if f.last["DescribeInstances"]["RegionId"] != "cn-hangzhou" {
+		t.Fatalf("asked of %v", f.last["DescribeInstances"])
+	}
+	out = ask(cloudQuery{Op: "firewall", Svc: "ecs", Region: "cn-hangzhou"})
+	sets, _ := out["sets"].([]any)
+	if out["ok"] != true || len(sets) != 1 {
+		t.Fatalf("firewall: %v", out)
+	}
+	rules, _ := sets[0].(map[string]any)["rules"].([]any)
+	rule, _ := rules[0].(map[string]any)
+	if rule["proto"] != "tcp" || rule["from"] != 22.0 || rule["src"] != "0.0.0.0/0" || !strings.HasPrefix(rule["ref"].(string), "id:sgr-abcdefgh1234~") {
+		t.Fatalf("rule: %v", rule)
+	}
+	// A region outside Alibaba Cloud's shape names no host.
+	if out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "../x"}); out["error"] != "bad-request" {
+		t.Fatalf("a region of another shape: %v", out)
+	}
+	// Nothing is changed (user 2026-12-31): what would change is no reading,
+	// and every call made was one that reads.
+	for _, op := range []string{"change", "power"} {
+		if out := ask(cloudQuery{Op: op, Svc: "ecs", Region: "cn-hangzhou", Ref: "i-abcdefgh1234"}); out["error"] != "bad-request" {
+			t.Fatalf("%s: %v", op, out)
+		}
+	}
+	f.mu.Lock()
+	for _, s := range f.seen {
+		if a := s[strings.LastIndexByte(s, ' ')+1:]; !strings.HasPrefix(a, "Describe") && !strings.HasPrefix(a, "Query") && !strings.HasPrefix(a, "List") && !strings.HasPrefix(a, "Get") {
+			t.Errorf("asked what is no reading: %s", s)
+		}
+	}
+	f.mu.Unlock()
+	// A redirect is not followed.
+	f.gone = true
+	if out := ask(cloudQuery{Op: "summary", Svc: "ecs", Region: "cn-hangzhou"}); out["error"] != "unreachable" {
+		t.Fatalf("a redirect: %v", out)
 	}
 }

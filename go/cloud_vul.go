@@ -1,6 +1,6 @@
 package main
 
-/* ── Vultr, read and changed with the account's own API key ──
+/* ── Vultr, read with the account's own API key ──
 
    A port of the site's functions/_lib/vultr.js (2026-11-30 to 2026-12-14),
    answering in its shapes. Two cards use it: Vultr (the account's
@@ -27,16 +27,12 @@ package main
      rules      GET /v2/firewalls, for the groups' names, and GET
                 /v2/firewalls/<id>/rules. A firewall group holds inbound rules
                 alone.
-     instance   GET /v2/instances/<id>: one instance opened on its card, and
-                its state before it is powered.
-   What is changed: rules added with POST /v2/firewalls/<id>/rules and taken
-   away with DELETE /v2/firewalls/<id>/rules/<rule id>, one a request; an
-   instance started, halted or restarted with POST /v2/instances/<id>/start,
-   /halt or /reboot. */
+     instance   GET /v2/instances/<id>: one instance opened on its card.
+   Nothing is changed (user 2026-12-31): no rule is added or deleted, no
+   instance started, halted or restarted. */
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"regexp"
 	"strconv"
@@ -51,8 +47,6 @@ const (
 	// the rules of at most this many firewall groups are read, at most two
 	// pages each
 	vulGroupsMax = 18
-	// a change writes one rule a request: at most this many at once
-	vulWritesMax = 40
 )
 
 var (
@@ -63,7 +57,6 @@ var (
 	vulCursorRe = regexp.MustCompile(`^[A-Za-z0-9_+/=.-]{1,400}$`)
 	vulIPRe     = regexp.MustCompile(`(?i)\bIP\s+address\b`)
 	vulNumRe    = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
-	vulRemoveRe = regexp.MustCompile(`^id:([1-9]\d{0,9})~([0-9a-f]{18})$`)
 	vulPortsRe  = regexp.MustCompile(`^(\d{1,5})(?::(\d{1,5}))?$`)
 	vulBitsRe   = regexp.MustCompile(`^\d{1,3}$`)
 	vulDayRe    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
@@ -92,18 +85,6 @@ func init() {
 				return cloudTold(cloudBare(vulDetail(x, q.Ref)))
 			}
 			return cloudFail("bad-request")
-		},
-		Change: func(ctx context.Context, k cloudKey, c cloudChange) map[string]any {
-			if c.Svc != "" || c.Region != "" {
-				return cloudFail("bad-request")
-			}
-			return cloudTold(vulChange(&vulX{ctx: ctx, token: k.F["token"], now: restNow()}, c.Set, c.Kind, c.Add, c.Remove))
-		},
-		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
-			if q.Svc != "" || q.Region != "" || !cloudPowerAction[q.Action] || !cloudRefOK(q.Ref) {
-				return cloudFail("bad-request")
-			}
-			return cloudTold(vulPower(&vulX{ctx: ctx, token: k.F["token"], now: restNow()}, q.Ref, q.Action))
 		},
 	}
 }
@@ -399,7 +380,7 @@ func vulSummary(x *vulX) map[string]any {
 	days, trFail := vulTraffic(x, shown)
 	list := []any{}
 	for _, i := range shown {
-		// ref: what names it to detail and power, its ID
+		// ref: what names it to detail, its ID
 		o := map[string]any{"id": i.id, "ref": i.id, "name": i.name, "state": i.state, "zone": i.zone, "type": i.typ, "cpu": i.cpu, "mem": i.mem,
 			"ip4": i.ip4, "ip6": i.ip6, "priv": i.priv, "charge": "postpaid", "expires": 0, "created": i.created, "out": nil}
 		if d, ok := days[i.id]; ok {
@@ -724,218 +705,7 @@ func vulFirewall(x *vulX) map[string]any {
 	return map[string]any{"ok": true, "region": "", "captured_at": x.now.Unix(), "machines": machines, "sets": outSets, "partial": partial, "count": len(ins), "more": more || len(ids) > vulGroupsMax || trunc}
 }
 
-// vulRule: a rule from the card, as POST /v2/firewalls/<id>/rules takes it;
-// nil when it is not one this card makes. Vultr names TCP, UDP, ICMP, GRE,
-// ESP and AH, so "everything" is not one; ICMP is the source's own
-// family's; every TCP or UDP port is 1:65535; there is no priority.
-func vulRule(raw json.RawMessage) map[string]any {
-	x, ok := cloudRuleOf(raw)
-	if !ok {
-		return nil
-	}
-	proto, _ := x.Proto.(string)
-	protocol := map[string]string{"tcp": "TCP", "udp": "UDP", "icmp": "ICMP", "icmp6": "ICMP"}[proto]
-	s, _ := x.Src.(string)
-	src := cloudCIDR(s)
-	six := strings.Contains(src, ":")
-	if protocol == "" || src == "" || (proto == "icmp" && six) || (proto == "icmp6" && !six) {
-		return nil
-	}
-	// ICMP of one type is not one Vultr writes: a rule for every type would
-	// let in more than was asked
-	if protocol == "ICMP" && x.Icmp != nil && !cloudEveryIcmp(x.Icmp) {
-		return nil
-	}
-	at := strings.LastIndex(src, "/")
-	size, _ := strconv.Atoi(src[at+1:])
-	ipType := "v4"
-	if six {
-		ipType = "v6"
-	}
-	r := map[string]any{"ip_type": ipType, "protocol": protocol, "subnet": src[:at], "subnet_size": float64(size)}
-	if protocol != "ICMP" {
-		if x.From == nil && x.To == nil {
-			r["port"] = "1:65535"
-		} else {
-			f, fok := jsPlus(x.From)
-			t, tok := jsPlus(x.To)
-			if !fok || !tok || !(f >= 1 && t >= f && t <= 65535) || f != float64(int64(f)) || t != float64(int64(t)) {
-				return nil
-			}
-			if f == t {
-				r["port"] = jsNum(f)
-			} else {
-				r["port"] = jsNum(f) + ":" + jsNum(t)
-			}
-		}
-	}
-	if note, _ := x.Note.(string); cloudCut16(note, 200) != "" {
-		r["notes"] = cloudCut16(note, 200)
-	}
-	return r
-}
-
-// cloudEveryIcmp: icmp names every type ([] or each null or -1).
-func cloudEveryIcmp(v any) bool {
-	l, ok := v.([]any)
-	if !ok {
-		return false
-	}
-	for _, e := range l {
-		if e == nil {
-			continue
-		}
-		if f, ok := jsPlus(e); !ok || f != -1 {
-			return false
-		}
-	}
-	return true
-}
-
-// vulChange: rules added to one firewall group and others taken from it:
-// { ok, added, existed, removed, gone, did } or a refusal (with did, as far
-// as it went, once something was written). A rule to be taken is named by
-// its ID and what it let in when it was read: one changed since is not
-// taken, and nothing is written (changed). What is added goes first, a rule
-// a request, then what is taken: a source moved to a new address keeps its
-// way in until the old one goes.
-func vulChange(x *vulX, set, kind string, add []json.RawMessage, remove []string) map[string]any {
-	if !cloudUUIDRe.MatchString(set) || (kind != "" && kind != "fw") || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 || len(add)+len(remove) > vulWritesMax {
-		return cloudFail("bad-request")
-	}
-	want := make([]map[string]any, len(add))
-	for i, a := range add {
-		if want[i] = vulRule(a); want[i] == nil {
-			return cloudFail("bad-rule")
-		}
-	}
-	named := make([][]string, len(remove))
-	for i, r := range remove {
-		if named[i] = vulRemoveRe.FindStringSubmatch(r); named[i] == nil {
-			return cloudFail("bad-request")
-		}
-	}
-	cur, _, fail := vulRules(x, set)
-	if fail != nil {
-		return fail
-	}
-	didAdd, didRm := make([]string, len(want)), make([]string, len(remove))
-	type hit struct {
-		i  int
-		id string
-		p  map[string]any
-	}
-	here := []hit{}
-	for i, m := range named {
-		var p map[string]any
-		for _, c := range cur {
-			if jsS(c, "id") == m[1] {
-				p = c
-				break
-			}
-		}
-		dup := false
-		for _, h := range here {
-			if h.id == m[1] {
-				dup = true
-			}
-		}
-		if p == nil || dup {
-			didRm[i] = "gone"
-			continue
-		}
-		if vulMark(p) != m[2] {
-			return cloudFail("changed")
-		}
-		here = append(here, hit{i, m[1], p})
-	}
-	wsig := make([]string, len(want))
-	for i, w := range want {
-		p := map[string]any{"action": "accept", "source": ""}
-		for k, v := range w {
-			p[k] = v
-		}
-		_, wsig[i] = vulView(p)
-	}
-	// a rule taken away and the same let back in, in one request, is not a
-	// change this makes: the one added would be found there already, then
-	// taken away with the other
-	for _, s := range wsig {
-		for _, h := range here {
-			if _, hs := vulView(h.p); hs == s {
-				return cloudFail("bad-request")
-			}
-		}
-	}
-	type fr struct {
-		i int
-		w map[string]any
-	}
-	fresh := []fr{}
-	for i := range want {
-		have := false
-		for _, p := range cur {
-			if _, ps := vulView(p); ps == wsig[i] {
-				have = true
-			}
-		}
-		for _, f := range fresh {
-			if wsig[f.i] == wsig[i] {
-				have = true
-			}
-		}
-		if have {
-			didAdd[i] = "existed"
-		} else {
-			fresh = append(fresh, fr{i, want[i]})
-		}
-	}
-	for _, f := range fresh {
-		a := x.calm("POST", "/v2/firewalls/"+set+"/rules", f.w)
-		if a.fail != nil {
-			return cloudFailed(a.fail, didAdd, didRm)
-		}
-		didAdd[f.i] = "added"
-	}
-	for _, h := range here {
-		r := x.calm("DELETE", "/v2/firewalls/"+set+"/rules/"+h.id, nil)
-		// one taken away meanwhile is gone
-		if r.fail != nil && r.status != 404 {
-			return cloudFailed(r.fail, didAdd, didRm)
-		}
-		if r.fail != nil {
-			didRm[h.i] = "gone"
-		} else {
-			didRm[h.i] = "removed"
-		}
-	}
-	return cloudTally(didAdd, didRm, nil)
-}
-
 // ── one instance ──
-
-// The card's power actions as Vultr's: start; halt, which cuts the power at
-// once, the card's poweroff; reboot, a hard reboot, the card's reset. Vultr
-// has no graceful stop or reboot to offer.
-var vulPowerVerb = map[string]string{"start": "start", "poweroff": "halt", "reset": "reboot"}
-
-// vulActions: what may be asked of an instance as it is: one that is
-// running may be halted or restarted, one that is stopped started; nothing
-// while it is not active, while it is locked, or while it is installing and
-// booting.
-func vulActions(x map[string]any) []string {
-	status, power, server := strings.ToLower(jText(x["status"], 20)), strings.ToLower(jText(x["power_status"], 20)), strings.ToLower(jText(x["server_status"], 20))
-	if status != "active" || server == "locked" || server == "installingbooting" {
-		return []string{}
-	}
-	switch power {
-	case "running":
-		return []string{"poweroff", "reset"}
-	case "stopped":
-		return []string{"start"}
-	}
-	return []string{}
-}
 
 // vulInfo: what Vultr says of an instance, each part where it says it.
 func vulInfo(x map[string]any, name string) map[string]any {
@@ -1009,37 +779,11 @@ func vulDetail(x *vulX, ref string) map[string]any {
 		return fail
 	}
 	name, state := vulNamed(i)
-	return map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": name, "state": state, "actions": vulActions(i), "info": vulInfo(i, name),
+	return map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": name, "state": state, "info": vulInfo(i, name),
 		"series": map[string]any{"from": cloudHourFrom(x.now), "step": 3600}}
 }
 
 // cloudHourFrom: the start of the hour 23 hours before this one, in seconds.
 func cloudHourFrom(now time.Time) int64 {
 	return cloudFloorDiv(now.UnixMilli(), 3600000)*3600 - 23*3600
-}
-
-// vulPower: an instance powered as the card asks. It is read first, and an
-// action its state does not allow now is refused (conflict) and not sent:
-// Vultr would restart a running instance asked to start. Vultr carries the
-// action out after it answers, with nothing to say: state is "".
-func vulPower(x *vulX, ref, action string) map[string]any {
-	verb := vulPowerVerb[action]
-	if !cloudUUIDRe.MatchString(ref) || verb == "" {
-		return cloudFail("bad-request")
-	}
-	i, fail := vulOne(x, ref)
-	if fail != nil {
-		return fail
-	}
-	if !cloudHas(vulActions(i), action) {
-		return cloudFail("conflict")
-	}
-	r := x.calm("POST", "/v2/instances/"+ref+"/"+verb, nil)
-	if r.fail != nil {
-		if r.status == 404 {
-			return cloudFail("gone")
-		}
-		return r.fail
-	}
-	return map[string]any{"ok": true, "state": ""}
 }

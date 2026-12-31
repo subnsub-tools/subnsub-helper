@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -738,6 +739,20 @@ func TestTunnelCommandRoute(t *testing.T) {
 	b, _ = transport.Encode(f)
 	if res := result(post(string(b)), "cmd-14"); res.Error != "unknown-kind" {
 		t.Errorf("empty sh: %+v", res)
+	}
+	// A change at a cloud provider, signed by the pinned key as the Dashboard
+	// signed it until 2026-12-31: there is no such command (cloud.go), not
+	// for taking a rule away, which needed no passkey, nor for an instance.
+	for i, q := range []string{
+		`{"q":{"id":"cmd-c0","p":"oci","op":"change","changes":[{"acct":"0123456789abcdef","set":"s","kind":"seclist","remove":["a"]}]}}`,
+		`{"q":{"id":"cmd-c1","p":"oci","op":"power","acct":"0123456789abcdef","ref":"r","action":"stop"}}`,
+	} {
+		id := "cmd-c" + strconv.Itoa(i)
+		f, _ = transport.New(transport.TypeCommand, "", id, sign(id, "cloud", "", q))
+		b, _ = transport.Encode(f)
+		if res := result(post(string(b)), id); res.Error != "unknown-kind" || res.Code != -1 || res.Data != nil {
+			t.Errorf("a cloud change by the tunnel: %+v", res)
+		}
 	}
 	// The same id twice is a replay.
 	f, _ = transport.New(transport.TypeCommand, "", "cmd-13", sign("cmd-13", "teleport", "", ""))

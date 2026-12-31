@@ -631,10 +631,9 @@ func mailboxRefusal(c consoleCmd) string {
 		// The owner's other computers, their tunnel addresses and what each
 		// may ask here (mesh.go): tunnel business, as put's list is.
 		return "tunnel-only"
-	case "cloud", "cloud-key":
-		// The cloud cards' keys and changes (cloud.go): a provider's key,
-		// and a change the owner's passkey approved, travel the direct
-		// roads alone.
+	case "cloud-key":
+		// The cloud cards' keys (cloud.go): a provider's key travels the
+		// direct roads alone.
 		return "tunnel-only"
 	case "primary-on", "primary-off", "primary-roster", "primary-ticket", "primary-copies",
 		"delegate", "undelegate":

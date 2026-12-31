@@ -9,10 +9,9 @@ package main
 // bytes, as AWS counts transfer. Each instance's ref is its name and the ID
 // in its ARN, name/ID ("" for one whose ARN names none).
 //
-// The firewall is each instance's public ports, read from GetInstances and
-// changed with PutInstancePublicPorts, which replaces every rule of the
-// instance: the rules are read again just before, the change is made to that
-// copy, and every other rule is sent back as it was read.
+// The firewall is each instance's public ports, read from GetInstances.
+// Nothing is changed (user 2026-12-31): no ports are put, no instance
+// started, stopped or rebooted.
 
 import (
 	"encoding/json"
@@ -34,8 +33,6 @@ const (
 
 var (
 	lsNameRe    = regexp.MustCompile(`^\w[\w-]*\w$`)
-	lsSetRe     = regexp.MustCompile(`^ls:\w[\w-]*\w$`)
-	lsRmRe      = regexp.MustCompile(`^p:[a-z0-9]+:-?\d+:-?\d+\|@?[0-9A-Za-z.:/-]{1,60}$`)
 	lsRefRe     = regexp.MustCompile(`^(\w[\w-]{0,253}\w)/([A-Za-z0-9-]{1,64})$`)
 	lsRefNameRe = regexp.MustCompile(`^\w[\w-]{0,253}\w$`)
 	lsArnRe     = regexp.MustCompile(`^arn:aws[a-z-]*:lightsail:[a-z0-9-]+:\d{12}:Instance/([A-Za-z0-9-]{1,64})$`)
@@ -279,16 +276,6 @@ func (p *lsPort) key() string {
 	return p.Protocol + ":" + jsNum(p.FromPort) + ":" + jsNum(p.ToPort)
 }
 
-func (p *lsPort) field(f string) *[]string {
-	switch f {
-	case "cidrListAliases":
-		return &p.CidrListAliases
-	case "ipv6Cidrs":
-		return &p.Ipv6Cidrs
-	}
-	return &p.Cidrs
-}
-
 func lsStrings(v any) []string {
 	out := []string{}
 	for _, s := range jArr(v) {
@@ -462,168 +449,6 @@ func lsRule(raw json.RawMessage) (lsWant, bool) {
 	return lsWant{key: info.key(), info: info, src: src, v6: v6}, true
 }
 
-// Rules added to one instance's firewall and others taken from it, in one
-// PutInstancePublicPorts: { ok, added, existed, removed, gone, did } or a
-// refusal. A rule to be taken that is no longer there while others are added
-// (a source moved) writes nothing (changed): what was read is not what is
-// there.
-func lsChange(x *awsX, set string, add []json.RawMessage, remove []string) map[string]any {
-	name := ""
-	if lsSetRe.MatchString(set) {
-		name = set[3:]
-	}
-	if name == "" || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 {
-		return cloudFail("bad-request")
-	}
-	want := make([]lsWant, len(add))
-	for i, a := range add {
-		w, ok := lsRule(a)
-		if !ok {
-			return cloudFail("bad-rule")
-		}
-		want[i] = w
-	}
-	for _, r := range remove {
-		if !lsRmRe.MatchString(r) {
-			return cloudFail("bad-request")
-		}
-	}
-	g := x.lightsail("GetInstance", map[string]any{"instanceName": name})
-	var inst map[string]any
-	if g.fail == nil {
-		inst = jObj(g.data["instance"])
-	}
-	// a key that may not call GetInstance (the transfer card's needs only
-	// GetInstances) finds it in the list
-	if inst == nil {
-		list, _, fail := lsList(x, nil)
-		if fail != nil {
-			return fail
-		}
-		for _, i := range list {
-			if jStr(i["name"]) == name {
-				inst = i
-				break
-			}
-		}
-		if inst == nil {
-			return cloudFail("gone")
-		}
-	}
-	infos := lsPorts(inst)
-	didAdd, didRm := make([]string, len(want)), make([]string, len(remove))
-	lost := false
-	asked := map[string]bool{}
-	for i, ref := range remove {
-		// the same rule named twice is taken once
-		if asked[ref] {
-			didRm[i] = "gone"
-			continue
-		}
-		asked[ref] = true
-		bar := strings.Index(ref, "|")
-		key, src := ref[2:bar], ref[bar+1:]
-		at := -1
-		for k, p := range infos {
-			if p.key() == key {
-				at = k
-				break
-			}
-		}
-		field, val := "cidrs", src
-		if strings.HasPrefix(src, "@") {
-			field, val = "cidrListAliases", src[1:]
-		} else if strings.Contains(src, ":") {
-			field = "ipv6Cidrs"
-		}
-		var p *lsPort
-		if at >= 0 {
-			p = infos[at]
-		}
-		has := false
-		if p != nil {
-			for _, s := range *p.field(field) {
-				has = has || s == val
-			}
-		}
-		if !has {
-			didRm[i] = "gone"
-			lost = true
-			continue
-		}
-		f := p.field(field)
-		keep := []string{}
-		for _, s := range *f {
-			if s != val {
-				keep = append(keep, s)
-			}
-		}
-		if len(keep) == 0 {
-			keep = nil
-		}
-		*f = keep
-		// a rule left open to no one is closed
-		if len(p.Cidrs) == 0 && len(p.Ipv6Cidrs) == 0 && len(p.CidrListAliases) == 0 {
-			infos = append(infos[:at], infos[at+1:]...)
-		}
-		didRm[i] = "removed"
-	}
-	if lost && len(want) > 0 {
-		return cloudFail("changed")
-	}
-	// then what comes: the whole of it is written at once, so a rule taken
-	// away and let in again stays
-	for i, w := range want {
-		var p *lsPort
-		for _, q := range infos {
-			if q.key() == w.key {
-				p = q
-				break
-			}
-		}
-		field := "cidrs"
-		if w.v6 {
-			field = "ipv6Cidrs"
-		}
-		if p != nil {
-			there := false
-			for _, s := range *p.field(field) {
-				there = there || s == w.src
-			}
-			if there {
-				didAdd[i] = "existed"
-				continue
-			}
-		}
-		if p == nil {
-			c := w.info
-			p = &c
-			infos = append(infos, p)
-		}
-		f := p.field(field)
-		*f = append(append([]string{}, *f...), w.src)
-		didAdd[i] = "added"
-	}
-	t := cloudTally(didAdd, didRm, nil)
-	if t["added"].(int) == 0 && t["removed"].(int) == 0 {
-		return t
-	}
-	ports := []any{}
-	for _, p := range infos {
-		ports = append(ports, p)
-	}
-	put := x.lightsail("PutInstancePublicPorts", map[string]any{"instanceName": name, "portInfos": ports})
-	if put.fail != nil {
-		return put.fail
-	}
-	// AWS answers with the operation it started: one it calls failed changed
-	// nothing
-	if op := jObj(put.data["operation"]); op != nil && strings.Contains(strings.ToLower(jsString2(op["status"])), "fail") {
-		return cloudFail("refused")
-	}
-	return t
-}
-
 // jsString2: String(v) for a value an answer holds.
 func jsString2(v any) string {
 	switch x := v.(type) {
@@ -643,13 +468,6 @@ func jsString2(v any) string {
 }
 
 // ── one instance ──
-
-// lsCan: what each state lets be asked.
-var lsCan = map[string][]string{"running": {"stop", "reboot", "poweroff"}, "stopped": {"start"}, "stopping": {"poweroff"}}
-
-func lsCanOf(state string) []string {
-	return append([]string{}, lsCan[state]...)
-}
 
 // lsOne: the instance a ref names, read with GetInstance: gone when the
 // region has no instance of that name or the one that has it now has another
@@ -836,56 +654,9 @@ func lsDetail(x *awsX, ref string) map[string]any {
 		info["backups"] = on
 	}
 	series, serr := lsReadings(x, m[1])
-	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": m[1], "state": state, "actions": lsCanOf(state), "info": info, "series": series}
+	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": m[1], "state": state, "info": info, "series": series}
 	if serr != "" {
 		out["series_error"] = serr
 	}
 	return out
-}
-
-var lsSwitch = map[string]struct {
-	action string
-	force  bool
-}{"start": {"StartInstance", false}, "stop": {"StopInstance", false}, "poweroff": {"StopInstance", true}, "reboot": {"RebootInstance", false}}
-
-// An action asked of one instance: { ok: true, state: "" } once Lightsail
-// has taken it, or a refusal. The instance is read first (lsOne): gone when
-// the name is no instance's or another's now, conflict when its state does
-// not let the action be asked (lsCan), and only then is the action asked,
-// which Lightsail may still refuse: gone (deleted meanwhile), the refusal's
-// own kind, or refused when the operation it started failed.
-func lsPower(x *awsX, ref, action string) map[string]any {
-	m := lsRefRe.FindStringSubmatch(ref)
-	how, ok := lsSwitch[action]
-	if !ok || m == nil {
-		return cloudFail("bad-request")
-	}
-	i, fail := lsOne(x, m[1], m[2])
-	if fail != nil {
-		return fail
-	}
-	can := false
-	for _, a := range lsCanOf(lsState(i)) {
-		can = can || a == action
-	}
-	if !can {
-		return cloudFail("conflict")
-	}
-	body := map[string]any{"instanceName": m[1]}
-	if how.force {
-		body["force"] = true
-	}
-	r := x.calmLS(how.action, body, nil)
-	if r.fail != nil {
-		if strings.Contains(r.typ, "NotFound") {
-			return cloudFail("gone")
-		}
-		return r.fail
-	}
-	for _, o := range jArr(r.data["operations"]) {
-		if strings.Contains(strings.ToLower(jsString2(jObj(o)["status"])), "fail") {
-			return cloudFail("refused")
-		}
-	}
-	return map[string]any{"ok": true, "state": ""}
 }

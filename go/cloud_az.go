@@ -1,6 +1,6 @@
 package main
 
-/* ── Microsoft Azure, read and changed with a service principal ──
+/* ── Microsoft Azure, read with a service principal ──
 
    A port of the site's functions/_lib/azure.js (2026-11-30 to 2026-12-14),
    answering in its shapes: an app registration's client ID and client
@@ -31,10 +31,8 @@ package main
                 written as a URL component, then its vmId): Virtual Machines
                 - Get with its instance view, its network interface, its
                 backup status, its locks and its last 24 hours.
-   What is changed: rules added to one network security group and others
-   taken from it, in one write (Create Or Update, under If-Match with the
-   etag the group was read with); a machine started, deallocated,
-   restarted or powered off.
+   Nothing is changed (user 2026-12-31): no rule is written, no machine
+   started, deallocated, restarted or powered off.
 
    An operation makes 44 calls at most, the token's included: each call is
    tried a second time, after a throttled answer, only while that leaves the
@@ -43,7 +41,6 @@ package main
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"math"
 	"net/url"
 	"regexp"
@@ -72,7 +69,7 @@ const (
 
 // the first tries of each operation, the token's included: what the second
 // tries are left (azCap less these)
-var azFirst = map[string]int{"summary": 1 + 9 + 1 + 3 + azTrafficMax, "firewall": 1 + 9 + 3 + 3 + azNSGReads, "change": 3 + 6, "detail": 6, "power": 3}
+var azFirst = map[string]int{"summary": 1 + 9 + 1 + 3 + azTrafficMax, "firewall": 1 + 9 + 3 + 3 + azNSGReads, "detail": 6}
 
 // the resource IDs a path is built from: a resource group (letters and
 // digits of any script, with the marks and joining characters that may go
@@ -91,7 +88,6 @@ var (
 	azVMIDRe    = regexp.MustCompile(`(?i)^` + azSubID + `Microsoft\.Compute/virtualMachines/(` + azName + `)$`)
 	azNICIDRe   = regexp.MustCompile(`(?i)^` + azSubID + `Microsoft\.Network/networkInterfaces/(` + azName + `)$`)
 	azNSGIDRe   = regexp.MustCompile(`(?i)^` + azSubID + `Microsoft\.Network/networkSecurityGroups/(\w[-\w.]{0,79})$`)
-	azRefRe     = regexp.MustCompile(`^id:(\w[-\w.]{0,79})~([0-9a-f]{18})$`)
 	azRGOneRe   = regexp.MustCompile(`^` + azRG + `$`)
 	azNameOneRe = regexp.MustCompile(`^` + azName + `$`)
 	azTokenRe   = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]+$`)
@@ -100,34 +96,24 @@ var (
 	azKeyRe     = regexp.MustCompile(`^(?:InvalidAuthenticationToken|InvalidAuthenticationTokenTenant|SubscriptionNotFound)$`)
 	// a resource provider the subscription is not registered with; a
 	// subscription disabled, or of a kind Cost Management shows no costs for
-	azOpenRe     = regexp.MustCompile(`^(?:MissingSubscriptionRegistration|SubscriptionNotRegistered|ReadOnlyDisabledSubscription|AccountCostDisabled|DepartmentCostDisabled|IndirectCostDisabled|DisallowedOperation|SubscriptionTypeNotSupported)$`)
-	azDenyRe     = regexp.MustCompile(`^(?:AuthorizationFailed|LinkedAuthorizationFailed|RBACAccessDenied|BillingAccessDenied|RequestDisallowedByPolicy)$`)
-	azPowerRe    = regexp.MustCompile(`(?i)^PowerState/(\w{1,20})$`)
-	azConflictRe = regexp.MustCompile(`^(?:OperationNotAllowed|Conflict|ScopeLocked|ResourceUpdateBlockedOnPlatformUpdate)$`)
-	azVersionRe  = regexp.MustCompile(`^\d[\w.-]*$`)
-	azImageRe    = regexp.MustCompile(`(?i)/images/([^/]{1,80})(?:/versions/[^/]{1,40})?$`)
-	azSubnetRe   = regexp.MustCompile(`(?i)/virtualNetworks/([^/]{1,80})/subnets/([^/]{1,80})$`)
-	azRegionRe   = regexp.MustCompile(`^[a-z0-9]{2,40}$`)
-	azCurRe      = regexp.MustCompile(`^[A-Z]{3}$`)
-	azSpanRe     = regexp.MustCompile(`^(\d{1,5})(?:-(\d{1,5}))?$`)
-	azWordRe     = regexp.MustCompile(`^[A-Za-z][\w.-]*$`)
-	azNotWordRe  = regexp.MustCompile(`[^a-z0-9]`)
-	azEtagRe     = regexp.MustCompile(`^(?:W/)?"[\x21\x23-\x7e]{1,200}"$`)
-	azWSRe       = regexp.MustCompile(`[` + jsWS + `]+`)
-	// what may be asked of a machine in each power state
-	azCan = map[string][]string{"running": {"stop", "reboot", "poweroff"}, "stopped": {"start", "stop"}, "deallocated": {"start"}}
-	// each the card asks for, as Virtual Machines names it (Azure has no hard
-	// reset)
-	azVerb = map[string]string{"start": "start", "stop": "deallocate", "reboot": "restart", "poweroff": "powerOff"}
+	azOpenRe    = regexp.MustCompile(`^(?:MissingSubscriptionRegistration|SubscriptionNotRegistered|ReadOnlyDisabledSubscription|AccountCostDisabled|DepartmentCostDisabled|IndirectCostDisabled|DisallowedOperation|SubscriptionTypeNotSupported)$`)
+	azDenyRe    = regexp.MustCompile(`^(?:AuthorizationFailed|LinkedAuthorizationFailed|RBACAccessDenied|BillingAccessDenied|RequestDisallowedByPolicy)$`)
+	azPowerRe   = regexp.MustCompile(`(?i)^PowerState/(\w{1,20})$`)
+	azVersionRe = regexp.MustCompile(`^\d[\w.-]*$`)
+	azImageRe   = regexp.MustCompile(`(?i)/images/([^/]{1,80})(?:/versions/[^/]{1,40})?$`)
+	azSubnetRe  = regexp.MustCompile(`(?i)/virtualNetworks/([^/]{1,80})/subnets/([^/]{1,80})$`)
+	azRegionRe  = regexp.MustCompile(`^[a-z0-9]{2,40}$`)
+	azCurRe     = regexp.MustCompile(`^[A-Z]{3}$`)
+	azSpanRe    = regexp.MustCompile(`^(\d{1,5})(?:-(\d{1,5}))?$`)
+	azWordRe    = regexp.MustCompile(`^[A-Za-z][\w.-]*$`)
+	azNotWordRe = regexp.MustCompile(`[^a-z0-9]`)
+	azWSRe      = regexp.MustCompile(`[` + jsWS + `]+`)
 	// Esp and Ah by their protocol numbers, as the card names them
 	azShow = map[string]string{"tcp": "tcp", "udp": "udp", "icmp": "icmp", "*": "all", "esp": "p50", "ah": "p51"}
 	azEdit = map[string]bool{"tcp": true, "udp": true, "icmp": true, "all": true}
 	// what a rule lets in, as Azure keeps it: a rule edited in place keeps its
 	// name, so a removal names this too
 	azAccess = []string{"protocol", "sourceAddressPrefix", "sourceAddressPrefixes", "sourceApplicationSecurityGroups", "sourcePortRange", "sourcePortRanges", "destinationAddressPrefix", "destinationAddressPrefixes", "destinationApplicationSecurityGroups", "destinationPortRange", "destinationPortRanges", "access", "priority", "direction"}
-	// how a write is waited for: the group read again this many times at
-	// most, so many milliseconds apart (at a wait of 900)
-	azSettle = []int{1000, 1500, 2000, 3000, 4000, 5000}
 	// the metrics detail reads: its key in series, Azure's name and unit
 	azRead = []struct{ key, name, unit string }{
 		{"cpu", "Percentage CPU", "Percent"}, {"mem", "Available Memory Percentage", "Percent"},
@@ -166,26 +152,6 @@ func init() {
 				return cloudTold(cloudBare(azDetail(ctx, c, q.Ref)))
 			}
 			return cloudFail("bad-request")
-		},
-		Change: func(ctx context.Context, k cloudKey, ch cloudChange) map[string]any {
-			if ch.Svc != "" || ch.Region != "" {
-				return cloudFail("bad-request")
-			}
-			c := azCredsOf(k.F)
-			if c == nil {
-				return cloudFail("bad-key")
-			}
-			return cloudTold(azChange(ctx, c, ch.Set, ch.Kind, ch.Add, ch.Remove))
-		},
-		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
-			if q.Svc != "" || q.Region != "" || !cloudPowerAction[q.Action] || !cloudRefOK(q.Ref) {
-				return cloudFail("bad-request")
-			}
-			c := azCredsOf(k.F)
-			if c == nil {
-				return cloudFail("bad-key")
-			}
-			return cloudTold(azPower(ctx, c, q.Ref, q.Action))
 		},
 	}
 }
@@ -1120,7 +1086,7 @@ func azBackup(s *azS, vm *azVM, region string) any {
 
 // azLocks: the locks on it, its resource group and its subscription:
 // protect when one keeps it from being deleted, readOnly when one also
-// refuses its power changes. protect is nil when the locks could not be
+// refuses every change to it. protect is nil when the locks could not be
 // read, or none was found on a first page that names a next.
 func azLocks(s *azS, vm *azVM) (any, bool) {
 	r := s.calm("GET", azARM+vm.path+"/providers/Microsoft.Authorization/locks?$filter="+jsEncOf("atScope()")+"&api-version="+azVLocks, nil, true, "")
@@ -1292,7 +1258,6 @@ func azDetail(ctx context.Context, c *azCreds, ref string) map[string]any {
 		gone             bool
 		net              string
 		backups, protect any
-		readOnly         bool
 		series           map[string]any
 		hrF              map[string]any
 		wg               sync.WaitGroup
@@ -1318,7 +1283,7 @@ func azDetail(ctx context.Context, c *azCreds, ref string) map[string]any {
 		go func() { defer w.Done(); backups = azBackup(s, vm, region) }()
 		w.Wait()
 	}()
-	go func() { defer wg.Done(); protect, readOnly = azLocks(s, vm) }()
+	go func() { defer wg.Done(); protect, _ = azLocks(s, vm) }()
 	go func() { defer wg.Done(); series, hrF = azHours(s, vm, now) }()
 	wg.Wait()
 	if got.fail != nil {
@@ -1360,58 +1325,14 @@ func azDetail(ctx context.Context, c *azCreds, ref string) map[string]any {
 	if protect != nil {
 		info["protect"] = protect
 	}
-	// a ReadOnly lock refuses every power change: nothing to offer
-	actions := []string{}
-	if !readOnly {
-		actions = append(actions, azCan[state]...)
-	}
 	if series == nil {
 		series = map[string]any{}
 	}
-	out := map[string]any{"ok": true, "captured_at": now.Unix(), "ref": ref, "name": name, "state": state, "actions": actions, "info": info, "series": series}
+	out := map[string]any{"ok": true, "captured_at": now.Unix(), "ref": ref, "name": name, "state": state, "info": info, "series": series}
 	if hrF != nil {
 		out["series_error"] = hrF["error"]
 	}
 	return out
-}
-
-// azPower: start, stop (deallocate), reboot (restart) or poweroff (Power
-// Off, skipShutdown=true) one machine, by its ref, as soon as Azure has
-// taken it. It is read first and asked only when its vmId is the ref's.
-func azPower(ctx context.Context, c *azCreds, ref, action string) map[string]any {
-	vm, verb := azByRef(c, ref), azVerb[action]
-	if vm == nil || verb == "" {
-		return cloudFail("bad-request")
-	}
-	s, f := azSession(ctx, c, "power")
-	if f != nil {
-		return f
-	}
-	got := s.calm("GET", azARM+vm.path+"?api-version="+azVCompute, nil, false, "")
-	if got.fail != nil {
-		if got.status == 404 && got.fail["error"] == "refused" {
-			return cloudFail("gone")
-		}
-		return cloudFail(got.fail["error"].(string))
-	}
-	if azLow(jObj(got.data()["properties"])["vmId"]) != vm.vmID {
-		return cloudFail("gone")
-	}
-	u := azARM + vm.path + "/" + verb + "?api-version=" + azVCompute
-	if verb == "powerOff" {
-		u += "&skipShutdown=true"
-	}
-	r := s.calm("POST", u, nil, false, "")
-	if r.fail == nil {
-		return map[string]any{"ok": true, "state": ""}
-	}
-	switch {
-	case r.status == 404 && r.fail["error"] == "refused":
-		return cloudFail("gone")
-	case azConflictRe.MatchString(r.code) || (r.status == 409 && r.fail["error"] == "refused"):
-		return cloudFail("conflict")
-	}
-	return cloudFail(r.fail["error"].(string))
 }
 
 // ── rules ──
@@ -1570,14 +1491,6 @@ func azPlainOf(p map[string]any) *azPlain {
 		return nil
 	}
 	return &azPlain{proto: proto, from: from, to: to, src: src, allow: azLow(p["access"]) == "allow", prio: jFin(p["priority"])}
-}
-
-// azHolds: a rule there that lets in what w would, and no less: allowed,
-// the same protocol, ports and source, no limits of its own, and a priority
-// as strong (a lower number).
-func azHolds(p map[string]any, w *azPlain, prio float64) bool {
-	a := azPlainOf(p)
-	return a != nil && a.allow && a.proto == w.proto && a.src == w.src && a.from == w.from && a.to == w.to && a.prio <= prio
 }
 
 // azSource: "*" and Internet are anyone (shown as 0.0.0.0/0, never
@@ -1867,300 +1780,4 @@ func azFirewall(ctx context.Context, c *azCreds) map[string]any {
 		machines = append(machines, m.o)
 	}
 	return map[string]any{"ok": true, "region": "", "captured_at": now.Unix(), "machines": machines, "sets": out, "partial": partial, "count": count, "more": more}
-}
-
-// azRule: a rule from the card, as Create Or Update takes its properties
-// (its priority is given when it is written); nil when it is not one this
-// card makes. Azure filters no ICMP type, and ICMP is one protocol for IPv4
-// and IPv6. A priority copied from another rule is kept when it is one
-// Azure has (100 to 4096).
-func azRule(raw json.RawMessage) map[string]any {
-	x, ok := cloudRuleOf(raw)
-	if !ok {
-		return nil
-	}
-	proto, _ := x.Proto.(string)
-	P := map[string]string{"tcp": "Tcp", "udp": "Udp", "icmp": "Icmp", "icmp6": "Icmp", "all": "*"}[proto]
-	s, _ := x.Src.(string)
-	src := cloudCIDR46(s)
-	if P == "" || src == "" {
-		return nil
-	}
-	port := "*"
-	// no ports named is every port; ICMP and everything have none to name
-	if !(x.From == nil && x.To == nil) {
-		if proto != "tcp" && proto != "udp" {
-			return nil
-		}
-		f, fok := jsPlus(x.From)
-		t, tok := jsPlus(x.To)
-		if !fok || !tok || !(f >= 1 && t >= f && t <= 65535) || f != math.Trunc(f) || t != math.Trunc(t) {
-			return nil
-		}
-		switch {
-		case f == 1 && t == 65535:
-			port = "*"
-		case f == t:
-			port = jsNum(f)
-		default:
-			port = jsNum(f) + "-" + jsNum(t)
-		}
-	}
-	if proto == "icmp" || proto == "icmp6" {
-		if l, ok := x.Icmp.([]any); ok && len(l) > 0 && l[0] != nil {
-			return nil
-		}
-	}
-	r := map[string]any{"protocol": P, "sourceAddressPrefix": src, "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": port, "access": "Allow", "direction": "Inbound"}
-	if x.Prio != nil {
-		if p, ok := jsPlus(x.Prio); ok && p >= 100 && p <= 4096 && p == math.Trunc(p) {
-			r["priority"] = p
-		}
-	}
-	// Azure holds a description to 140 characters
-	note, _ := x.Note.(string)
-	if n := cloudCut16(note, 140); n != "" {
-		r["description"] = n
-	}
-	return r
-}
-
-// azAsRead: a rule as it goes back: as it was read, less what Azure keeps
-// for itself.
-func azAsRead(r map[string]any) map[string]any {
-	o, p := map[string]any{}, map[string]any{}
-	for k, v := range r {
-		if k != "etag" && k != "type" && k != "properties" {
-			o[k] = v
-		}
-	}
-	for k, v := range jObj(r["properties"]) {
-		if k != "provisioningState" {
-			p[k] = v
-		}
-	}
-	o["properties"] = p
-	return o
-}
-
-// azChange: rules added to one network security group and others taken
-// from it, in one write, or a refusal with nothing written. The group is
-// read with its etag and written back whole under If-Match: a change made
-// elsewhere in between is refused (changed). A new rule gets a name of its
-// own (dash- and twelve hex digits) and the lowest priority from 100 that
-// no inbound rule left holds; a copied rule its own when that one is free,
-// else the next free after it. A rule to be taken is named by what it let
-// in when it was read: one changed in place since is not taken (changed).
-// When each rule asked for is there already or gone already, nothing is
-// written.
-func azChange(ctx context.Context, c *azCreds, set, kind string, add []json.RawMessage, remove []string) map[string]any {
-	m := azNSGIDRe.FindStringSubmatch(set)
-	if m == nil || strings.ToLower(m[1]) != c.sub || (kind != "" && kind != "nsg") || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 {
-		return cloudFail("bad-request")
-	}
-	want := make([]map[string]any, len(add))
-	for i, a := range add {
-		if want[i] = azRule(a); want[i] == nil {
-			return cloudFail("bad-rule")
-		}
-	}
-	named := make([][]string, len(remove))
-	for i, r := range remove {
-		if named[i] = azRefRe.FindStringSubmatch(r); named[i] == nil {
-			return cloudFail("bad-request")
-		}
-	}
-	s, f := azSession(ctx, c, "change")
-	if f != nil {
-		return f
-	}
-	u := azARM + "/subscriptions/" + c.sub + "/resourceGroups/" + jsEncOf(m[2]) + "/providers/Microsoft.Network/networkSecurityGroups/" + jsEncOf(m[3]) + "?api-version=" + azVNetwork
-	g := s.calm("GET", u, nil, false, "")
-	if g.fail != nil {
-		return g.fail
-	}
-	nsg := g.data()
-	etag, _ := nsg["etag"].(string)
-	loc, _ := nsg["location"].(string)
-	prv := nsg["properties"]
-	pr := jObj(prv)
-	rawRules, isList := pr["securityRules"].([]any)
-	// a group that cannot go back as it was read is not written: no etag to
-	// hold the write to, no location, or a rule that is not one
-	okRules := isList
-	all := []map[string]any{}
-	for _, r := range rawRules {
-		o := jObj(r)
-		_, hasName := o["name"].(string)
-		if o == nil || !hasName || jObj(o["properties"]) == nil {
-			okRules = false
-			break
-		}
-		all = append(all, o)
-	}
-	if !azEtagRe.MatchString(etag) || loc == "" || !jsObjLike(prv) || !okRules {
-		return cloudFail("refused")
-	}
-	didAdd, didRm := make([]string, len(want)), make([]string, len(remove))
-	out := map[int]bool{}
-	here := []map[string]any{}
-	for i, nm := range named {
-		k := -1
-		for n, r := range all {
-			if strings.ToLower(r["name"].(string)) == strings.ToLower(nm[1]) {
-				k = n
-				break
-			}
-		}
-		if k < 0 || out[k] {
-			didRm[i] = "gone"
-			continue
-		}
-		props := jObj(all[k]["properties"])
-		if azMark(props) != nm[2] {
-			return cloudFail("changed")
-		}
-		// one this card does not make again, or one that keeps out, is not one
-		// it takes away
-		if p := azPlainOf(props); p == nil || !p.allow {
-			return cloudFail("bad-request")
-		}
-		out[k] = true
-		here = append(here, props)
-		didRm[i] = "removed"
-	}
-	stay := []map[string]any{}
-	for k, r := range all {
-		if !out[k] {
-			stay = append(stay, r)
-		}
-	}
-	// no two inbound rules may share a priority (outbound ones are counted
-	// apart)
-	inbound := []map[string]any{}
-	taken := map[float64]bool{}
-	for _, r := range stay {
-		if azLow(jObj(r["properties"])["direction"]) == "inbound" {
-			inbound = append(inbound, r)
-			taken[jFin(jObj(r["properties"])["priority"])] = true
-		}
-	}
-	fresh := []map[string]any{}
-	for i, w := range want {
-		wp := azPlainOf(w)
-		wPrio, _ := w["priority"].(float64)
-		// a copied rule keeps its priority or takes the next free after it
-		prio := 0.0
-		n := wPrio
-		if n == 0 {
-			n = 100
-		}
-		for ; prio == 0 && n <= 4096; n++ {
-			if !taken[n] {
-				prio = n
-			}
-		}
-		if prio == 0 {
-			return cloudFail("refused")
-		}
-		as := wPrio
-		if as == 0 {
-			as = prio
-		}
-		// a rule taken away and the same let back in, in one request, is not a
-		// change this makes
-		for _, p := range here {
-			if azHolds(p, wp, as) {
-				return cloudFail("bad-request")
-			}
-		}
-		existed := false
-		for _, r := range inbound {
-			if azHolds(jObj(r["properties"]), wp, as) {
-				existed = true
-			}
-		}
-		for _, fr := range fresh {
-			if azHolds(jObj(fr["properties"]), wp, as) {
-				existed = true
-			}
-		}
-		if existed {
-			didAdd[i] = "existed"
-			continue
-		}
-		taken[prio] = true
-		props := map[string]any{"protocol": w["protocol"], "sourceAddressPrefix": w["sourceAddressPrefix"], "sourcePortRange": "*", "destinationAddressPrefix": "*",
-			"destinationPortRange": w["destinationPortRange"], "access": "Allow", "priority": prio, "direction": "Inbound"}
-		if d, ok := w["description"]; ok {
-			props["description"] = d
-		}
-		fresh = append(fresh, map[string]any{"name": "", "properties": props})
-		didAdd[i] = "added"
-	}
-	if len(fresh) == 0 && len(out) == 0 {
-		return cloudTally(didAdd, didRm, nil)
-	}
-	names := map[string]bool{}
-	for _, r := range all {
-		names[strings.ToLower(r["name"].(string))] = true
-	}
-	for _, fr := range fresh {
-		name := ""
-		for name == "" || names[name] {
-			name = "dash-" + hex.EncodeToString(gcpRand(6))
-		}
-		fr["name"] = name
-		names[name] = true
-	}
-	// the group as the write takes it: its ID, location, tags and
-	// flushConnection as read; its rules as read, less those taken, then the
-	// new ones
-	rules := []any{}
-	for _, r := range stay {
-		rules = append(rules, azAsRead(r))
-	}
-	for _, fr := range fresh {
-		rules = append(rules, fr)
-	}
-	props := map[string]any{"securityRules": rules}
-	body := map[string]any{"location": loc, "properties": props}
-	if id, ok := nsg["id"].(string); ok {
-		body["id"] = id
-	}
-	if t, ok := nsg["tags"].(map[string]any); ok {
-		body["tags"] = t
-	}
-	if fc, ok := pr["flushConnection"].(bool); ok {
-		props["flushConnection"] = fc
-	}
-	r := s.calm("PUT", u, body, false, etag)
-	if r.fail != nil {
-		return r.fail
-	}
-	// Azure takes the write at once and carries it out after: the group is
-	// read again until it is no longer being updated. A write that failed is
-	// said to have done nothing; one still being carried out when the reading
-	// stops is taken as done.
-	state := func(d azR) string { return azLow(jObj(d.data()["properties"])["provisioningState"]) }
-	st := state(r)
-	for k := 0; k < len(azSettle) && (st == "updating" || st == "creating"); k++ {
-		cloudPause(ctx, time.Duration(azSettle[k])*restWait/900)
-		again := s.call("GET", u, nil, false, "")
-		if again.fail != nil {
-			break
-		}
-		st = state(again)
-	}
-	if st == "failed" {
-		for _, l := range [][]string{didAdd, didRm} {
-			for i, v := range l {
-				if v == "added" || v == "removed" {
-					l[i] = ""
-				}
-			}
-		}
-		return cloudFailed(cloudFail("refused"), didAdd, didRm)
-	}
-	return cloudTally(didAdd, didRm, nil)
 }

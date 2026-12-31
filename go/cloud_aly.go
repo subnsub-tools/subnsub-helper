@@ -2,13 +2,15 @@ package main
 
 // ── Alibaba Cloud ──
 //
-// The Alibaba Cloud card's two services, read and changed with the
+// The Alibaba Cloud card's two services, read with the
 // AccessKey pair kept here: ECS (this file: a region's instances and when
 // each runs out, the account's balance and bill, the instances' security
-// groups, one instance opened, started, stopped or restarted) and Simple
+// groups, one instance opened) and Simple
 // Application Server (cloud_swas.go). As functions/_lib/aliyun.js and
 // aliyun-swas.js answered the site until 2026-12-14 (user 2026-12-13: every
-// request is made by the helper), answer for answer.
+// request is made by the helper), answer for answer. Nothing is changed (user
+// 2026-12-31): no call here starts, stops or restarts an instance or writes a
+// rule.
 //
 // Each request is signed with the V3 signature (ACS3-HMAC-SHA256) and goes
 // to Alibaba Cloud's own hosts alone: ecs, swas and metrics.<region>, sts
@@ -56,7 +58,6 @@ var (
 	alyInsRe    = regexp.MustCompile(`^i-[a-z0-9]{8,40}$`)
 	alyImageRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	alyAcctRe   = regexp.MustCompile(`^\d{6,24}$`)
-	alyRemoveRe = regexp.MustCompile(`^id:(sgr-[a-z0-9]{8,40})~([0-9a-f]{18})$`)
 	alyPortsRe  = regexp.MustCompile(`^(-?\d+)/(-?\d+)$`)
 	alyCidr4Re  = regexp.MustCompile(`^(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}$`)
 	alyCidr6Re  = regexp.MustCompile(`(?i)^[0-9a-f:]+/\d{1,3}$`)
@@ -66,7 +67,6 @@ var (
 	alyPlaceRe  = regexp.MustCompile(`AccessPolicyDenied`)
 	alyBadKeyRe = regexp.MustCompile(`InvalidAccessKeyId|SignatureDoesNotMatch|IncompleteSignature|InvalidTimeStamp|SignatureNonceUsed|InvalidSecurityToken`)
 	alyShutRe   = regexp.MustCompile(`(?i)NotApplicable|NotFound\.Account|NotOpen|NotActivated|Unsubscribed`)
-	alyStateRe  = regexp.MustCompile(`^(?:IncorrectInstanceStatus|InstanceLockedForSecurity|InstanceExpired|InstanceNotReady)`)
 	// Simple Application Server's own: a rule gone between the read and the
 	// write, and the 403s that are not about the key
 	sasChangedRe = regexp.MustCompile(`^(?:InvalidRuleId\.NotFound|InvalidFirewallRule\.NotFound|NotFoundfirewallRuleId)$`)
@@ -95,32 +95,6 @@ func init() {
 		Check:     alyCheck,
 		Public:    []string{"keyId"},
 		Read:      alyRead,
-		Change: func(ctx context.Context, k cloudKey, c cloudChange) map[string]any {
-			if !alyRegionRe.MatchString(c.Region) {
-				return cloudFail("bad-request")
-			}
-			x := alyAt(ctx, alyKeyOf(k), c.Region, alyNow())
-			switch c.Svc {
-			case "ecs":
-				return cloudTold(alyChange(x, c.Set, c.Add, c.Remove))
-			case "sas":
-				return cloudTold(sasChange(x, c.Set, c.Kind, c.Add, c.Remove))
-			}
-			return cloudFail("bad-request")
-		},
-		Power: func(ctx context.Context, k cloudKey, q cloudQuery) map[string]any {
-			if !alyRegionRe.MatchString(q.Region) || !cloudPowerAction[q.Action] || !cloudRefOK(q.Ref) {
-				return cloudFail("bad-request")
-			}
-			x := alyAt(ctx, alyKeyOf(k), q.Region, alyNow())
-			switch q.Svc {
-			case "ecs":
-				return cloudTold(alyPower(x, q.Ref, q.Action))
-			case "sas":
-				return cloudTold(sasPower(x, q.Ref, q.Action))
-			}
-			return cloudFail("bad-request")
-		},
 	}
 }
 
@@ -1218,149 +1192,6 @@ func alyRule(raw json.RawMessage) map[string]any {
 	return r
 }
 
-// alySame: an existing rule that lets in what one being added would, and no
-// less: no source port, destination or port list of its own, and a priority
-// as strong.
-func alySame(a, b map[string]any) bool {
-	pol := func(m map[string]any) string {
-		if !alTruthy(m["Policy"]) {
-			return "accept"
-		}
-		return strings.ToLower(jsStringOf(m["Policy"]))
-	}
-	src := func(m map[string]any) any {
-		if v := jsOr(m, "SourceCidrIp", "Ipv6SourceCidrIp"); v != nil {
-			return v
-		}
-		return ""
-	}
-	prio := func(m map[string]any) float64 {
-		if f := jFin(m["Priority"]); f != 0 {
-			return f
-		}
-		return 1
-	}
-	return strings.ToLower(jsS(a, "IpProtocol")) == strings.ToLower(jsS(b, "IpProtocol")) && jsS(a, "PortRange") == jsS(b, "PortRange") &&
-		jsSame(src(a), src(b), true) && pol(a) == pol(b) &&
-		(!alTruthy(a["SourcePortRange"]) || a["SourcePortRange"] == "-1/-1") && !alTruthy(a["DestCidrIp"]) && !alTruthy(a["Ipv6DestCidrIp"]) && !alTruthy(a["PortRangeListId"]) &&
-		prio(a) <= prio(b)
-}
-
-type alyHeld struct {
-	i  int
-	id string
-	p  map[string]any
-}
-
-type alyFresh struct {
-	i int
-	w map[string]any
-}
-
-// alyChange: rules added to one security group and others taken from it:
-// { ok, added, existed, removed, gone, did } or a refusal (with did, as far
-// as it went, once something was written). A rule to be taken is named by
-// what it let in when it was read: one changed in place since is not taken,
-// and nothing is written (changed).
-func alyChange(x *alyX, set string, add []json.RawMessage, remove []string) map[string]any {
-	if !alySGRe.MatchString(set) || len(add)+len(remove) < 1 || len(add) > 50 || len(remove) > 50 {
-		return cloudFail("bad-request")
-	}
-	want := make([]map[string]any, len(add))
-	for i, a := range add {
-		if want[i] = alyRule(a); want[i] == nil {
-			return cloudFail("bad-rule")
-		}
-	}
-	named := make([][]string, len(remove))
-	for i, r := range remove {
-		if named[i] = alyRemoveRe.FindStringSubmatch(r); named[i] == nil {
-			return cloudFail("bad-request")
-		}
-	}
-	cur, _, fail := alyRules(x, set)
-	if fail != nil {
-		return fail
-	}
-	addDid, rmDid := make([]string, len(want)), make([]string, len(named))
-	here := []alyHeld{}
-	for i, n := range named {
-		var p map[string]any
-		for _, c := range cur {
-			if c["SecurityGroupRuleId"] == n[1] {
-				p = c
-				break
-			}
-		}
-		dup := false
-		for _, h := range here {
-			dup = dup || h.id == n[1]
-		}
-		if p == nil || dup {
-			rmDid[i] = "gone"
-			continue
-		}
-		if alyMark(p) != n[2] {
-			return cloudFail("changed")
-		}
-		here = append(here, alyHeld{i, n[1], p})
-	}
-	// a rule taken away and the same let back in, in one request, is not a
-	// change this makes: the one added would be found there already, then
-	// taken away with the other
-	for _, w := range want {
-		for _, h := range here {
-			if alySame(h.p, w) {
-				return cloudFail("bad-request")
-			}
-		}
-	}
-	fresh := []alyFresh{}
-	for i, w := range want {
-		there := false
-		for _, p := range cur {
-			there = there || alySame(p, w)
-		}
-		for _, f := range fresh {
-			there = there || alySame(f.w, w)
-		}
-		if there {
-			addDid[i] = "existed"
-		} else {
-			fresh = append(fresh, alyFresh{i, w})
-		}
-	}
-	// what is added first: a source moved to a new address keeps its way in
-	// until the old one goes
-	if len(fresh) > 0 {
-		params := map[string]string{"SecurityGroupId": set}
-		for n, f := range fresh {
-			for k, v := range f.w {
-				params["Permissions."+strconv.Itoa(n+1)+"."+k] = v.(string)
-			}
-		}
-		if a := x.ecs("AuthorizeSecurityGroup", params); a.fail != nil {
-			return cloudFailed(a.fail, addDid, rmDid)
-		}
-		for _, f := range fresh {
-			addDid[f.i] = "added"
-		}
-	}
-	if len(here) > 0 {
-		params := map[string]string{"SecurityGroupId": set}
-		for n, h := range here {
-			params["SecurityGroupRuleId."+strconv.Itoa(n+1)] = h.id
-		}
-		if d := x.ecs("RevokeSecurityGroup", params); d.fail != nil {
-			return cloudFailed(d.fail, addDid, rmDid)
-		}
-		for _, h := range here {
-			rmDid[h.i] = "removed"
-		}
-	}
-	return cloudTally(addDid, rmDid, nil)
-}
-
 // ── one instance ──
 
 // alyNumOf: a reading, a number or a string of one (never 0 in place of
@@ -1544,20 +1375,6 @@ func alyLastDay(x *alyX, id string, vpc bool, from int64) (map[string]any, strin
 	return alySeriesOf(got, alySeries, from), fail
 }
 
-// alyActions: what an instance's state lets be asked of it; nothing while it
-// is changing, nor while it is locked.
-func alyActions(state string, locked bool, running, stopped string) []string {
-	switch {
-	case locked:
-		return []string{}
-	case state == running:
-		return []string{"stop", "reboot", "poweroff", "reset"}
-	case state == stopped:
-		return []string{"start"}
-	}
-	return []string{}
-}
-
 type alyDisk struct {
 	name string
 	gb   float64
@@ -1687,51 +1504,9 @@ func alyDetail(x *alyX, ref string) map[string]any {
 		info["protect"] = b
 	}
 	state := jText(o["Status"], 20)
-	locked := len(alyIn(o, "OperationLocks", "LockReason")) > 0
-	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": name, "state": state, "actions": alyActions(state, locked, "Running", "Stopped"), "info": info, "series": series}
+	out := map[string]any{"ok": true, "captured_at": x.now.Unix(), "ref": ref, "name": name, "state": state, "info": info, "series": series}
 	if serr != "" {
 		out["series_error"] = serr
 	}
 	return out
-}
-
-// alyPowerCall: each action as ECS takes it: a stop or a restart shuts the
-// system down in order, or at once with ForceStop; a stop keeps the stopped
-// mode the account has set.
-var alyPowerCall = map[string][2]string{
-	"start":    {"StartInstance", ""},
-	"stop":     {"StopInstance", "false"},
-	"poweroff": {"StopInstance", "true"},
-	"reboot":   {"RebootInstance", "false"},
-	"reset":    {"RebootInstance", "true"},
-}
-
-// alyPower: an instance started, stopped or restarted: { ok: true, state }
-// once ECS has taken it (it carries it out after answering, and answers
-// with no state: ""), or a refusal: conflict, what ECS said of the instance
-// itself: its state does not allow that now; gone, no such instance; a 403
-// that is not about the key's rights is not said to be one.
-func alyPower(x *alyX, ref, action string) map[string]any {
-	how, ok := alyPowerCall[action]
-	if !alyInsRe.MatchString(ref) || !ok {
-		return cloudFail("bad-request")
-	}
-	p := map[string]string{"InstanceId": ref}
-	if how[1] != "" {
-		p["ForceStop"] = how[1]
-	}
-	r := x.ecs(how[0], p)
-	if r.fail != nil {
-		e := r.fail["error"].(string)
-		switch {
-		case alyStateRe.MatchString(r.code):
-			e = "conflict"
-		case r.code == "InvalidInstanceId.NotFound":
-			e = "gone"
-		case e == "no-access" && r.code != "" && !alyNoAccRe.MatchString(r.code):
-			e = "refused"
-		}
-		return cloudFail(e)
-	}
-	return map[string]any{"ok": true, "state": ""}
 }
