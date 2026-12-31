@@ -33,7 +33,8 @@ package main
 // stream:
 //
 //	{"op":"peers"}             → {"self":{…},"peers":[{"agent","name"}],"tunnel":bool,"version":…}
-//	{"op":"open","agent":"…"}  → {"ok":true,"route":"tailnet|direct|derp|"} then put's bytes,
+//	{"op":"open","agent":"…"}  → {"ok":true,"route":"tailnet|direct|derp|carried|"} then put's bytes
+//	                             (carried: through other computers, put_route.go),
 //	                             or {"ok":false,"error":"<code>"}
 //	{"op":"accept"}            → waits; {"from":"…","name":"…"} then put's bytes
 //	{"op":"screen"}            → waits; nothing comes (out until 0.1.91 kept
@@ -1357,7 +1358,26 @@ func putOpen(c net.Conn, r *bufio.Reader, agent string) {
 		}
 		return
 	}
-	// The tailnet first, where both Macs are on one and this one knows where
+	// The road the scores chose through other computers, where there is one
+	// (put_route.go): before the tailnet where that does not get there
+	// directly or sooner, after it otherwise.
+	carry, via := putRouteVia(p.Agent)
+	carried := func() bool {
+		if len(via) == 0 {
+			return false
+		}
+		took, code := putOpenCarried(c, r, p, carry, via)
+		via = nil
+		if !took && code != "" {
+			fail(code)
+			return true
+		}
+		return took
+	}
+	if len(via) > 0 && !putRouteTailnetFirst(p.Agent) && carried() {
+		return
+	}
+	// The tailnet, where both Macs are on one and this one knows where
 	// the other listens there (put_tailnet.go); tailcat when it does not answer.
 	if p.node.IsZero() {
 		// An entry without a key could not prove the peer on the tailnet.
@@ -1369,6 +1389,9 @@ func putOpen(c net.Conn, r *bufio.Reader, agent string) {
 		return
 	} else if !errors.Is(err, errPutTnSkip) {
 		putTnFailed(p.Agent)
+	}
+	if carried() {
+		return
 	}
 	pc, reused, err := putClientFor(p)
 	if err != nil {

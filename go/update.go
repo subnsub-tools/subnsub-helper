@@ -1005,7 +1005,20 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 	var n int64
 	fetched := false
 	dlAway := true
-	for _, name := range dlRoads {
+	// Judged while it runs (roads.go, a download's pace): a slow road is
+	// left for the next; with every road tried, the fastest of the slow
+	// ones is taken again and kept to the end.
+	pace := &roadPace{}
+	tries := len(dlRoads)
+	for i := 0; ; i++ {
+		if i == len(dlRoads) {
+			best, _, ok := pace.best()
+			if !ok || i > tries {
+				break
+			}
+			dlRoads = append(dlRoads, best)
+		}
+		name := dlRoads[i]
 		tmp, err := os.CreateTemp(filepath.Dir(self), updateTmpPrefix+"*"+exeSuffix())
 		if err != nil {
 			say("cannot write next to %s: %v", self, err)
@@ -1045,9 +1058,16 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 		// distinguishable from one that was cut off at it.
 		pr := &progressReader{r: io.LimitReader(resp.Body, updateMaxBytes+1)}
 		stop, stalled := watchStall(actx, acancel, pr)
+		var judge func(float64, int64) bool
+		if i < tries {
+			total := resp.ContentLength
+			judge = pace.judge(name, tries-i-1, func(by int64) int64 { return total - by })
+		}
+		stopSlow, slow := watchSlow(actx, acancel, pr, judge)
 		var cerr error
 		n, cerr = io.Copy(io.MultiWriter(tmp, h), pr)
 		stop()
+		stopSlow()
 		resp.Body.Close()
 		acancel()
 		// The bytes go to the device here, before the entry that will point
@@ -1078,6 +1098,12 @@ func updateTry(ctx context.Context, self string, src updateSrc, undone string, s
 			if stalled.Load() {
 				why = "stalled"
 			}
+			if slow.Load() && !stalled.Load() {
+				rate, _ := pace.rate(name)
+				say("download via %s came at %.0f KiB/s; left for another road after %d KiB in %.0f s", roadLabel(name), rate, (n+1023)/1024, took.Seconds())
+				continue
+			}
+			pace.forget(name)
 			say("download via %s %s after %d KiB in %.0f s", roadLabel(name), why, (n+1023)/1024, took.Seconds())
 			continue
 		}

@@ -29,6 +29,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -392,4 +393,150 @@ func watchStall(ctx context.Context, cancel context.CancelFunc, p *progressReade
 		}
 	}()
 	return func() { close(done) }, stalled
+}
+
+// ── a download's pace ────────────────────────────────────────────────────
+//
+// The sample that ranks the roads is a quarter megabyte, and some lines are
+// fast for the first megabyte and slow after it (m1, 2026-12-31: the sample
+// read 610 KiB/s, the whole package came at 150, and the other computers
+// were never asked because the sample said the road was fast). So a download
+// is judged again while it runs: after roadSettle, by what each roadWindow
+// brought. A road under updatePeerSlow is left for the next one while roads
+// are left to try; once every road has been tried, the one that was fastest
+// goes to the end.
+
+// The first seconds of a download that are not counted, and the stretch its
+// rate is taken over. A test shortens them.
+var (
+	roadSettle = 3 * time.Second
+	roadWindow = 10 * time.Second
+)
+
+// What is left of a download must be worth this long at its rate before the
+// road is left for another. A test shortens it.
+var roadLeaveWorth = 20 * time.Second
+
+// watchSlow cancels ctx when judge says the rate of the last window (kB/s)
+// is one to leave the road for; got is how much has come by this road. It
+// gives a stop function and a flag that says whether it fired.
+func watchSlow(ctx context.Context, cancel context.CancelFunc, p *progressReader, judge func(kbps float64, got int64) bool) (stop func(), slow *atomic.Bool) {
+	slow = &atomic.Bool{}
+	done := make(chan struct{})
+	var once sync.Once
+	stop = func() { once.Do(func() { close(done) }) }
+	if judge == nil {
+		return stop, slow
+	}
+	settle, window := roadSettle, roadWindow
+	go func() {
+		wait := func(d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-done:
+				return false
+			case <-ctx.Done():
+				return false
+			case <-t.C:
+				return true
+			}
+		}
+		if !wait(settle) {
+			return
+		}
+		for {
+			from := p.n.Load()
+			if !wait(window) {
+				return
+			}
+			now := p.n.Load()
+			if judge(float64(now-from)/1024/window.Seconds(), now) {
+				slow.Store(true)
+				cancel()
+				return
+			}
+		}
+	}()
+	return stop, slow
+}
+
+// roadPace is what each road of one download did.
+type roadPace struct {
+	mu    sync.Mutex
+	rates map[string]float64
+	order []string
+}
+
+// judge is watchSlow's question for the road name, with left roads not yet
+// tried after it and rest saying how many bytes are still to come (0 where
+// that is not known).
+func (rp *roadPace) judge(name string, left int, rest func(got int64) int64) func(float64, int64) bool {
+	return func(kbps float64, got int64) bool {
+		rp.mu.Lock()
+		defer rp.mu.Unlock()
+		if rp.rates == nil {
+			rp.rates = map[string]float64{}
+		}
+		if _, ok := rp.rates[name]; !ok {
+			rp.order = append(rp.order, name)
+		}
+		rp.rates[name] = kbps
+		if kbps >= updatePeerSlow {
+			return false
+		}
+		if rest != nil && kbps > 0 {
+			if r := rest(got); r > 0 && float64(r)/1024/kbps < roadLeaveWorth.Seconds() {
+				return false
+			}
+		}
+		if left > 0 {
+			return true
+		}
+		// The last road to try: left only for one that was clearly faster.
+		for other, was := range rp.rates {
+			if other != name && was > kbps*1.25 {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// errRoadSlow: the road was left for a faster one (watchSlow).
+var errRoadSlow = errors.New("slow")
+
+// rate is what the road's last window brought.
+func (rp *roadPace) rate(name string) (float64, bool) {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	r, ok := rp.rates[name]
+	return r, ok
+}
+
+// best is the fastest of the roads that were left for being slow, and its
+// rate; none where no road was.
+func (rp *roadPace) best() (string, float64, bool) {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	name, top := "", -1.0
+	for _, n := range rp.order {
+		if r := rp.rates[n]; r > top {
+			name, top = n, r
+		}
+	}
+	return name, top, name != ""
+}
+
+// forget takes a road out of the reckoning: it failed for another reason.
+func (rp *roadPace) forget(name string) {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	delete(rp.rates, name)
+	for i, n := range rp.order {
+		if n == name {
+			rp.order = append(rp.order[:i], rp.order[i+1:]...)
+			break
+		}
+	}
 }

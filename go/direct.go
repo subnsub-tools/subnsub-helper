@@ -745,35 +745,35 @@ func newDirectHandler() *directHandler {
 	return h
 }
 
-func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Reads are GET; the writes are POST /v1/command, a terminal's input
-	// and the pieces of a file the Files tab puts here. Anything else is not
-	// a frame this road knows.
+// directMethodOK: reads are GET; the writes are POST /v1/command, a
+// terminal's input and the pieces of a file the Files tab puts here.
+// Anything else is not a frame this road knows.
+func directMethodOK(r *http.Request) bool {
 	switch r.URL.Path {
 	case "/v1/command", "/v1/pty/in", "/v1/pty/resize", "/v1/pty/close", "/v1/files/put",
 		"/v1/screen/in", "/v1/screen/beat", "/v1/screen/close",
 		"/v1/files/grant/open", "/v1/files/grant/walk", "/v1/files/grant/done", "/v1/speed/up",
 		"/v1/primary/join", hostPutPath, hostDropPath, hostSyncPath, tgPath, tgSendPath, "/v1/firewall/check", "/v1/cloud":
-		if r.Method != http.MethodPost {
-			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
-			return
-		}
-	default:
-		// The copy of out's History (history_archive.go), its Shelf list
-		// (shelf_list.go) and its settings (settings_sync.go) are read and
-		// written; each path's own method is checked there.
-		if r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, harchPrefix) ||
-			strings.HasPrefix(r.URL.Path, shelfPrefix) || r.URL.Path == settingsPath) {
-			break
-		}
-		// What an approved device adds to the Shelf or takes off it (shelf_put.go).
-		if r.Method == http.MethodPost && (r.URL.Path == shelfDoorFile || r.URL.Path == shelfDoorAdd || r.URL.Path == shelfDoorRemove || r.URL.Path == shelfDoorLock) {
-			break
-		}
-		if r.Method != http.MethodGet {
-			h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
-			return
-		}
+		return r.Method == http.MethodPost
+	}
+	// The copy of out's History (history_archive.go), its Shelf list
+	// (shelf_list.go) and its settings (settings_sync.go) are read and
+	// written; each path's own method is checked there.
+	if r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, harchPrefix) ||
+		strings.HasPrefix(r.URL.Path, shelfPrefix) || r.URL.Path == settingsPath) {
+		return true
+	}
+	// What an approved device adds to the Shelf or takes off it (shelf_put.go).
+	if r.Method == http.MethodPost && (r.URL.Path == shelfDoorFile || r.URL.Path == shelfDoorAdd || r.URL.Path == shelfDoorRemove || r.URL.Path == shelfDoorLock) {
+		return true
+	}
+	return r.Method == http.MethodGet
+}
+
+func (h *directHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !directMethodOK(r) {
+		h.refuse(w, http.StatusMethodNotAllowed, "unknown-frame")
+		return
 	}
 	// Each road gates before this (Gate on the tunnel, tailnetAdmitted per
 	// request on the tailnet); the door checks again, so a peer that is

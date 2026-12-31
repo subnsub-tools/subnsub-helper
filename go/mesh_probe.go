@@ -289,6 +289,9 @@ func meshProbeLoop() {
 			meshPathsFill(scored, time.Now(), 0)
 		}
 		meshRouteUpdate(scored)
+		// And, for out's streams, how the tailnet gets to the peers that
+		// have a chosen road (put_route.go).
+		putRouteRound(scored)
 		if measured {
 			if rounds++; rounds%meshProbeSaveEvery == 0 {
 				meshQualitySave(time.Now())

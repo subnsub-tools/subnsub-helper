@@ -374,7 +374,8 @@ func meshDialLocal(port int) (net.Conn, error) {
 // meshAnswer is this computer as a stream's destination: the session, who is
 // asking, what for, and then the port. door is the peer whose key brought
 // the stream here: the caller itself, or the last helper that carried it.
-func meshAnswer(c net.Conn, door meshPeer) {
+// h is the door it came in by, for what is answered there (put_route.go).
+func meshAnswer(h *directHandler, c net.Conn, door meshPeer) {
 	defer c.Close()
 	cert, err := meshCert()
 	if err != nil {
@@ -412,6 +413,17 @@ func meshAnswer(c net.Conn, door meshPeer) {
 		// Not a port here: a way to where this helper's releases are
 		// published, for a computer that measures as this one does.
 		meshAnswerRelease(tc, c, origin, door, ask.Host)
+		return
+	}
+	if known && ask.Svc == meshSvcPut {
+		// Not a port: out here, for one of the owner's Macs whose stream
+		// took the road the scores chose (put_route.go).
+		putAnswerCarried(tc, origin, door)
+		return
+	}
+	if known && ask.Svc == meshSvcHost {
+		// Not a port: the primary's host door, for a member (put_route.go).
+		h.hostAnswerCarried(tc, origin, door)
 		return
 	}
 	if !known || !meshSvcOpens(ask.Svc) || !origin.may(ask.Svc) {
@@ -532,7 +544,7 @@ func (h *directHandler) meshServe(w http.ResponseWriter, r *http.Request, p mesh
 	conn = udpMetered(conn, p.Agent, false, h.meshStraight(p))
 	go func() {
 		defer meshStreamEnd()
-		meshAnswer(&meshBuf{Conn: conn, r: io.MultiReader(bytes.NewReader(early), conn)}, p)
+		meshAnswer(h, &meshBuf{Conn: conn, r: io.MultiReader(bytes.NewReader(early), conn)}, p)
 	}()
 }
 

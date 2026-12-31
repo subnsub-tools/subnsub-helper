@@ -126,11 +126,29 @@ func outUpdateFetch(ctx context.Context, version string, size int64, path string
 	src := outUpdateBase + "/out-" + version + ".zip"
 	var got int64
 	last := errors.New("no road")
-	for _, name := range roads {
+	// Judged while it runs (roads.go, a download's pace): a slow road is
+	// left for the next, which goes on from the byte the file has; with
+	// every road tried, the fastest of the slow ones goes to the end.
+	pace := &roadPace{}
+	tries := len(roads)
+	for i := 0; ; i++ {
+		if i == len(roads) {
+			best, _, ok := pace.best()
+			if !ok || i > tries {
+				break
+			}
+			roads = append(roads, best)
+		}
+		name := roads[i]
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		n, err := outUpdateRoad(ctx, src, name, size, got, f, func(n int64) { progress(n, name) })
+		var judge func(float64, int64) bool
+		if i < tries {
+			from := got
+			judge = pace.judge(name, tries-i-1, func(by int64) int64 { return size - from - by })
+		}
+		n, err := outUpdateRoad(ctx, src, name, size, got, f, func(n int64) { progress(n, name) }, judge)
 		got = n
 		if err == nil {
 			if err := f.Sync(); err != nil {
@@ -139,6 +157,12 @@ func outUpdateFetch(ctx context.Context, version string, size int64, path string
 			return name, nil
 		}
 		last = err
+		if errors.Is(err, errRoadSlow) {
+			rate, _ := pace.rate(name)
+			say("%s via %s came at %.0f KiB/s; at %d of %d bytes, by another road from here", version, roadLabel(name), rate, got, size)
+			continue
+		}
+		pace.forget(name)
 		say("%s via %s stopped at %d of %d bytes: %v", version, roadLabel(name), got, size, err)
 	}
 	return "", last
@@ -146,7 +170,7 @@ func outUpdateFetch(ctx context.Context, version string, size int64, path string
 
 // outUpdateRoad fetches by one road from the byte `from` on: how far the file
 // is then, and nil once it is whole.
-func outUpdateRoad(ctx context.Context, src, road string, size, from int64, f *os.File, progress func(int64)) (int64, error) {
+func outUpdateRoad(ctx context.Context, src, road string, size, from int64, f *os.File, progress func(int64), judge func(float64, int64) bool) (int64, error) {
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, "GET", src, nil)
@@ -186,6 +210,8 @@ func outUpdateRoad(ctx context.Context, src, road string, size, from int64, f *o
 	pr := &progressReader{r: io.LimitReader(resp.Body, size-from+1)}
 	stop, stalled := watchStall(rctx, cancel, pr)
 	defer stop()
+	stopSlow, slow := watchSlow(rctx, cancel, pr, judge)
+	defer stopSlow()
 	buf := make([]byte, 64<<10)
 	n := from
 	for {
@@ -203,6 +229,9 @@ func outUpdateRoad(ctx context.Context, src, road string, size, from int64, f *o
 		if err != nil {
 			if stalled.Load() {
 				return n, errors.New("stalled")
+			}
+			if slow.Load() {
+				return n, errRoadSlow
 			}
 			return n, err
 		}

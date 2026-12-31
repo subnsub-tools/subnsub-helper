@@ -1327,6 +1327,11 @@ var hostRoadFor = func(addr string) (hostRoad, error) {
 	cl := &tailcat.Client{Server: tailcat.ConnBlob(addr), Key: priv, Logf: logger.Discard, DERPMapURL: derpMapURL()}
 	hc := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			// By the road the scores chose through other computers, where
+			// there is one (put_route.go).
+			if c := hostDialCarried(addr); c != nil {
+				return c, nil
+			}
 			return cl.DialTCPPort(ctx, directPort)
 		},
 		MaxIdleConnsPerHost: 2,
