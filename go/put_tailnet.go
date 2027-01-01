@@ -93,6 +93,12 @@ const (
 	putTnReachEvery = 30 * time.Second
 	putTnReachFresh = 2 * putTnReachEvery
 	putTnQuickWait  = time.Second
+	// How long a door that took a connection counts as one this Mac gets to
+	// while tries at it fail: a try lost on a bad line says nothing of the
+	// network's rules, and a peer taken off for it has its streams ended.
+	putTnReachHold = 2 * putTnReachFresh
+	// How often bytes come in on a session by the door are kept as seen.
+	putTnLiveEvery = 15 * time.Second
 )
 
 // putTnWait is the tailnet's time to answer before tailcat is tried; a test
@@ -141,6 +147,8 @@ type putTnReach struct {
 	ok     bool
 	at     time.Time
 	trying bool
+	// When the door last took a connection, or bytes last came in from it.
+	okAt time.Time
 }
 
 // putTnLearn keeps what a peer said of its tailnet road; a word that is not
@@ -246,6 +254,9 @@ func putTnKnockNow(agent, addr string) bool {
 		r = putTnReach{addr: addr}
 	}
 	r.ok, r.at = err == nil, time.Now()
+	if r.ok {
+		r.okAt = r.at
+	}
 	if putTn.reach == nil {
 		putTn.reach = map[string]putTnReach{}
 	}
@@ -293,7 +304,11 @@ func putTnProbe(agent, addr string) {
 	if putTn.reach == nil || putTn.reach[agent].addr != addr {
 		return
 	}
-	putTn.reach[agent] = putTnReach{addr: addr, ok: err == nil, at: time.Now()}
+	r := putTnReach{addr: addr, ok: err == nil, at: time.Now(), okAt: putTn.reach[agent].okAt}
+	if r.ok {
+		r.okAt = r.at
+	}
+	putTn.reach[agent] = r
 }
 
 // putTnKnock is a TCP connection to a door, made and let go: how long it
@@ -429,7 +444,7 @@ func putConnectTailnetAt(p putPeer, self, addr string, tnDeadline time.Time) (ne
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return putTnAsk(sc, nil)
+	return putTnAsk(&putTnLive{Conn: sc, agent: p.Agent, addr: addr}, nil)
 }
 
 // putTnAsk asks for the stream on a session with the peer, whichever side
@@ -530,13 +545,17 @@ func putTailnetServe(w http.ResponseWriter, r *http.Request) {
 	}
 	// From here the peer's removal ends this connection (putCut); and its entry
 	// is read again, for one removed or rekeyed while it shook hands.
-	untrack := liveWith(putTrack(p.Agent, sc), p.Agent, liveTailnet, false)
+	var conn2 net.Conn = sc
+	if fromBase {
+		conn2 = &putTnLive{Conn: sc, agent: p.Agent, in: true}
+	}
+	untrack := liveWith(putTrack(p.Agent, conn2), p.Agent, liveTailnet, false)
 	if cur, ok := putPeerByAgent(p.Agent); !ok || cur.node != p.node {
 		untrack()
 		sc.Close()
 		return
 	}
-	putServeConn(sc, p, untrack)
+	putServeConn(conn2, p, untrack)
 }
 
 // ── proof that the base network lets a peer through ─────────────────────
@@ -639,8 +658,9 @@ func putTnProven(agent string) bool {
 }
 
 // putTnReachNow are the peers whose doors this Mac, on no tailnet itself,
-// got to a moment ago: by its router, which is on their tailnet. What its
-// card says of it (net.go, Reach).
+// got to not long ago: by its router, which is on their tailnet. What its
+// card says of it (net.go, Reach). A door stays one of them for
+// putTnReachHold after it last took a connection or sent bytes.
 func putTnReachNow() []string {
 	if tailnetOff() || putTnSelf() != "" {
 		return nil
@@ -649,7 +669,7 @@ func putTnReachNow() []string {
 	defer putTn.Unlock()
 	var out []string
 	for a, r := range putTn.reach {
-		if r.ok && r.addr == putTn.addr[a] && time.Since(r.at) < 2*putTnReachFresh {
+		if r.addr == putTn.addr[a] && !r.okAt.IsZero() && time.Since(r.okAt) < putTnReachHold {
 			out = append(out, a)
 		}
 	}
@@ -678,6 +698,46 @@ func putTnProvenOut(agent string) bool {
 	defer putTnProof.Unlock()
 	at, ok := putTnProof.out[agent]
 	return ok && time.Since(at) < putTnProofFresh
+}
+
+// putTnLive is a keyed session with the peer by the door. Bytes that come
+// in on it came by the base network, which therefore lets the pair through
+// now: they are kept as a knock that got through is, so that a stream that
+// is carrying something is not ended because knocks beside it were lost.
+// A session nothing comes in on proves nothing.
+type putTnLive struct {
+	net.Conn
+	agent string
+	// The peer called, from its own address there; else the door dialed.
+	in   bool
+	addr string
+	last atomic.Int64
+}
+
+func (c *putTnLive) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		now := time.Now().UnixNano()
+		if was := c.last.Load(); now-was >= int64(putTnLiveEvery) && c.last.CompareAndSwap(was, now) {
+			putTnSeen(c.agent, c.in, c.addr)
+		}
+	}
+	return n, err
+}
+
+// putTnSeen keeps that bytes came in from the peer by the door: a proof,
+// and for a Mac that is on the network by its router, a door it gets to.
+func putTnSeen(agent string, in bool, addr string) {
+	putTnProofNote(agent, in)
+	if in || addr == "" {
+		return
+	}
+	putTn.Lock()
+	if r, ok := putTn.reach[agent]; ok && r.addr == addr {
+		r.okAt = time.Now()
+		putTn.reach[agent] = r
+	}
+	putTn.Unlock()
 }
 
 // putTnProve knocks at the peer's door once, with keys, and keeps that it

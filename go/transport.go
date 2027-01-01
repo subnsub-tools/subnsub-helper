@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
@@ -314,6 +316,12 @@ func connect(base, token string) {
 	// is a 20 s gap on the wire). The relay's floor (25 s) judges arrivals,
 	// so sends keep a floor of their own, just under the period.
 	var lastSent time.Time
+	// The entry the relay last took, and until when one that says the same
+	// is not sent (quietPrint, hint.go Every). Everything else of a round
+	// goes on as it does: the collection, the archive's sample, the renewal.
+	// Cleared by any answer but a 200, so a relay that is failing is asked
+	// again every round.
+	sentPrint, quietUntil := "", time.Time{}
 
 	for {
 		// The period is measured from HERE, so collecting and sending are
@@ -333,7 +341,25 @@ func connect(base, token string) {
 		// Installed again after the owner removed this computer: said in
 		// this push, and until one is accepted (rejoin.go).
 		rejoin := rejoinDue()
-		body := relayBody(twinStamp(pushBodyWith(rejoin), token))
+		shaped := twinStamp(pushBodyWith(rejoin), token)
+		print, quietable := quietPrint(shaped)
+		if quietable && print == sentPrint && time.Now().Before(quietUntil) {
+			wait := every*(0.95+0.1*jitter()) - time.Since(started).Seconds()
+			if wait < 1 {
+				wait = 1
+			}
+			select {
+			case <-pushWake:
+			case <-time.After(time.Duration(wait * float64(time.Second))):
+			}
+			continue
+		}
+		if b, is := shaped.(Beacon); is && quietable && sentPrint != "" && print != sentPrint {
+			b.New = true
+			shaped = b
+		}
+		sentPrint, quietUntil = "", time.Time{}
+		body := relayBody(shaped)
 		if !lastSent.IsZero() {
 			if gap := minSendGap - time.Since(lastSent); gap > 0 {
 				time.Sleep(gap)
@@ -378,6 +404,12 @@ func connect(base, token string) {
 		case resp.StatusCode == 200:
 			reachRelayHeard(time.Now())
 			absorbHint(hints, resp.Body)
+			if quietable {
+				sentPrint = print
+				if e := relayEverySec.Load(); e > 0 {
+					quietUntil = lastSent.Add(time.Duration(e)*time.Second - quietEarly)
+				}
+			}
 			if fails > 0 {
 				warnf("reconnected")
 			}
@@ -682,10 +714,41 @@ type Beacon struct {
 	// names and a few words, never the tiles — the relay's alert is the one
 	// thing a closed browser has, and on this road it sees no tile.
 	TilesBad []TileAlert `json:"tiles_bad,omitempty"`
+	// This entry says something the last one the relay took did not
+	// (quietPrint): the relay keeps it at once, also where all that changed
+	// is inside X, which it cannot read.
+	New bool `json:"new,omitempty"`
+	// What X says in the clear, for quietPrint alone: never sent.
+	sealedSays string
 }
 
+// quietPrint is what of a push decides whether it is worth a request: a
+// directory entry less what moves by itself (the stamp, the update timer,
+// the terminals' leases, the other namespaces' probes, the archive's rows,
+// the envelope's nonce). ok is false for what is always sent: a reading, a
+// rejoin, and an entry carrying rows of the machine's own record, which
+// ride until the relay acknowledges them.
+func quietPrint(v any) (print string, ok bool) {
+	b, is := v.(Beacon)
+	if !is || !b.Beacon || b.Rejoin || len(b.Outages) > 0 || len(b.Reach) > 0 {
+		return "", false
+	}
+	b.CapturedAt, b.X, b.Hist, b.Ptys, b.Spaces = 0, nil, nil, nil, nil
+	b.UpdateNext, b.UpdateLast, b.New = 0, nil, false
+	sum := sha256.Sum256(append(dump(b), b.sealedSays...))
+	return hex.EncodeToString(sum[:12]), true
+}
+
+// quietEarly: how much before the relay's Every a round may already send.
+// Rounds come every thirty seconds, so the send lands between Every less
+// this and about Every plus fifteen: over the 270 s the relay keeps a stamp
+// by, and two of them under its 660 s offline line.
+const quietEarly = 15 * time.Second
+
 // beaconHistRows: how many closed five-minute buckets ride each beacon.
-const beaconHistRows = 2
+// Four, the most the relay files from one: a machine told to push every
+// five minutes (hint.go Every) loses no bucket to one push that failed.
+const beaconHistRows = 4
 
 // beaconMode: whether a machine with its tunnel up sends the relay a beacon
 // instead of the reading. On by default; MON_BEACON=off keeps the full push
@@ -864,6 +927,7 @@ func pushShape(snap Snapshot, rejoin bool, addr string, store bool, box *sealer,
 				entry.UpdateNext, entry.UpdateLast = 0, nil
 			}
 			b.X = box.box(entry)
+			b.sealedSays = entry.AgentLabel + "\x00" + entry.PublicIPv4 + "\x00" + entry.PublicCC
 			if alerts {
 				b.Alert = alertFacts(snap, false)
 			}

@@ -29,7 +29,9 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -113,6 +115,34 @@ type pushHint struct {
 	// knows neither: nothing is sealed for it and no alert fact is sent.
 	Seal   *bool `json:"seal"`
 	Alerts *bool `json:"alerts"`
+	// How long this machine may leave between two pushes that say nothing
+	// new, in seconds (transport.go quietRound). Absent from a relay that
+	// wants every one: while a Dashboard is open, or from one before
+	// 2027-01-01.
+	Every *float64 `json:"every"`
+}
+
+// relayEverySec is the last answer's Every, or 0. It follows the LATEST
+// response, as the mode below does: a relay that stops saying it has its
+// helpers back on every round at once.
+var relayEverySec atomic.Int64
+
+const (
+	relayEveryMin = 60
+	// Under the relay's offline line (660 s) with a lost push to spare.
+	relayEveryMax = 300
+)
+
+func noteRelayEvery(parsed bool, v *float64) {
+	if !parsed || v == nil || !(*v >= relayEveryMin) || math.IsInf(*v, 0) {
+		relayEverySec.Store(0)
+		return
+	}
+	s := *v
+	if s > relayEveryMax {
+		s = relayEveryMax
+	}
+	relayEverySec.Store(int64(s))
 }
 
 // Where the push loop files what the relay said and the console loop asks.
@@ -165,6 +195,7 @@ func (b *hintBox) absorb(raw []byte) {
 	outageAcked(parsed, h.OutagesUntil)
 	noteSealHint(parsed, h.Seal, h.Alerts)
 	reachAcked(parsed, h.ReachUntil)
+	noteRelayEvery(parsed, h.Every)
 	if parsed && h.PtyKeep != nil && *h.PtyKeep > 0 && *h.PtyKeep < 1e9 {
 		go ptySessions.setKeep(time.Duration(*h.PtyKeep) * time.Second)
 	}

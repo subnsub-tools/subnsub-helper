@@ -441,3 +441,61 @@ func TestPutTailnetBehindRouter(t *testing.T) {
 		t.Fatalf("a door was tried with the tailnet off: %+v", r)
 	}
 }
+
+// A try at a door lost on a bad line does not take the peer off the doors
+// this Mac gets to; tries failing for putTnReachHold do, and bytes coming
+// in on a session by the door keep it there.
+func TestPutTailnetReachHeld(t *testing.T) {
+	putTnReset(t)
+	was := tailnetRoad.Load()
+	tailnetRoad.Store(nil)
+	t.Cleanup(func() { tailnetRoad.Store(was) })
+	const door = "100.100.1.2:8126"
+	has := func() bool {
+		for _, a := range putTnReachNow() {
+			if a == "macHeld" {
+				return true
+			}
+		}
+		return false
+	}
+	set := func(r putTnReach) {
+		putTn.Lock()
+		if putTn.addr == nil {
+			putTn.addr = map[string]string{}
+		}
+		if putTn.reach == nil {
+			putTn.reach = map[string]putTnReach{}
+		}
+		putTn.addr["macHeld"] = door
+		r.addr, r.trying = door, true
+		putTn.reach["macHeld"] = r
+		putTn.Unlock()
+	}
+	set(putTnReach{ok: true, at: time.Now(), okAt: time.Now()})
+	if !has() {
+		t.Fatal("a door that just took a connection is not one this Mac gets to")
+	}
+	putTnFailed("macHeld")
+	if !has() {
+		t.Fatal("one failure took the peer off")
+	}
+	set(putTnReach{at: time.Now(), okAt: time.Now().Add(-putTnReachHold - time.Second)})
+	if has() {
+		t.Fatal("a door that has failed for the whole hold still counts")
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	live := &putTnLive{Conn: a, agent: "macHeld", addr: door}
+	go b.Write([]byte("x"))
+	if _, err := live.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if !has() {
+		t.Fatal("bytes come in by the door did not keep the peer")
+	}
+	if !putTnProofHas("macHeld") {
+		t.Fatal("bytes come in by the door are no proof")
+	}
+}
