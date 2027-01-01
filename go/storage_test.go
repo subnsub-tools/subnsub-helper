@@ -39,6 +39,13 @@ func stWait(t *testing.T, root string) storageStatus {
 }
 
 func TestStorageScan(t *testing.T) {
+	// The folders here are a few megabytes. On a volume holding more than
+	// about 240 GB a folder of 12 MB keeps no list of its own (storageThinDiv),
+	// and "inside big" came back empty: the test failed by the disk of the
+	// machine it ran on.
+	wasSpace := storageSpaceOf
+	storageSpaceOf = func(string) (uint64, uint64, bool) { return 0, 0, false }
+	t.Cleanup(func() { storageSpaceOf = wasSpace })
 	home := t.TempDir()
 	setHome(t, home)
 	root := filepath.Join(home, "vol")

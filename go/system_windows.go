@@ -123,6 +123,7 @@ func systemSnapshot() System {
 	winProcs(&s)
 	winDiskIO(&s)
 	winMounts(&s)
+	winGPU(&s)
 
 	s.OK = s.CPUPercent != nil || s.MemUsedPercent != nil ||
 		s.UptimeSec != nil || s.DiskUsedPercent != nil

@@ -191,7 +191,7 @@ func buildSysSeries(fresh []sysSample, end float64) *SysSeries {
 	s := &SysSeries{At: end, Step: samplerStep,
 		CPU: make([]*float64, n), Mem: make([]*float64, n),
 		Rx: make([]*float64, n), Tx: make([]*float64, n),
-		IORead: make([]*float64, n), IOWrite: make([]*float64, n)}
+		IORead: make([]*float64, n), IOWrite: make([]*float64, n), GPU: make([]*float64, n)}
 	for _, sm := range fresh {
 		i := n - 1 - int(math.Round((end-sm.at)/samplerStep))
 		if i < 0 || i >= n {
@@ -209,6 +209,7 @@ func buildSysSeries(fresh []sysSample, end float64) *SysSeries {
 		s.Tx[i] = round0p(sm.sys.NetTxBps)
 		s.IORead[i] = round0p(sm.sys.DiskReadBps)
 		s.IOWrite[i] = round0p(sm.sys.DiskWriteBps)
+		s.GPU[i] = round1p(gpuBusiest(sm.sys.GPUs))
 	}
 	// A platform that cannot read a metric sends no array for it rather than a
 	// row of nulls — that is a quarter of the frame on a Mac, which reports
@@ -220,6 +221,7 @@ func buildSysSeries(fresh []sysSample, end float64) *SysSeries {
 	s.Tx = dropIfAllNil(s.Tx)
 	s.IORead = dropIfAllNil(s.IORead)
 	s.IOWrite = dropIfAllNil(s.IOWrite)
+	s.GPU = dropIfAllNil(s.GPU)
 	if s.CPU == nil && s.Mem == nil && s.Rx == nil && s.Tx == nil {
 		return nil
 	}

@@ -422,7 +422,18 @@ func TestScreenEcoBridge(t *testing.T) {
 	if !putSupported {
 		t.Skip("putSupported is false on this platform")
 	}
-	screenNeedsNoOut(t)
+	// Eco is out's on a Mac: this is one with out installed. (Run as a
+	// machine where out does not run, as the VNC tests are, the first open
+	// was answered no-out: the test had never passed on a Mac, and is
+	// skipped anywhere else.)
+	wasPaths := putAppPaths
+	app := filepath.Join(t.TempDir(), "Applications", "out.app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	putAppPaths = func() []string { return []string{app} }
+	putReset()
+	t.Cleanup(func() { putAppPaths = wasPaths; putReset() })
 	t.Setenv(consoleEnvVar, "1")
 	t.Setenv(screenEnvVar, "")
 

@@ -76,6 +76,7 @@ const (
 	macPS      = "/bin/ps"
 	macTop     = "/usr/bin/top"
 	macNetstat = "/usr/sbin/netstat"
+	macIoreg   = "/usr/sbin/ioreg"
 )
 
 // getfsstat's MNT_NOWAIT flag, spelled out because the syscall package does
@@ -111,6 +112,7 @@ func systemSnapshot() System {
 		}
 	}
 
+	gpus := macGPUStart()
 	ctl, vmst, pids, cpu, net, netAt := macReadAll()
 
 	// Same order as the Linux collector, so `missing` reads the same on both
@@ -135,6 +137,8 @@ func systemSnapshot() System {
 	macNet(&s, net, netAt)
 	macProcs(&s, pids)
 	fillTemps(&s, macTempsRefreshSec, macTempsChild)
+	s.GPUs = macGPURead(gpus)
+	macGPUTemp(s.GPUs, s.Temps)
 
 	// "ok" means the collector ran and produced at least one measurement — not
 	// that everything worked. Matches Linux: a machine where one tool is
@@ -247,6 +251,70 @@ func runMacToolMax(bin string, args []string, deadline time.Duration, tolerateEx
 		}
 	}
 	return stdout.String()
+}
+
+// The accelerators (gpu.go macGPUs), read beside the rest and not waited for: an
+// ioreg that is slow costs the GPU its row and the other readings nothing. One
+// read at a time.
+const (
+	macGPUMaxOut = 256 << 10 // an Intel Mac's driver prints some 12 KB of itself, and a Mac Pro has several
+	macGPUWait   = 300 * time.Millisecond
+	macGPUStale  = 15 * time.Second
+)
+
+var macGPU struct {
+	sync.Mutex
+	reading chan struct{} // closed when the read under way is done
+	list    []GPU
+	at      time.Time
+	// The display adapters' models (gpu.go macPCIModels), asked for once: a card
+	// is not exchanged under a running Mac. No answer is asked for again later.
+	names   map[string]string
+	namesAt time.Time
+}
+
+func macGPUStart() chan struct{} {
+	macGPU.Lock()
+	defer macGPU.Unlock()
+	if macGPU.reading != nil {
+		return macGPU.reading
+	}
+	done := make(chan struct{})
+	macGPU.reading = done
+	names, namesAt := macGPU.names, macGPU.namesAt
+	go func() {
+		ioreg := func(args ...string) string {
+			return runMacToolMax(macIoreg, append([]string{"-r", "-d", "1", "-w", "0"}, args...), 5*time.Second, false, macGPUMaxOut)
+		}
+		out := ioreg("-c", "IOAccelerator")
+		list := macGPUs(out, func() map[string]string {
+			if len(names) == 0 && (namesAt.IsZero() || time.Since(namesAt) > 10*time.Minute) {
+				names, namesAt = macPCIModels(ioreg("-c", "IOPCIDevice", "-k", "model")), time.Now()
+			}
+			return names
+		})
+		macGPU.Lock()
+		if out != "" {
+			macGPU.list, macGPU.at = list, time.Now()
+		}
+		macGPU.names, macGPU.namesAt, macGPU.reading = names, namesAt, nil
+		macGPU.Unlock()
+		close(done)
+	}()
+	return done
+}
+
+func macGPURead(done chan struct{}) []GPU {
+	select {
+	case <-done:
+	case <-time.After(macGPUWait):
+	}
+	macGPU.Lock()
+	defer macGPU.Unlock()
+	if time.Since(macGPU.at) > macGPUStale {
+		return nil
+	}
+	return append([]GPU(nil), macGPU.list...)
 }
 
 // The sensors, read by this same binary run as `temps` — mactemps.go says why

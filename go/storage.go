@@ -301,6 +301,10 @@ func storageRootArg(p string) (string, string) {
 
 func storageStart(raw string) (any, string) { return storageStartAs(raw, false) }
 
+// storageSpaceOf is storageSpace, which a test replaces: how much the
+// volume holds decides which folders keep a list of their own.
+var storageSpaceOf = storageSpace
+
 func storageStartAs(raw string, quiet bool) (any, string) {
 	storageBackground()
 	root, code := storageRootArg(raw)
@@ -341,7 +345,7 @@ func storageStartAs(raw string, quiet bool) (any, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	s := &stScan{root: root, start: time.Now(), state: "running", cancel: cancel, quiet: quiet}
-	if t, f, ok := storageSpace(root); ok {
+	if t, f, ok := storageSpaceOf(root); ok {
 		s.total, s.free = t, f
 	}
 	s.dev, s.devOK = storageDevOf(root)

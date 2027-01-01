@@ -256,6 +256,11 @@ type System struct {
 	// only, and absent on the same machines temp_c is.
 	Temps []Temp `json:"temps,omitempty"`
 
+	// The graphics processors, one row each (gpu.go): model, how busy, memory,
+	// temperature and power as far as the driver says. Absent on a machine with
+	// none, or with one whose driver publishes nothing.
+	GPUs []GPU `json:"gpus,omitempty"`
+
 	// Android only (androidsys.go). The thermal service's status for the
 	// whole device, 0 (not throttling) to 6 (shutting down), and the battery
 	// as the battery service reports it. Absent where the services did not
@@ -342,6 +347,8 @@ type SysSeries struct {
 	// history keeps their peak, as it keeps the network's.
 	IORead  []*float64 `json:"io_read,omitempty"`
 	IOWrite []*float64 `json:"io_write,omitempty"`
+	// The busiest GPU's use (gpu.go gpuBusiest), on the machines that have one.
+	GPU []*float64 `json:"gpu,omitempty"`
 }
 
 // Ordered so the page can render a stable list; also the vocabulary Missing

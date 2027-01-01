@@ -890,6 +890,7 @@ func linuxProcs(s *System) {
 func linuxTemp(s *System) {
 	fillTemps(s, paceTempsSec(), localTemps)
 	linuxAndroid(s)
+	linuxGPU(s)
 }
 
 // What `subnsub-helper temps` prints, and what the collector reads. On

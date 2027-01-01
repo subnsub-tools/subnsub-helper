@@ -229,6 +229,10 @@ func TestSnapshotCarriesNoIdentity(t *testing.T) {
 		// 2026-10-26, asked for by the operator: a history of the temperature.
 		// One number, the processor's or the hottest, and which of the two.
 		"temp_main_c": true, "temp_main_cpu": true,
+		// 2027-01-01, asked for by the operator: how busy the GPU is. A model
+		// name and numbers; the serial, UUID and bus address are never asked
+		// for (gpu.go).
+		"gpus": true,
 		// 2026-11-05, asked for by the operator: what the machine is, so the
 		// page can draw a MacBook as a MacBook and a NAS as a NAS. Vendor,
 		// model name, Apple's model identifier, a shape and a NAS's system —
