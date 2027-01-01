@@ -508,6 +508,22 @@ func (r *fakeNetRelay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	json.NewEncoder(w).Encode(out)
 }
 
+// An answer the line cut short is a failure to ask again after, not a relay
+// that keeps no network, which is left alone for an hour.
+func TestNetPostCutShortIsNoRelaysAnswer(t *testing.T) {
+	newMeshFixture(t)
+	netReset()
+	t.Cleanup(netReset)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		io.WriteString(w, `{"seq":`)
+	}))
+	defer srv.Close()
+	if _, _, err := netPost(srv.Client(), srv.URL, "token", agentID(), netAsk{}); err == nil || err == errNoRelayNet {
+		t.Fatalf("an answer cut short: %v", err)
+	}
+}
+
 func TestNetSyncPutsTheRulesInForce(t *testing.T) {
 	newMeshFixture(t)
 	netReset()

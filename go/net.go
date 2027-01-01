@@ -1963,7 +1963,12 @@ func netPost(client *http.Client, base, token, agent string, ask netAsk) (netBun
 		return out, resp.StatusCode, errStatus(resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, netBundleMax+1))
-	if err != nil || len(raw) > netBundleMax {
+	if err != nil {
+		// The line broke during the answer, which says nothing of whether the
+		// relay keeps the network: asked again soon, not in an hour.
+		return out, resp.StatusCode, err
+	}
+	if len(raw) > netBundleMax {
 		return out, resp.StatusCode, errNoRelayNet
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -2067,6 +2072,13 @@ func netSync(client *http.Client, base, token string, full bool) error {
 	return nil
 }
 
+// netRoads are the base networks this computer is on and the doors it gets
+// to by its router, as its card says them, as one text to compare.
+func netRoads() string {
+	b, _ := json.Marshal(netOwnNets())
+	return string(b) + " " + strings.Join(netOwnReach(), ",")
+}
+
 // netLoop keeps this computer's copy of the network: on start, when a push
 // response says the relay's documents moved, when this computer's own card
 // changed, and every ten minutes whatever happens. A join the relay or this
@@ -2155,6 +2167,7 @@ func netLoop(base string, tok *tokenBox) {
 		},
 	}
 	fails := 0
+	roads := netRoads()
 	netLoopOn.Store(true)
 	for {
 		if meshOff() || !netRooted() {
@@ -2172,7 +2185,16 @@ func netLoop(base string, tok *tokenBox) {
 		// before it was left does not answer it.
 		nudge := netNudge.Swap(-1)
 		_, cardNew := netOwnCard(netRefresh())
+		now := netRoads()
 		netState.Lock()
+		if now != roads {
+			// Another way to the others than a moment ago (Tailscale turned
+			// off here, with a router that is on it): they refuse this
+			// computer until they hold the card that says so, and what
+			// failed before was asked on the way that is gone.
+			roads, fails = now, 0
+			netState.absent, netState.cardHold = time.Time{}, time.Time{}
+		}
 		netState.applied = netState.held.Seq
 		seq, synced, absent := netState.held.Seq, netState.synced, netState.absent
 		if time.Now().Before(netState.cardHold) {
