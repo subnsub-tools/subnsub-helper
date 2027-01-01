@@ -4,7 +4,7 @@ package main
 // and how hard it runs where the driver says (user 2027-01-01: a Colab machine
 // with an L4 at 92% showed its CPU and nothing else).
 //
-// Two sources, one per vendor of driver, and no third:
+// Three sources:
 //
 //	NVIDIA, on Linux and Windows   nvidia-smi, which comes with the driver
 //	                               (gpu_smi.go).
@@ -17,8 +17,10 @@ package main
 //	                               name differs, and so does what it means: an
 //	                               Apple or Intel GPU works in the machine's
 //	                               own memory, an AMD card in its own.
+//	Android                        the driver's files and the GPU service
+//	                               (gpu_phone.go).
 //
-// A machine with neither is a configuration and not a gap, like one with no
+// A machine with none is a configuration and not a gap, like one with no
 // temperature sensor: nothing in `missing`.
 //
 // What is sent of a GPU is its model and numbers. Its serial, UUID and bus
@@ -113,7 +115,7 @@ func parseSMILine(line string) (int, GPU, bool) {
 // with a long run of letters and digits in it: no model has one, and a serial
 // number or a UUID does. The relay holds names to the same rule (clean.js).
 var (
-	gpuNameRE = regexp.MustCompile(`^(?:NVIDIA|Tesla|Quadro|GeForce|GRID|TITAN|Apple M\d|Intel|AMD|ATI|Radeon)[A-Za-z0-9 ()+./_@-]{0,56}$`)
+	gpuNameRE = regexp.MustCompile(`^(?:NVIDIA|Tesla|Quadro|GeForce|GRID|TITAN|Apple M\d|Intel|AMD|ATI|Radeon|Adreno|Mali|Immortalis|(?:Samsung )?Xclipse|PowerVR)[A-Za-z0-9 ()+./_@-]{0,56}$`)
 	gpuRunRE  = regexp.MustCompile(`[A-Za-z0-9]{10,}`)
 )
 

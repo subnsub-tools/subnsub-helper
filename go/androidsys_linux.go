@@ -22,13 +22,13 @@ const (
 	androidDumpsys = "/system/bin/dumpsys"
 )
 
-// androidDump runs `dumpsys SERVICE` and returns what it printed. An app's
+// androidDump runs `dumpsys SERVICE [ARGS]` and returns what it printed. An app's
 // sandbox (Termux) may not ask these services, and then there is nothing to
 // read and nothing is said.
-func androidDump(service string) (string, bool) {
+func androidDump(service string, args ...string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), androidDumpTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, androidDumpsys, service)
+	cmd := exec.CommandContext(ctx, androidDumpsys, append([]string{service}, args...)...)
 	cmd.WaitDelay = time.Second
 	// Kept as it arrives and no further (capWriter, console.go): a printout
 	// of any length costs no more than the cap.

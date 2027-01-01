@@ -66,4 +66,10 @@ func smiState() (state int, on []string) {
 }
 
 // linuxGPU fills the GPUs in.
-func linuxGPU(s *System) { s.GPUs = nvidiaGPUs() }
+func linuxGPU(s *System) {
+	if onAndroid() {
+		s.GPUs = phoneGPU(s.Temps)
+		return
+	}
+	s.GPUs = nvidiaGPUs()
+}
