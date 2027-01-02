@@ -46,6 +46,9 @@ const (
 	outUpdateMax    = 400 << 20
 	outUpdateBudget = 30 * time.Minute
 	outUpdateEvery  = 2 * time.Second
+	// How often a road is gone back to after every one was tried, while each
+	// try brings the file further.
+	outUpdateAgain = 8
 )
 
 // outUpdateBase is where out's packages are published: the release host,
@@ -104,7 +107,12 @@ func outUpdateLocal(c net.Conn, r *bufio.Reader, ask putAsk) {
 	if err != nil {
 		os.Remove(path)
 		say("%s was not fetched: %v", ask.Name, err)
-		fail("failed")
+		// Why, for out's own log: this helper's lines are often kept nowhere.
+		why := err.Error()
+		if len(why) > 160 {
+			why = why[:160]
+		}
+		putAnswer(c, map[string]any{"ok": false, "error": "failed", "why": why})
 		return
 	}
 	say("%s fetched by %s in %s", ask.Name, roadLabel(road), time.Since(started).Round(time.Second))
@@ -129,13 +137,22 @@ func outUpdateFetch(ctx context.Context, version string, size int64, path string
 	// Judged while it runs (roads.go, a download's pace): a slow road is
 	// left for the next, which goes on from the byte the file has; with
 	// every road tried, the fastest of the slow ones goes to the end.
+	// A try that stops short is no reason to throw away what the file has
+	// (2027-01-02: a package given up at 18.6 of 20.4 MB on a slow line, and
+	// fetched again from its first byte): as long as a try brought more, the
+	// best road, or the roads in turn where none has a pace, goes on from there.
 	pace := &roadPace{}
 	tries := len(roads)
+	reached := int64(-1)
 	for i := 0; ; i++ {
 		if i == len(roads) {
-			best, _, ok := pace.best()
-			if !ok || i > tries {
+			if got == reached || i >= tries+outUpdateAgain {
 				break
+			}
+			reached = got
+			best, _, ok := pace.best()
+			if !ok {
+				best = roads[i%tries]
 			}
 			roads = append(roads, best)
 		}
