@@ -36,4 +36,4 @@ func smiState() (state int, on []string) {
 	return smiAsks, nil
 }
 
-func winGPU(s *System) { s.GPUs = nvidiaGPUs() }
+func winGPU(s *System) { s.GPUs = gpuMergeSMI(winCounterGPUs(), nvidiaGPUs()) }

@@ -38,7 +38,7 @@ func TestGPUName(t *testing.T) {
 			t.Errorf("refused: %q", ok)
 		}
 	}
-	for _, bad := range []string{"", "Jane's card", "C02XY1ZBJGH5", "NVIDIA L4 GPU-12345678-1234-1234-1234-123456789abc", "AMD C02XY1ZBJGH5", "NVIDIA 1652922016543", "NVIDIA\nL4<b>", "Apple Paravirtual device"} {
+	for _, bad := range []string{"", "Jane's card", "C02XY1ZBJGH5", "NVIDIA L4 GPU-12345678-1234-1234-1234-123456789abc", "AMD C02XY1ZBJGH5", "NVIDIA 1652922016543", "NVIDIA GPU SN-1234-5678-9", "Qualcomm GPU alice@example.com", "Intel GPU build_7", "NVIDIA\nL4<b>", "Apple Paravirtual device"} {
 		if got := gpuName(bad); got != "" {
 			t.Errorf("let through: %q", got)
 		}
@@ -125,6 +125,105 @@ func TestMacGPUs(t *testing.T) {
 	}
 	if macGPUs("", pci) != nil || gpuBusiest(nil) != nil {
 		t.Fatal("something out of nothing")
+	}
+}
+
+func TestWinGPUFold(t *testing.T) {
+	if luid, rest, ok := winGPUKey("pid_1234_luid_0x00000000_0x0000C5D1_phys_0_eng_3_engtype_3D"); !ok || luid != "00000000_0000c5d1" || rest != "0/3" {
+		t.Fatal(luid, rest, ok)
+	}
+	if luid, rest, ok := winGPUKey("luid_0x00000000_0x0000C5D1_phys_0"); !ok || luid != "00000000_0000c5d1" || rest != "0/" {
+		t.Fatal(luid, rest, ok)
+	}
+	for _, bad := range []string{"", "_Total", "pid_1_luid_0x1_0x2_phys_0", "xluid_0x00000000_0x0000C5D1_phys_0"} {
+		if _, _, ok := winGPUKey(bad); ok {
+			t.Errorf("read: %q", bad)
+		}
+	}
+	nv, ig, basic := winLUID(0, 0xC5D1), winLUID(0, 0xA001), winLUID(0, 0xB002)
+	adapters := []winAdapter{
+		{LUID: nv, Name: "NVIDIA GeForce RTX 3080", Vendor: 0x10de, Dedicated: 10 << 30},
+		{LUID: ig, Name: "Intel(R) UHD Graphics 630", Vendor: 0x8086, Dedicated: 128 << 20},
+		{LUID: basic, Name: "Microsoft Basic Render Driver", Vendor: 0x1414, Software: true},
+	}
+	inst := func(luid string) string {
+		return "luid_0x" + strings.ToUpper(luid[:8]) + "_0x" + strings.ToUpper(luid[9:]) + "_phys_0"
+	}
+	engines := map[string]float64{
+		"pid_10_" + inst(nv) + "_eng_0_engtype_3D":          30.5,
+		"pid_11_" + inst(nv) + "_eng_0_engtype_3D":          21,
+		"pid_11_" + inst(nv) + "_eng_5_engtype_Cuda":        97.25,
+		"pid_12_" + inst(nv) + "_eng_8_engtype_VideoDecode": 3,
+		"pid_10_" + inst(ig) + "_eng_0_engtype_3D":          70,
+		"pid_13_" + inst(ig) + "_eng_0_engtype_3D":          60, // 130 of one engine is 100
+		"pid_10_" + inst(basic) + "_eng_0_engtype_3D":       9,
+	}
+	dedicated := map[string]float64{inst(nv): 4 << 30, inst(ig): 50 << 20, inst(basic): 1}
+	shared := map[string]float64{inst(nv): 100 << 20, inst(ig): 300 << 20}
+	g := winGPUFold(engines, dedicated, shared, adapters)
+	if len(g) != 2 || g[0].Name != "NVIDIA GeForce RTX 3080" || *g[0].Percent != 97.25 || *g[0].MemUsed != 4<<30 || *g[0].MemTotal != 10<<30 ||
+		g[1].Name != "Intel(R) UHD Graphics 630" || *g[1].Percent != 100 || *g[1].MemUsed != 350<<20 || g[1].MemTotal != nil {
+		t.Fatal(dump(g))
+	}
+	// A card nothing draws on is idle, and is there; one whose memory is no
+	// longer counted is gone.
+	g = winGPUFold(map[string]float64{"pid_1_" + inst(ig) + "_eng_0_engtype_3D": 1}, nil, nil, adapters[:1])
+	if len(g) != 1 || *g[0].Percent != 0 || g[0].MemUsed != nil || *g[0].MemTotal != 10<<30 {
+		t.Fatal(dump(g))
+	}
+	g = winGPUFold(map[string]float64{"pid_1_" + inst(ig) + "_eng_0_engtype_3D": 1}, map[string]float64{inst(ig): 1}, nil, adapters[:2])
+	if len(g) != 1 || g[0].Name != "Intel(R) UHD Graphics 630" {
+		t.Fatal(dump(g))
+	}
+	// No counters, no adapters, a machine with the basic display alone: no row.
+	if g := winGPUFold(nil, nil, nil, adapters); g != nil {
+		t.Fatal(dump(g))
+	}
+	if g := winGPUFold(engines, dedicated, shared, nil); g != nil {
+		t.Fatal(dump(g))
+	}
+	if g := winGPUFold(engines, dedicated, shared, adapters[2:]); g != nil {
+		t.Fatal(dump(g))
+	}
+	if !winGPUUnknown(adapters[:1], engines) || winGPUUnknown(adapters, engines, dedicated) {
+		t.Fatal("which adapters are known")
+	}
+
+	// nvidia-smi's temperature and power go to the NVIDIA rows, and to no other.
+	g = winGPUFold(engines, dedicated, shared, adapters)
+	smi := []GPU{{Name: "NVIDIA GeForce RTX 3080", Percent: fp(90), TempC: fp(71), PowerW: fp(250), PowerLimitW: fp(320), MemTotal: fp(1)}}
+	m := gpuMergeSMI(g, smi)
+	if *m[0].TempC != 71 || *m[0].PowerW != 250 || *m[0].Percent != 97.25 || *m[0].MemTotal != 10<<30 || m[1].TempC != nil {
+		t.Fatal(dump(m))
+	}
+	// Compute, which the system's counters do not see: nvidia-smi's use is the greater.
+	busy := []GPU{{Name: "NVIDIA GeForce RTX 3080", Percent: fp(99), TempC: fp(71)}}
+	if m := gpuMergeSMI(winGPUFold(engines, dedicated, shared, adapters), busy); *m[0].Percent != 99 || *m[1].Percent != 100 {
+		t.Fatal(dump(m))
+	}
+	if m := gpuMergeSMI(winGPUFold(engines, dedicated, shared, adapters), append(smi, smi[0])); m[0].TempC != nil {
+		t.Fatal("two answers given to one card")
+	}
+	// Two cards in the two orders: each by its model; two of one model, neither.
+	a, b := GPU{Name: "NVIDIA RTX A4000", Percent: fp(1)}, GPU{Name: "NVIDIA GeForce RTX 3080", Percent: fp(2)}
+	m = gpuMergeSMI([]GPU{a, b}, []GPU{{Name: b.Name, TempC: fp(80)}, {Name: a.Name, TempC: fp(40)}})
+	if *m[0].TempC != 40 || *m[1].TempC != 80 {
+		t.Fatal(dump(m))
+	}
+	m = gpuMergeSMI([]GPU{a, a}, []GPU{{Name: a.Name, TempC: fp(80)}, {Name: a.Name, TempC: fp(40)}})
+	if m[0].TempC != nil || m[1].TempC != nil {
+		t.Fatal(dump(m))
+	}
+	// A compute-only card is no display adapter: nvidia-smi's row follows.
+	m = gpuMergeSMI([]GPU{{Name: "Intel(R) UHD Graphics 630", Percent: fp(3)}}, smi)
+	if len(m) != 2 || m[1].Name != "NVIDIA GeForce RTX 3080" || *m[1].TempC != 71 {
+		t.Fatal(dump(m))
+	}
+	if m := gpuMergeSMI(nil, smi); len(m) != 1 || *m[0].Percent != 90 {
+		t.Fatal(dump(m))
+	}
+	if gpuName("Qualcomm(R) Adreno(TM) X1-85 GPU") == "" {
+		t.Fatal("a Windows on Arm laptop's GPU has no name")
 	}
 }
 

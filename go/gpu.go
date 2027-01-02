@@ -8,6 +8,10 @@ package main
 //
 //	NVIDIA, on Linux and Windows   nvidia-smi, which comes with the driver
 //	                               (gpu_smi.go).
+//	Windows, every maker's         the system's own GPU counters, with DXGI
+//	                               for the models (winGPUFold below,
+//	                               gpu_pdh_windows.go). nvidia-smi then adds
+//	                               an NVIDIA card's temperature and power.
 //	macOS                          the IORegistry, through Apple's own ioreg
 //	                               (macGPUs below). One reading for both kinds
 //	                               of Mac: every accelerator driver publishes
@@ -30,6 +34,7 @@ package main
 // everywhere (gpu_test.go).
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -115,7 +120,7 @@ func parseSMILine(line string) (int, GPU, bool) {
 // with a long run of letters and digits in it: no model has one, and a serial
 // number or a UUID does. The relay holds names to the same rule (clean.js).
 var (
-	gpuNameRE = regexp.MustCompile(`^(?:NVIDIA|Tesla|Quadro|GeForce|GRID|TITAN|Apple M\d|Intel|AMD|ATI|Radeon|Adreno|Mali|Immortalis|(?:Samsung )?Xclipse|PowerVR)[A-Za-z0-9 ()+./_@-]{0,56}$`)
+	gpuNameRE = regexp.MustCompile(`^(?:NVIDIA|Tesla|Quadro|GeForce|GRID|TITAN|Apple M\d|Intel|AMD|ATI|Radeon|Qualcomm|Adreno|Snapdragon|Mali|Immortalis|(?:Samsung )?Xclipse|PowerVR)[A-Za-z0-9 ()+./-]{0,56}$`)
 	gpuRunRE  = regexp.MustCompile(`[A-Za-z0-9]{10,}`)
 )
 
@@ -129,7 +134,221 @@ func gpuName(s string) string {
 			return ""
 		}
 	}
+	// Nor with more digits in all than a model has ("Quadro RTX 6000/8000" has
+	// eight): a number cut by hyphens is a number still.
+	if digits := strings.Count(s, "") - 1 - len(strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+		return r
+	}, s)); digits > 8 {
+		return ""
+	}
 	return s
+}
+
+// ---- Windows ----
+
+// winAdapter is a display adapter as DXGI describes it.
+type winAdapter struct {
+	LUID      string // as the counters write it: winLUID
+	Name      string
+	Vendor    uint32  // PCI vendor id; 0x1414 is Microsoft's own, which is no GPU
+	Dedicated float64 // bytes of the card's own memory
+	Software  bool
+}
+
+func winLUID(high, low uint32) string { return fmt.Sprintf("%08x_%08x", high, low) }
+
+// The counters name their instances after the adapter's id and, for an engine,
+// the program and the engine:
+//
+//	pid_1234_luid_0x00000000_0x0000C5D1_phys_0_eng_3_engtype_3D
+//	luid_0x00000000_0x0000C5D1_phys_0
+var winInstanceRE = regexp.MustCompile(`(?:^|_)luid_0x([0-9A-Fa-f]{8})_0x([0-9A-Fa-f]{8})_phys_(\d{1,3})(?:_eng_(\d{1,3}))?`)
+
+func winGPUKey(instance string) (luid, rest string, ok bool) {
+	m := winInstanceRE.FindStringSubmatch(instance)
+	if m == nil {
+		return "", "", false
+	}
+	return strings.ToLower(m[1] + "_" + m[2]), m[3] + "/" + m[4], true
+}
+
+// winGPUUnknown: whether the counters speak of an adapter DXGI has not named.
+func winGPUUnknown(adapters []winAdapter, counters ...map[string]float64) bool {
+	known := map[string]bool{}
+	for _, a := range adapters {
+		known[a.LUID] = true
+	}
+	for _, c := range counters {
+		for name := range c {
+			if luid, _, ok := winGPUKey(name); ok && !known[luid] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// winGPUFold makes the rows, one an adapter, in DXGI's order.
+//
+// Use, as Task Manager takes it: every program's share of one engine added up,
+// and the busiest engine of the adapter (3D, video decode, compute... are
+// engines of their own, and a card flat out on one of them is flat out).
+//
+// Memory: a card with memory of its own (a gigabyte or more) is said out of
+// that; one that lives on the machine's, a built-in one, is said by what it
+// holds and no total, as on a Mac.
+//
+// Microsoft's own adapters are left out: the basic display of a machine with
+// no GPU, the software renderer, a remote session's.
+func winGPUFold(engines, dedicated, shared map[string]float64, adapters []winAdapter) []GPU {
+	type use struct {
+		engines   map[string]float64
+		dedicated *float64
+		shared    *float64
+	}
+	by := map[string]*use{}
+	at := func(luid string) *use {
+		if by[luid] == nil {
+			by[luid] = &use{engines: map[string]float64{}}
+		}
+		return by[luid]
+	}
+	for name, v := range engines {
+		if luid, eng, ok := winGPUKey(name); ok && v >= 0 {
+			at(luid).engines[eng] += v
+		}
+	}
+	for name, v := range dedicated {
+		if luid, _, ok := winGPUKey(name); ok && v >= 0 {
+			u := at(luid)
+			if u.dedicated == nil {
+				u.dedicated = fp(0)
+			}
+			*u.dedicated += v
+		}
+	}
+	for name, v := range shared {
+		if luid, _, ok := winGPUKey(name); ok && v >= 0 {
+			u := at(luid)
+			if u.shared == nil {
+				u.shared = fp(0)
+			}
+			*u.shared += v
+		}
+	}
+	var list []GPU
+	for _, a := range adapters {
+		if a.Software || a.Vendor == 0x1414 || len(list) >= maxGPUs {
+			continue
+		}
+		u := by[a.LUID]
+		if u == nil {
+			// Every adapter has its memory counted, drawn on or not: one that
+			// has not is gone (a card in a box, unplugged). Where memory is
+			// not counted at all, an adapter no program draws on is idle.
+			if engines == nil || dedicated != nil {
+				continue
+			}
+			u = &use{}
+		}
+		g := GPU{Name: gpuName(a.Name)}
+		if engines != nil {
+			top := 0.0
+			for _, v := range u.engines {
+				top = math.Max(top, v)
+			}
+			g.Percent = fp(round2(math.Min(top, 100)))
+		}
+		if a.Dedicated >= 1<<30 {
+			g.MemTotal = gpuNum(a.Dedicated, 1, 1e15)
+			if u.dedicated != nil {
+				g.MemUsed = gpuNum(*u.dedicated, 0, 1e15)
+			}
+		} else if u.dedicated != nil || u.shared != nil {
+			sum := 0.0
+			for _, p := range []*float64{u.dedicated, u.shared} {
+				if p != nil {
+					sum += *p
+				}
+			}
+			g.MemUsed = gpuNum(sum, 0, 1e15)
+		}
+		if g.Percent != nil || g.MemUsed != nil {
+			list = append(list, g)
+		}
+	}
+	return list
+}
+
+// gpuMergeSMI gives the NVIDIA cards among the system's rows what only
+// nvidia-smi says: their temperature and power, and their use where it is the
+// greater. Neither figure of use is the whole of it (an L4 on Windows Server
+// 2025, driver 596.86, 2027-01-02): the system's counters have no engine for
+// compute, and said 0% of a card nvidia-smi had at 65% and at its full 72 W;
+// nvidia-smi's own leaves video decoding out, and said 0% of a card whose
+// decode engine the counters, rightly, had at 25%. The two list the cards in
+// orders of their own, so a row is matched only where it cannot be another's:
+// the one NVIDIA card of the machine, or the one card of its model. Cards
+// nvidia-smi alone knows (one set to compute only is no display adapter) are
+// rows after the system's. With no system rows, nvidia-smi's are the rows.
+func gpuMergeSMI(list, smi []GPU) []GPU {
+	if len(list) == 0 {
+		return smi
+	}
+	var nvidia []int
+	for i := range list {
+		if strings.HasPrefix(list[i].Name, "NVIDIA") {
+			nvidia = append(nvidia, i)
+		}
+	}
+	if len(nvidia) == 0 {
+		for _, g := range smi {
+			if len(list) < maxGPUs {
+				list = append(list, g)
+			}
+		}
+		return list
+	}
+	give := func(i, k int) {
+		g, s := &list[i], smi[k]
+		g.TempC, g.PowerW, g.PowerLimitW = s.TempC, s.PowerW, s.PowerLimitW
+		if g.Percent == nil || (s.Percent != nil && *s.Percent > *g.Percent) {
+			g.Percent = s.Percent
+		}
+		if g.MemUsed == nil && g.MemTotal == nil {
+			g.MemUsed = s.MemUsed
+		}
+		if g.MemTotal == nil {
+			g.MemTotal = s.MemTotal
+		}
+	}
+	if len(nvidia) == 1 && len(smi) == 1 {
+		give(nvidia[0], 0)
+		return list
+	}
+	if len(nvidia) != len(smi) {
+		return list
+	}
+	for k := range smi {
+		mine, theirs, at := 0, 0, -1
+		for _, i := range nvidia {
+			if list[i].Name == smi[k].Name {
+				mine, at = mine+1, i
+			}
+		}
+		for j := range smi {
+			if smi[j].Name == smi[k].Name {
+				theirs++
+			}
+		}
+		if mine == 1 && theirs == 1 && smi[k].Name != "" {
+			give(at, k)
+		}
+	}
+	return list
 }
 
 // ---- macOS ----
